@@ -33,6 +33,7 @@ static COUNTERS: [AtomicFrameCounter; MAX_COUNTERS] = {
     [INIT; MAX_COUNTERS]
 };
 static COUNTER_LEN: AtomicUsize = AtomicUsize::new(0);
+static INGAME_TICK_DUE: AtomicBool = AtomicBool::new(false);
 
 pub fn register_counter(counter_type: FrameCounterType) -> usize {
     let index = COUNTER_LEN.fetch_add(1, Ordering::Relaxed);
@@ -93,7 +94,18 @@ pub fn tick_idx(index: usize) {
     COUNTERS[index].count.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Called once per frame, from the input mapping hook for P1.
+pub fn start_frame() {
+    INGAME_TICK_DUE.store(true, Ordering::Relaxed);
+}
+
+/// Advances the in-game counters by one frame. The fighter hook calling this runs many times a frame: once per fighter,
+/// for Nana, and again when a status changes. So only the first call after start_frame counts. That hook doesn't run
+/// during the Training pause, so paused frames aren't counted.
 pub fn tick_ingame() {
+    if !INGAME_TICK_DUE.swap(false, Ordering::Relaxed) {
+        return;
+    }
     let len = COUNTER_LEN.load(Ordering::Relaxed);
     for i in 0..len {
         let c = &COUNTERS[i];

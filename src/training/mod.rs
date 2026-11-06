@@ -146,6 +146,7 @@ fn once_per_frame_per_fighter(module_accessor: &mut BattleObjectModuleAccessor, 
 
     unsafe {
         doubles::track_boma_address(module_accessor);
+        frame_counter::tick_ingame();
 
         let entry_id = WorkModule::get_int(
             module_accessor,
@@ -179,7 +180,6 @@ fn once_per_frame_per_fighter(module_accessor: &mut BattleObjectModuleAccessor, 
                 *FIGHTER_INSTANCE_WORK_ID_FLAG_DISABLE_ESCAPE_PENALTY,
             );
             input_record::handle_recording();
-            frame_counter::tick_ingame();
             tech::hide_tech();
         }
 
@@ -928,9 +928,10 @@ unsafe fn handle_final_input_mapping(
         return;
     }
 
-    // Set up native FIM dispatch for human entries, once per frame (player_idx 0 = P1,
-    // which always fires first).
+    // Once per frame (player_idx 0 = P1, which always fires first): mark the new frame for the
+    // in-game counters, and set up native FIM dispatch for human entries.
     if player_idx == 0 {
+        frame_counter::start_frame();
 
         if doubles::is_team_mode() {
             // Save input manager pointer and set up controller slots + mappings
