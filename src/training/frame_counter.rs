@@ -34,6 +34,7 @@ static COUNTERS: [AtomicFrameCounter; MAX_COUNTERS] = {
 };
 static COUNTER_LEN: AtomicUsize = AtomicUsize::new(0);
 static INGAME_TICK_DUE: AtomicBool = AtomicBool::new(false);
+static INGAME_FRAMES: AtomicU32 = AtomicU32::new(0);
 
 pub fn register_counter(counter_type: FrameCounterType) -> usize {
     let index = COUNTER_LEN.fetch_add(1, Ordering::Relaxed);
@@ -94,6 +95,11 @@ pub fn tick_idx(index: usize) {
     COUNTERS[index].count.fetch_add(1, Ordering::Relaxed);
 }
 
+/// In-game frames so far: this advances once per frame, and not during the Training pause.
+pub fn ingame_frames() -> u32 {
+    INGAME_FRAMES.load(Ordering::Relaxed)
+}
+
 /// Called once per frame, from the input mapping hook for P1.
 pub fn start_frame() {
     INGAME_TICK_DUE.store(true, Ordering::Relaxed);
@@ -106,6 +112,7 @@ pub fn tick_ingame() {
     if !INGAME_TICK_DUE.swap(false, Ordering::Relaxed) {
         return;
     }
+    INGAME_FRAMES.fetch_add(1, Ordering::Relaxed);
     let len = COUNTER_LEN.load(Ordering::Relaxed);
     for i in 0..len {
         let c = &COUNTERS[i];

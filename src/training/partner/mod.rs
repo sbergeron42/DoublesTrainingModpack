@@ -8,6 +8,9 @@
 //!
 //! Nothing owns a CPU in a release build yet, so these paths are inert: the Partner menu row arrives with the throw
 //! feeder (step 3). The `partner_test` feature adds a test script that drives them.
+//!
+//! `arrange` places fighters with one controller, and holds CPUs still the same way while it's on. `rep` runs one rep of a
+//! drill, from a save state reset, and keeps its log.
 
 // Used by the test script until the menu row arrives.
 #![allow(dead_code)]
@@ -21,6 +24,8 @@ use training_mod_sync::*;
 use crate::common::input::{ControlModuleInternal, MappedInputs};
 use crate::training::{doubles, input_record};
 
+pub mod arrange;
+pub mod rep;
 #[cfg(feature = "partner_test")]
 pub mod test_script;
 
@@ -33,6 +38,17 @@ static INPUT: RwLock<MappedInputs> = RwLock::new(MappedInputs::empty());
 /// Whether the partner plays this entry.
 pub fn owns(entry: i32) -> bool {
     OWNER.load(Relaxed) == entry
+}
+
+/// Whether the partner decides this entry's inputs: it's owned, or Arrange mode is holding CPUs still.
+pub fn controls(entry: i32) -> bool {
+    owns(entry) || (arrange::active() && entry > 0 && !doubles::is_human_entry(entry))
+}
+
+/// From the fighter hook, every call. Each does nothing unless it's in use.
+pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) {
+    arrange::on_fighter_hook(module_accessor);
+    rep::on_fighter_hook(module_accessor);
 }
 
 /// Hands a CPU to the partner, or gives it back to its CPU Behavior with None. A human can't be handed over.
@@ -56,10 +72,10 @@ pub fn publish(input: MappedInputs, air_kind: Option<i32>) {
 
 /// From `set_cpu_controls`, after the game's AI wrote its output. Returns whether this entry is the partner's.
 pub unsafe fn apply_input(entry: i32, cmi: *mut ControlModuleInternal) -> bool {
-    if !owns(entry) {
+    if !controls(entry) {
         return false;
     }
-    let input = read(&INPUT);
+    let input = if arrange::active() { MappedInputs::empty() } else { read(&INPUT) };
     doubles::write_mapped_inputs(cmi, input);
     #[cfg(feature = "partner_test")]
     test_script::on_write(input);

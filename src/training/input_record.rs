@@ -188,7 +188,7 @@ fn cpu_is_present(entry: i32) -> bool {
     let last = CPU_LAST_CONTROL_FRAME[entry as usize].load(AtomicOrdering::Relaxed);
     last != 0
         && !doubles::is_human_entry(entry)
-        && !partner::owns(entry)
+        && !partner::controls(entry)
         && CONTROL_FRAME.load(AtomicOrdering::Relaxed).wrapping_sub(last) < CPU_PRESENT_FRAMES
 }
 
@@ -653,7 +653,7 @@ unsafe fn set_cpu_controls(p_data: *mut *mut u8) {
     // cpu_level_setup_hook).
 
     // The original is the AI's per-frame update. A CPU the practice partner plays doesn't need it.
-    if !(is_training_mode() && partner::owns(entry)) {
+    if !(is_training_mode() && partner::controls(entry)) {
         call_original!(p_data);
     }
 
@@ -675,7 +675,7 @@ unsafe fn set_cpu_controls(p_data: *mut *mut u8) {
     }
     CPU_LAST_CONTROL_FRAME[entry as usize].store(CONTROL_FRAME.load(AtomicOrdering::Relaxed), AtomicOrdering::Relaxed);
 
-    // The practice partner plays this CPU: recordings and playback leave it alone.
+    // The practice partner plays this CPU, or Arrange mode is holding it: recordings and playback leave it alone.
     if partner::apply_input(entry, controller_data) {
         return;
     }

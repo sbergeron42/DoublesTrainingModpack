@@ -285,6 +285,13 @@ pub unsafe fn is_loading() -> bool {
     false
 }
 
+/// Asks for a save state load, as the Load State combo does, on P1's next fighter hook.
+pub fn request_load() {
+    LOAD_REQUESTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+static LOAD_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Frame counter incremented once per frame (when entry 0's save_states runs).
 static SAVE_STATE_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Last frame each entry had save_states() called.
@@ -298,7 +305,7 @@ static ENTRY_LAST_SEEN: [std::sync::atomic::AtomicU32; 4] = [
 /// Returns true if save_states() was called for this entry within the last 2 frames.
 /// This distinguishes on-screen fighters from "benched" fighters that exist in memory
 /// but aren't processed by the game (e.g. entry 3 when CPU count < 3).
-fn entry_is_active(entry_id: i32) -> bool {
+pub fn entry_is_active(entry_id: i32) -> bool {
     if entry_id < 0 || entry_id >= 4 { return false; }
     let current = SAVE_STATE_FRAME.load(std::sync::atomic::Ordering::Relaxed);
     let last_seen = ENTRY_LAST_SEEN[entry_id as usize].load(std::sync::atomic::Ordering::Relaxed);
@@ -497,6 +504,9 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
     let mut triggered_reset: bool = false;
     if !is_operation_cpu(module_accessor) && !fighter_is_nana {
         triggered_reset = button_config::combo_passes(button_config::ButtonCombo::LoadState);
+    }
+    if entry_id == 0 && !fighter_is_nana && LOAD_REQUESTED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        triggered_reset = true;
     }
     if (autoload_reset || triggered_reset) && !fighter_is_nana {
         if save_state.state == NoAction {
@@ -803,6 +813,15 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         save_state.lr = PostureModule::lr(module_accessor);
         save_state.percent = DamageModule::damage(module_accessor, 0);
         save_state.situation_kind = StatusModule::situation_kind(module_accessor);
+        #[cfg(feature = "partner_test")]
+        crate::training::partner::test_script::on_saved(
+            entry_id,
+            save_state.x,
+            save_state.y,
+            save_state.lr,
+            save_state.percent,
+            save_state.situation_kind,
+        );
 
         // Always store fighter kind so that charges are handled properly
         save_state.fighter_kind = app::utility::get_kind(module_accessor);

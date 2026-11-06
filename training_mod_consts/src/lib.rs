@@ -93,6 +93,7 @@ pub struct TrainingModpackMenu {
     pub save_state_load: ButtonConfig,
     pub input_record: ButtonConfig,
     pub input_playback: ButtonConfig,
+    pub arrange_fighters: ButtonConfig,
     pub recording_crop: OnOff,
     pub stale_dodges: OnOff,
     pub tech_hide: OnOff,
@@ -218,6 +219,11 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     input_playback: ButtonConfig {
         ZR: 1,
         DPAD_UP: 1,
+        ..ButtonConfig::empty()
+    },
+    arrange_fighters: ButtonConfig {
+        ZL: 1,
+        DPAD_LEFT: 1,
         ..ButtonConfig::empty()
     },
     recording_crop: OnOff::ON,
@@ -910,6 +916,13 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         "Input Playback",
         "input_playback",
         "Hold any one button and press the others to trigger",
+        ToggleMultiple,
+        false,
+    ));
+    button_tab_submenus.push(ButtonConfig::to_submenu(
+        "Arrange Fighters",
+        "arrange_fighters",
+        "Hold any one button and press the others to place fighters with one controller.\nL / R: pick a fighter. Stick: move it. Y: turn it around. A: drop them and leave.",
         ToggleMultiple,
         false,
     ));

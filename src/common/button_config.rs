@@ -164,6 +164,7 @@ pub enum ButtonCombo {
     LoadState,
     InputRecord,
     InputPlayback,
+    ArrangeFighters,
 }
 
 pub const DEFAULT_OPEN_MENU_CONFIG: ButtonConfig = ButtonConfig {
@@ -180,6 +181,7 @@ unsafe fn get_combo_keys(combo: ButtonCombo) -> ButtonConfig {
         ButtonCombo::LoadState => read_with(&MENU, |m| m.save_state_load),
         ButtonCombo::InputRecord => read_with(&MENU, |m| m.input_record),
         ButtonCombo::InputPlayback => read_with(&MENU, |m| m.input_playback),
+        ButtonCombo::ArrangeFighters => read_with(&MENU, |m| m.arrange_fighters),
     }
 }
 
@@ -191,6 +193,7 @@ static BUTTON_COMBO_REQUESTS: LazyLock<RwLock<HashMap<ButtonCombo, bool>>> = Laz
         (ButtonCombo::LoadState, false),
         (ButtonCombo::InputRecord, false),
         (ButtonCombo::InputPlayback, false),
+        (ButtonCombo::ArrangeFighters, false),
     ]))
 });
 static START_HOLD_FRAMES: RwLock<u32> = RwLock::new(0);

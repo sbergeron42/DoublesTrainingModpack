@@ -1,12 +1,15 @@
 //! Test script for the partner's input channel (feature `partner_test`). Never in a release build.
 //!
-//! P1's D-pad drives it: Left hands P3 to the partner or gives it back, Down selects the next scenario, Right starts a
-//! run of the selected scenario. Runs on the Training stage so positions repeat.
+//! P1's D-pad drives it, when ZL and ZR aren't held: Left hands P3 to the partner or gives it back, Down selects the next
+//! scenario, Right starts a run of the selected scenario, Up selects what triggers an automatic save state load. Runs on
+//! the Training stage so positions repeat.
 //!
 //! A log goes to `sd:/ultimate/TrainingModpack/partner_test_log.txt`. Line kinds:
 //! - T: the owner changed. S: a fighter's status changed.
 //! - R and E: a run started and ended. W: a control call the partner wrote.
 //! - F: the owned fighter, per frame during a run. O: another fighter, per frame during a run.
+//! - V: a fighter's saved values. L: a save state load began or ended. P: a fighter, per frame around a load.
+//! - C: an automatic load fired. Q: the automatic load trigger changed. Z: a rep loop ended, with the reps so far.
 //!
 //! The script runs in the fighter hook and publishes one input per frame, so an input published on frame N is written by
 //! the control call on frame N + 1. That's the path the partner's planner will use.
@@ -22,7 +25,8 @@ use training_mod_sync::*;
 
 use crate::common::input::{Buttons, Controller, MappedInputs};
 use crate::common::menu::QUICK_MENU_ACTIVE;
-use crate::training::partner;
+use crate::training::partner::rep;
+use crate::training::{partner, save_states};
 use crate::training::ui::menu::VANILLA_MENU_ACTIVE;
 
 const ENTRY: i32 = 2; // P3
@@ -36,6 +40,9 @@ const JUMP: Buttons = Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | B
 const ATTACK: Buttons =
     Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::ATTACK.bits() | Buttons::ATTACK_RAW.bits());
 
+const SPECIAL: Buttons =
+    Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::SPECIAL.bits() | Buttons::SPECIAL_RAW.bits());
+
 const STICK: i32 = 127;
 const JUMP_HOLD_FRAMES: u32 = 6; // through Zelda's jump squat: a full hop
 const ATTACK_FRAME: u32 = 10;
@@ -45,12 +52,29 @@ const PRESS_EVERY: u32 = 70;
 const PRESSES: u32 = 50;
 
 /// In order, as Down selects them.
-const SCENARIOS: u32 = 5;
+const SCENARIOS: u32 = 10;
 const PRESS: u32 = 0; // one-frame jump presses, for the input delay
 const FAIR: u32 = 1; // full hop, forward air, drift forward
 const DRIFT_BACK_KIND: u32 = 2; // full hop, stick held back, forward air chosen by air_kind
 const DRIFT_BACK_PLAIN: u32 = 3; // the same with no air_kind: the stick makes it a back air
 const DRIFT_BACK_AFTER: u32 = 4; // full hop, forward air on the stick, then stick held back through it
+const PHANTOM: u32 = 5; // Zelda's down special, held: an article on stage
+const DINS_FIRE: u32 = 6; // Zelda's side special, held: an article on stage
+const RUN_OFF: u32 = 7; // run forward off the stage, to a KO
+const REP_LOOP_LOGGED: u32 = 8; // reps of the forward air, one after another, with the drill log on
+const REP_LOOP_UNLOGGED: u32 = 9; // the same with the drill log off, to compare frame times
+
+// What triggers an automatic save state load, as Up selects them.
+const TRIGGERS: u32 = 7;
+const NO_TRIGGER: u32 = 0;
+const SCRIPT_FRAME_30: u32 = 1; // for a script's article to be out
+const P2_HITLAG: u32 = 2;
+const P2_LAUNCHED: u32 = 3;
+const P2_THROWN: u32 = 4;
+const P3_KO: u32 = 5;
+const P1_KO: u32 = 6;
+
+const LOAD_WINDOW_AFTER: u32 = 30;
 
 static FRAME: AtomicU32 = AtomicU32::new(0);
 static SCENARIO: AtomicU32 = AtomicU32::new(FAIR);
@@ -59,11 +83,22 @@ static RUN: AtomicU32 = AtomicU32::new(0);
 static SCRIPT_FRAME: AtomicU32 = AtomicU32::new(0);
 static RUN_LR: AtomicI32 = AtomicI32::new(1);
 static SETTLE: AtomicU32 = AtomicU32::new(0);
+static LOOPING: AtomicBool = AtomicBool::new(false);
+static REP_SCRIPT_STARTED: AtomicBool = AtomicBool::new(false);
+static TRIGGER: AtomicU32 = AtomicU32::new(NO_TRIGGER);
+static TRIGGER_READY: AtomicBool = AtomicBool::new(true);
+static WAS_LOADING: AtomicBool = AtomicBool::new(false);
+static LOAD_WINDOW: AtomicU32 = AtomicU32::new(0);
+static LOADS: AtomicU32 = AtomicU32::new(0);
 static LAST_FRAME: [AtomicU32; 4] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 static LAST_STATUS: [AtomicI32; 4] = [AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1)];
 static LINES: Mutex<String> = Mutex::new(String::new());
 
 fn line(text: String) {
+    // During rep loops the drill log is what's being measured.
+    if LOOPING.load(Relaxed) {
+        return;
+    }
     if let Ok(mut lines) = LINES.lock() {
         lines.push_str(&text);
         lines.push('\n');
@@ -89,6 +124,12 @@ fn inputs(buttons: Buttons, stick_x: i32) -> MappedInputs {
     input
 }
 
+fn inputs_xy(buttons: Buttons, stick_x: i32, stick_y: i32) -> MappedInputs {
+    let mut input = inputs(buttons, stick_x);
+    input.lstick_y = stick_y as i8;
+    input
+}
+
 /// A scenario's input on a script frame, with the facing it started with. None when the run is over.
 fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)> {
     let forward = STICK * lr;
@@ -102,7 +143,15 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
             }
             Some((inputs(if f % PRESS_EVERY == 0 { JUMP } else { NEUTRAL }, 0), None))
         }
+        RUN_OFF => {
+            if f >= 500 {
+                return None;
+            }
+            Some((inputs(NEUTRAL, forward), None))
+        }
         _ if f >= AIR_RUN_FRAMES => None,
+        PHANTOM => Some((inputs_xy(if f < 60 { SPECIAL } else { NEUTRAL }, 0, if f < 60 { -STICK } else { 0 }), None)),
+        DINS_FIRE => Some((inputs(if f < 60 { SPECIAL } else { NEUTRAL }, if f < 60 { forward } else { 0 }), None)),
         FAIR => Some(match f {
             ATTACK_FRAME => (inputs(ATTACK, forward), None),
             f if f > ATTACK_FRAME => (inputs(NEUTRAL, forward), None),
@@ -131,6 +180,11 @@ fn set_owned(owned: bool) {
     line(format!("T f={} owner={}", FRAME.load(Relaxed), if partner::owns(ENTRY) { ENTRY } else { -1 }));
     if !owned {
         RUNNING.store(false, Relaxed);
+        if LOOPING.swap(false, Relaxed) {
+            line(format!("Z f={} reps={}", FRAME.load(Relaxed), rep::count()));
+            flush();
+        }
+        rep::end("stopped");
     }
 }
 
@@ -156,6 +210,14 @@ pub fn on_input_frame(p1: &Controller) {
 }
 
 fn handle_dpad(p1: &Controller, frame: u32) {
+    if p1.current_buttons.zl() || p1.current_buttons.zr() {
+        return; // the mod's combos
+    }
+    if p1.just_down.dpad_up() {
+        let next = (TRIGGER.load(Relaxed) + 1) % TRIGGERS;
+        TRIGGER.store(next, Relaxed);
+        line(format!("Q f={} trigger={}", frame, next));
+    }
     if p1.just_down.dpad_left() {
         set_owned(!partner::owns(ENTRY));
     }
@@ -168,10 +230,58 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         if !partner::owns(ENTRY) {
             set_owned(true);
         }
+        let scenario = SCENARIO.load(Relaxed);
+        if scenario == REP_LOOP_LOGGED || scenario == REP_LOOP_UNLOGGED {
+            rep::set_logging(scenario == REP_LOOP_LOGGED);
+            LOOPING.store(true, Relaxed);
+            return;
+        }
         SCRIPT_FRAME.store(0, Relaxed);
         RUN.fetch_add(1, Relaxed);
         RUNNING.store(true, Relaxed);
     }
+}
+
+/// A fighter's values were just saved in a save state.
+pub fn on_saved(entry: i32, x: f32, y: f32, lr: f32, percent: f32, situation: i32) {
+    line(format!(
+        "V f={} entry={} x={:.4} y={:.4} lr={} dmg={:.4} situation={}",
+        FRAME.load(Relaxed),
+        entry,
+        x,
+        y,
+        lr,
+        percent,
+        situation
+    ));
+}
+
+/// Whether the selected trigger has happened, for a fighter's hook.
+unsafe fn trigger_fired(trigger: u32, entry: i32, module_accessor: &mut BattleObjectModuleAccessor) -> bool {
+    match trigger {
+        SCRIPT_FRAME_30 => RUNNING.load(Relaxed) && SCRIPT_FRAME.load(Relaxed) == 30 && entry == ENTRY,
+        P2_HITLAG => entry == 1 && StopModule::is_stop(module_accessor),
+        P2_LAUNCHED => {
+            entry == 1
+                && crate::common::is_in_hitstun(module_accessor)
+                && StatusModule::situation_kind(module_accessor) == *SITUATION_KIND_AIR
+                && !StopModule::is_stop(module_accessor)
+        }
+        P2_THROWN => entry == 1 && StatusModule::status_kind(module_accessor) == *FIGHTER_STATUS_KIND_THROWN,
+        P3_KO => entry == ENTRY && crate::common::is_dead(module_accessor),
+        P1_KO => entry == 0 && crate::common::is_dead(module_accessor),
+        _ => false,
+    }
+}
+
+unsafe fn article_mask(module_accessor: &mut BattleObjectModuleAccessor) -> u64 {
+    let mut mask = 0u64;
+    for id in 0..=0x25 {
+        if ArticleModule::is_exist(module_accessor, id) {
+            mask |= 1 << id;
+        }
+    }
+    mask
 }
 
 /// The control hook wrote the partner's input.
@@ -197,6 +307,83 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
         return;
     }
     let (x, y) = (PostureModule::pos_x(module_accessor), PostureModule::pos_y(module_accessor));
+
+    // Save state loads: when one began and ended, and every fighter per frame around it.
+    let loading = save_states::is_loading();
+    if entry == 0 {
+        if loading != WAS_LOADING.swap(loading, Relaxed) {
+            if loading {
+                LOADS.fetch_add(1, Relaxed);
+                // The partner lets go during a reset, as a rep does.
+                if !LOOPING.load(Relaxed) {
+                    RUNNING.store(false, Relaxed);
+                    partner::publish(MappedInputs::empty(), None);
+                }
+            }
+            line(format!("L f={} loading={} n={}", frame, loading as i32, LOADS.load(Relaxed)));
+            if !loading {
+                TRIGGER_READY.store(true, Relaxed);
+            }
+        }
+        if loading {
+            LOAD_WINDOW.store(LOAD_WINDOW_AFTER, Relaxed);
+        } else {
+            let window = LOAD_WINDOW.load(Relaxed);
+            if window > 0 {
+                LOAD_WINDOW.store(window - 1, Relaxed);
+                if window == 1 {
+                    SETTLE.store(1, Relaxed);
+                }
+            }
+        }
+    }
+    if LOAD_WINDOW.load(Relaxed) > 0 {
+        line(format!(
+            "P f={} n={} entry={} x={:.4} y={:.4} lr={} dmg={:.4} status={} situation={} vx={:.4} vy={:.4} arts={:#x}",
+            frame,
+            LOADS.load(Relaxed),
+            entry,
+            x,
+            y,
+            PostureModule::lr(module_accessor),
+            DamageModule::damage(module_accessor, 0),
+            status,
+            StatusModule::situation_kind(module_accessor),
+            KineticModule::get_sum_speed_x(module_accessor, *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN),
+            KineticModule::get_sum_speed_y(module_accessor, *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN),
+            article_mask(module_accessor),
+        ));
+    }
+    let trigger = TRIGGER.load(Relaxed);
+    if trigger != NO_TRIGGER && !loading && TRIGGER_READY.load(Relaxed) && trigger_fired(trigger, entry, module_accessor) {
+        TRIGGER_READY.store(false, Relaxed);
+        line(format!(
+            "C f={} trigger={} entry={} status={} arts={:#x} stop={}",
+            frame,
+            trigger,
+            entry,
+            status,
+            article_mask(module_accessor),
+            StopModule::is_stop(module_accessor) as i32
+        ));
+        save_states::request_load();
+    }
+
+    if entry == ENTRY && LOOPING.load(Relaxed) {
+        match rep::state() {
+            rep::RepState::Idle => rep::begin(),
+            rep::RepState::Running => {
+                if !RUNNING.load(Relaxed) && !REP_SCRIPT_STARTED.swap(true, Relaxed) {
+                    SCRIPT_FRAME.store(0, Relaxed);
+                    RUNNING.store(true, Relaxed);
+                } else if !RUNNING.load(Relaxed) {
+                    REP_SCRIPT_STARTED.store(false, Relaxed);
+                    rep::end("script");
+                }
+            }
+            _ => {}
+        }
+    }
     let running = RUNNING.load(Relaxed);
     if running && entry != ENTRY {
         line(format!("O f={} entry={} x={:.4} y={:.4} status={}", frame, entry, x, y, status));
@@ -206,7 +393,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     }
 
     let f = SCRIPT_FRAME.fetch_add(1, Relaxed);
-    let scenario = SCENARIO.load(Relaxed);
+    let scenario = if LOOPING.load(Relaxed) { FAIR } else { SCENARIO.load(Relaxed) };
     if f == 0 {
         RUN_LR.store(if PostureModule::lr(module_accessor) < 0.0 { -1 } else { 1 }, Relaxed);
         line(format!("R f={} run={} scenario={} lr={}", frame, RUN.load(Relaxed), scenario, RUN_LR.load(Relaxed)));

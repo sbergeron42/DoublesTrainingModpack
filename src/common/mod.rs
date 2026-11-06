@@ -170,7 +170,7 @@ fn is_operation_cpu_inner(module_accessor: &mut app::BattleObjectModuleAccessor)
         // The same goes for a CPU the practice partner is playing.
         if is_training_mode()
             && (crate::training::doubles::is_human_entry(entry_id_int)
-                || crate::training::partner::owns(entry_id_int))
+                || crate::training::partner::controls(entry_id_int))
         {
             return false;
         }

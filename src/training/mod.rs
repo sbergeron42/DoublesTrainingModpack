@@ -151,6 +151,7 @@ fn once_per_frame_per_fighter(module_accessor: &mut BattleObjectModuleAccessor, 
     unsafe {
         doubles::track_boma_address(module_accessor);
         frame_counter::tick_ingame();
+        partner::on_fighter_hook(module_accessor);
         #[cfg(feature = "partner_test")]
         partner::test_script::on_fighter_hook(module_accessor);
 
@@ -968,6 +969,11 @@ unsafe fn handle_final_input_mapping(
     // MUTATES controller state to delay inputs
     input_delay::handle_final_input_mapping(player_idx, out);
 
+
+    // Arrange mode takes P1's inputs while it's on
+    if player_idx == 0 {
+        partner::arrange::on_p1_input(&*controller_struct.controller, out);
+    }
 
     // Potentially apply input recording, thus with delay
     // MUTATES controller state to apply recording or playback
