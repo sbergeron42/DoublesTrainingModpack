@@ -144,7 +144,7 @@ pub unsafe fn get_param_float(
     param_type: u64,
     param_hash: u64,
 ) -> Option<f32> {
-    if !is_operation_cpu(module_accessor) || input_record::is_playback() {
+    if !is_operation_cpu(module_accessor) || input_record::is_playback_for_fighter(module_accessor) {
         return None;
     }
 
@@ -208,8 +208,8 @@ pub unsafe fn param_installer() {
 
 pub unsafe fn should_hold_shield(module_accessor: &mut app::BattleObjectModuleAccessor) -> bool {
     let shield_state = current_profile_with(|p| p.shield_state);
-    !input_record::is_playback()
-        && !input_record::is_standby()
+    !input_record::is_playback_for_fighter(module_accessor)
+        && !input_record::is_standby_for_fighter(module_accessor)
         && !save_states::is_loading()
         && !was_airborne(module_accessor)
         && (mash::request_shield(module_accessor)

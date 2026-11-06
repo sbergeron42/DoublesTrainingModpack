@@ -149,7 +149,7 @@ pub unsafe fn force_option(module_accessor: &mut app::BattleObjectModuleAccessor
             && ledge_case.is_playback()
             && current_profile_with(|p| p.ledge_delay) != LongDelay::empty()
         {
-            input_record::playback_ledge(ledge_case.playback_slot());
+            input_record::playback_ledge(ei as i32, ledge_case.playback_slot());
             return;
         }
         // This check isn't reliable for buffered options in time, so don't return if we need to buffer an option this frame
@@ -170,7 +170,7 @@ pub unsafe fn force_option(module_accessor: &mut app::BattleObjectModuleAccessor
 
     let status = ledge_case.into_status().unwrap_or(0);
     if ledge_case.is_playback() {
-        input_record::playback(ledge_case.playback_slot());
+        input_record::playback_for(ei as i32, ledge_case.playback_slot());
     } else {
         StatusModule::change_status_request_from_script(module_accessor, status, true);
     }
@@ -202,7 +202,7 @@ pub unsafe fn is_enable_transition_term(
     if term == *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_CLIFF_CLIMB
         && ((ledge_case == LedgeOption::WAIT
             || frame_counter::get_frame_count(LEDGE_DELAY_COUNTERS[ei]) < ledge_delay)
-            || (ledge_case.is_playback() && !input_record::is_playback()))
+            || (ledge_case.is_playback() && !input_record::is_playback_for(ei as i32)))
     {
         return Some(false);
     }
@@ -217,7 +217,7 @@ pub fn get_command_flag_cat(module_accessor: &mut app::BattleObjectModuleAccesso
     // Set up check for beginning of ledge grab
     unsafe {
         // Behave normally if we're playing back recorded inputs or controlling the cpu
-        if input_record::is_playback() {
+        if input_record::is_playback_for_fighter(module_accessor) {
             return;
         }
 

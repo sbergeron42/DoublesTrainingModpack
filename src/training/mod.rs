@@ -93,7 +93,7 @@ pub unsafe fn handle_get_attack_air_kind(module_accessor: &mut BattleObjectModul
     }
 
     set_current_entry_id(module_accessor);
-    if input_record::is_playback() {
+    if input_record::is_playback_for_fighter(module_accessor) {
         return ori;
     }
     mash::get_attack_air_kind(module_accessor).unwrap_or(ori)
@@ -259,7 +259,7 @@ pub unsafe fn get_stick_dir(module_accessor: &mut BattleObjectModuleAccessor) ->
         return ori;
     }
 
-    if input_record::is_playback() {
+    if input_record::is_playback_for_fighter(module_accessor) {
         return ori;
     }
 
@@ -928,10 +928,9 @@ unsafe fn handle_final_input_mapping(
         return;
     }
 
-    // Reset the set_cpu_controls call counter once per frame (player_idx 0 = P1,
-    // which always fires first). Set up native FIM dispatch for human entries.
+    // Set up native FIM dispatch for human entries, once per frame (player_idx 0 = P1,
+    // which always fires first).
     if player_idx == 0 {
-        doubles::reset_cpu_controls_counter();
 
         if doubles::is_team_mode() {
             // Save input manager pointer and set up controller slots + mappings

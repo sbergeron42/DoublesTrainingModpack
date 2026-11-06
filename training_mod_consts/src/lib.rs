@@ -81,6 +81,7 @@ pub struct TrainingModpackMenu {
     pub landing_override: Action,
     pub trump_override: Action,
     pub recording_slot: RecordSlot,
+    pub recording_cpu: RecordingCpu,
     pub record_trigger: RecordTrigger,
     pub recording_duration: RecordingDuration,
     pub playback_button_slots: PlaybackSlot,
@@ -191,6 +192,7 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     landing_override: Action::empty(),
     trump_override: Action::empty(),
     recording_slot: RecordSlot::S1,
+    recording_cpu: RecordingCpu::AUTO,
     recording_duration: RecordingDuration::F150,
     record_trigger: RecordTrigger::COMMAND,
     playback_button_slots: PlaybackSlot::S1,
@@ -810,6 +812,13 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         "Recording Slot",
         "recording_slot",
         "Choose which slot to record into",
+        ToggleSingle,
+        false,
+    ));
+    input_recording_tab_submenus.push(RecordingCpu::to_submenu(
+        "Recording CPU",
+        "recording_cpu",
+        "Which CPU to record on, and which plays button and save state playback.\nFirst CPU: the lowest player who is a CPU. Also used if the chosen player isn't a CPU in this match.\nA CPU option's playback plays on that CPU.",
         ToggleSingle,
         false,
     ));

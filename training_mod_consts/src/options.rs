@@ -1021,6 +1021,29 @@ impl PlaybackSlot {
     }
 }
 
+// Which CPU records, and plays button and save state playback
+byteflags! {
+    pub struct RecordingCpu {
+        pub AUTO = "First CPU",
+        pub P2 = "Player 2",
+        pub P3 = "Player 3",
+        pub P4 = "Player 4",
+    }
+}
+
+impl_submenutrait!(RecordingCpu);
+
+impl RecordingCpu {
+    pub fn into_entry(&self) -> Option<i32> {
+        match *self {
+            RecordingCpu::P2 => Some(1),
+            RecordingCpu::P3 => Some(2),
+            RecordingCpu::P4 => Some(3),
+            _ => None,
+        }
+    }
+}
+
 // If doing input recording out of hitstun, when does playback begin after?
 byteflags! {
     pub struct HitstunPlayback {

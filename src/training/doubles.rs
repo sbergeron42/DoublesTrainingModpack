@@ -654,16 +654,6 @@ const DEFAULT_CONTROLLER_MAPPING: ControllerMapping = ControllerMapping {
     _34: [0; 0x1C],
 };
 
-/// Per-frame call counter for set_cpu_controls. Incremented each call,
-/// reset each frame from the FIM hook. The Nth call (1-indexed) corresponds
-/// to entry N (set_cpu_controls fires for entries 1, 2, 3 in order).
-static SET_CPU_CONTROLS_COUNTER: AtomicI32 = AtomicI32::new(0);
-
-/// Called from FIM hook (player_idx==0) once per frame to reset the counter.
-pub fn reset_cpu_controls_counter() {
-    SET_CPU_CONTROLS_COUNTER.store(0, Ordering::Relaxed);
-}
-
 /// Tracks which hardware npad each human entry is assigned to.
 /// Set during clone_write based on CSS panel data. -1 = not human or unassigned.
 static HUMAN_ENTRY_NPAD: [AtomicI32; 4] = [
@@ -937,14 +927,12 @@ pub unsafe fn get_saved_ctrl_mapping(npad: i32) -> *const ControllerMapping {
 }
 
 /// Called from set_cpu_controls AFTER call_original!.
-/// Uses the per-frame call counter to identify the entry (Nth call = entry N).
+/// `entry_id` is the entry this set_cpu_controls call is for, from its AI object.
 /// For human entries: reads native FIM output from the input manager's output
 /// array (populated by the dispatch loop after we set up valid controller slots).
 /// For CPU entries: no change (AI output is kept).
 /// Returns true if this is a human entry (caller should skip input_record).
-pub unsafe fn inject_human_input(cmi: *mut ControlModuleInternal) -> bool {
-    let entry_id = SET_CPU_CONTROLS_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
-
+pub unsafe fn inject_human_input(entry_id: i32, cmi: *mut ControlModuleInternal) -> bool {
     if entry_id < 1 || entry_id > 3 {
         return false;
     }

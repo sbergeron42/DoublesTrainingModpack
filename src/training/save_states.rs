@@ -735,13 +735,16 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         // if we're recording on state load, record
         if read_with(&MENU, |m| m.record_trigger).contains(&RecordTrigger::SAVESTATE)
         {
-            input_record::lockout_record();
+            if entry_id == input_record::recording_cpu() {
+                input_record::lockout_record();
+            }
             return;
         }
         // otherwise, begin input recording playback if selected
         // for ledge, don't do this - if you want playback on a ledge, you have to set it as a ledge option,
         // otherwise there too many edge cases here
-        else if read_with(&MENU, |m| m.save_state_playback).get_random() != PlaybackSlot::empty()
+        else if entry_id == input_record::recording_cpu()
+            && read_with(&MENU, |m| m.save_state_playback).get_random() != PlaybackSlot::empty()
             && save_state.situation_kind != SITUATION_KIND_CLIFF
         {
             input_record::playback(read_with(&MENU, |m| m.save_state_playback).get_random().into_idx());

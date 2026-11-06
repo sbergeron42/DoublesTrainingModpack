@@ -99,7 +99,7 @@ fn is_correct_status(module_accessor: &mut app::BattleObjectModuleAccessor) -> b
 
     unsafe {
         status = StatusModule::status_kind(module_accessor);
-        if input_record::is_playback() {
+        if input_record::is_playback_for_fighter(module_accessor) {
             return false;
         }
     }

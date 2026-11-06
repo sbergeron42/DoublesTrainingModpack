@@ -90,7 +90,9 @@ Everything from the Ultimate Training Modpack is included. Its
 - **Save states** (default `ZL` + `D-Pad Down` to save, `ZL` + `D-Pad Up` to load):
   - five slots, mirroring and randomized damage;
   - charge levels, buffs and character items.
-- **Input recording** (`ZR` + `D-Pad Down` to record, `ZR` + `D-Pad Up` to play back), usable as a CPU option.
+- **Input recording** (`ZR` + `D-Pad Down` to record, `ZR` + `D-Pad Up` to play back), usable as a CPU option:
+  - **Recording CPU** picks which CPU you record on, and which plays button and save state playback;
+  - a CPU option plays on that CPU, so CPUs can play different slots at once.
 - **Misc:** hitbox visualization, frame advantage, input delay, stage hazards on/off, HUD toggle.
 - **Menu use:** when several options are picked, one is chosen at random. `X` saves the current settings as your
   defaults.
