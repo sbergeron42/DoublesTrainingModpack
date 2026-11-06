@@ -14,7 +14,7 @@ use crate::common::input::*;
 use crate::common::offsets::OFFSET_SET_CPU_CONTROLS;
 use crate::common::{button_config, is_training_mode};
 use crate::common::{is_in_hitstun, is_in_shieldstun, try_get_module_accessor, MENU};
-use crate::training::{doubles, mash};
+use crate::training::{doubles, mash, partner};
 use crate::training::ui::notifications::{clear_notification, color_notification};
 use crate::{error, warn};
 
@@ -188,6 +188,7 @@ fn cpu_is_present(entry: i32) -> bool {
     let last = CPU_LAST_CONTROL_FRAME[entry as usize].load(AtomicOrdering::Relaxed);
     last != 0
         && !doubles::is_human_entry(entry)
+        && !partner::owns(entry)
         && CONTROL_FRAME.load(AtomicOrdering::Relaxed).wrapping_sub(last) < CPU_PRESENT_FRAMES
 }
 
@@ -641,6 +642,9 @@ pub unsafe fn handle_final_input_mapping(player_idx: i32, out: *mut MappedInputs
 #[skyline::hook(offset = *OFFSET_SET_CPU_CONTROLS)]
 unsafe fn set_cpu_controls(p_data: *mut *mut u8) {
     let controller_data = *p_data.add(1) as *mut ControlModuleInternal;
+    // This call's fighter, from its AI object: the game compares this field with the AI's target entry (+0xc50).
+    // Counting calls doesn't work: the game skips a fighter's call during its hitlag and when it's KO'd.
+    let entry = *(p_data as *const u8).add(0x160).cast::<i32>();
 
     // The AI rank (p_data + 0xC0C) is not written here. Writing it every frame made the game's level setter
     // (FUN_71006b8400, which skips an unchanged rank) skip the rest of a level change: the derived float at
@@ -648,15 +652,14 @@ unsafe fn set_cpu_controls(p_data: *mut *mut u8) {
     // Each CPU's own level goes through that setter instead (doubles::cpu_behavior_level_hook and
     // cpu_level_setup_hook).
 
-    call_original!(p_data);
+    // The original is the AI's per-frame update. A CPU the practice partner plays doesn't need it.
+    if !(is_training_mode() && partner::owns(entry)) {
+        call_original!(p_data);
+    }
 
     if !is_training_mode() {
         return;
     }
-
-    // This call's fighter, from its AI object: the game compares this field with the AI's target entry (+0xc50).
-    // Counting calls doesn't work: the game skips a fighter's call during its hitlag and when it's KO'd.
-    let entry = *(p_data as *const u8).add(0x160).cast::<i32>();
 
     // For human entries in team mode: override AI output with saved FIM-produced input.
     if doubles::is_team_mode() && doubles::inject_human_input(entry, controller_data) {
@@ -671,6 +674,11 @@ unsafe fn set_cpu_controls(p_data: *mut *mut u8) {
         CONTROL_FRAME.fetch_add(1, AtomicOrdering::Relaxed);
     }
     CPU_LAST_CONTROL_FRAME[entry as usize].store(CONTROL_FRAME.load(AtomicOrdering::Relaxed), AtomicOrdering::Relaxed);
+
+    // The practice partner plays this CPU: recordings and playback leave it alone.
+    if partner::apply_input(entry, controller_data) {
+        return;
+    }
 
     let Some(cpu_module_accessor) = accessor_for(entry) else {
         // Sometimes we can try to grab their module accessor before they are valid?

@@ -964,7 +964,12 @@ pub unsafe fn inject_human_input(entry_id: i32, cmi: *mut ControlModuleInternal)
     // which is also correct behavior (character stands still).
     let output_ptr = (input_mgr + 0x2B8 + entry_id as usize * 8) as *const MappedInputs;
     let mapped = core::ptr::read_volatile(output_ptr);
+    write_mapped_inputs(cmi, mapped);
+    true
+}
 
+/// Writes inputs to a fighter's control data, as a controller would.
+pub unsafe fn write_mapped_inputs(cmi: *mut ControlModuleInternal, mapped: MappedInputs) {
     use crate::training::input_record::{STICK_CLAMP_MULTIPLIER, STICK_NEUTRAL};
 
     // Convert MappedInputs → CMI format.
@@ -987,8 +992,6 @@ pub unsafe fn inject_human_input(entry_id: i32, cmi: *mut ControlModuleInternal)
     let rclamp_y = ((mapped.rstick_y as f32) * STICK_CLAMP_MULTIPLIER).clamp(-1.0, 1.0);
     (*cmi).clamped_rstick_x = if rclamp_x.abs() >= STICK_NEUTRAL { rclamp_x } else { 0.0 };
     (*cmi).clamped_rstick_y = if rclamp_y.abs() >= STICK_NEUTRAL { rclamp_y } else { 0.0 };
-
-    true
 }
 
 // ---------------------------------------------------------------------------

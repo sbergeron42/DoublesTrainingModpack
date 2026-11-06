@@ -1,0 +1,241 @@
+//! Test script for the partner's input channel (feature `partner_test`). Never in a release build.
+//!
+//! P1's D-pad drives it: Left hands P3 to the partner or gives it back, Down selects the next scenario, Right starts a
+//! run of the selected scenario. Runs on the Training stage so positions repeat.
+//!
+//! A log goes to `sd:/ultimate/TrainingModpack/partner_test_log.txt`. Line kinds:
+//! - T: the owner changed. S: a fighter's status changed.
+//! - R and E: a run started and ended. W: a control call the partner wrote.
+//! - F: the owned fighter, per frame during a run. O: another fighter, per frame during a run.
+//!
+//! The script runs in the fighter hook and publishes one input per frame, so an input published on frame N is written by
+//! the control call on frame N + 1. That's the path the partner's planner will use.
+
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed};
+use std::io::Write;
+use std::sync::Mutex;
+
+use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
+use smash::lib::lua_const::*;
+
+use training_mod_sync::*;
+
+use crate::common::input::{Buttons, Controller, MappedInputs};
+use crate::common::menu::QUICK_MENU_ACTIVE;
+use crate::training::partner;
+use crate::training::ui::menu::VANILLA_MENU_ACTIVE;
+
+const ENTRY: i32 = 2; // P3
+const PATH: &str = "sd:/ultimate/TrainingModpack/partner_test_log.txt";
+const FLUSH_BYTES: usize = 200_000;
+const SETTLE_FRAMES: u32 = 30;
+
+// These match what a controller produces, read from a recording (`buttons=0x8000`, `0x8004`, `0x8201`).
+const NEUTRAL: Buttons = Buttons::FLICK_JUMP;
+const JUMP: Buttons = Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::JUMP.bits());
+const ATTACK: Buttons =
+    Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::ATTACK.bits() | Buttons::ATTACK_RAW.bits());
+
+const STICK: i32 = 127;
+const JUMP_HOLD_FRAMES: u32 = 6; // through Zelda's jump squat: a full hop
+const ATTACK_FRAME: u32 = 10;
+const DRIFT_FROM: u32 = 5; // once airborne, so the jump itself goes straight up
+const AIR_RUN_FRAMES: u32 = 110;
+const PRESS_EVERY: u32 = 70;
+const PRESSES: u32 = 50;
+
+/// In order, as Down selects them.
+const SCENARIOS: u32 = 5;
+const PRESS: u32 = 0; // one-frame jump presses, for the input delay
+const FAIR: u32 = 1; // full hop, forward air, drift forward
+const DRIFT_BACK_KIND: u32 = 2; // full hop, stick held back, forward air chosen by air_kind
+const DRIFT_BACK_PLAIN: u32 = 3; // the same with no air_kind: the stick makes it a back air
+const DRIFT_BACK_AFTER: u32 = 4; // full hop, forward air on the stick, then stick held back through it
+
+static FRAME: AtomicU32 = AtomicU32::new(0);
+static SCENARIO: AtomicU32 = AtomicU32::new(FAIR);
+static RUNNING: AtomicBool = AtomicBool::new(false);
+static RUN: AtomicU32 = AtomicU32::new(0);
+static SCRIPT_FRAME: AtomicU32 = AtomicU32::new(0);
+static RUN_LR: AtomicI32 = AtomicI32::new(1);
+static SETTLE: AtomicU32 = AtomicU32::new(0);
+static LAST_FRAME: [AtomicU32; 4] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+static LAST_STATUS: [AtomicI32; 4] = [AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1)];
+static LINES: Mutex<String> = Mutex::new(String::new());
+
+fn line(text: String) {
+    if let Ok(mut lines) = LINES.lock() {
+        lines.push_str(&text);
+        lines.push('\n');
+    }
+}
+
+fn flush() {
+    if let Ok(mut lines) = LINES.lock() {
+        if lines.is_empty() {
+            return;
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(PATH) {
+            let _ = f.write_all(lines.as_bytes());
+        }
+        lines.clear();
+    }
+}
+
+fn inputs(buttons: Buttons, stick_x: i32) -> MappedInputs {
+    let mut input = MappedInputs::empty();
+    input.buttons = buttons;
+    input.lstick_x = stick_x as i8;
+    input
+}
+
+/// A scenario's input on a script frame, with the facing it started with. None when the run is over.
+fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)> {
+    let forward = STICK * lr;
+    let back = -forward;
+    let jump_or_neutral = if f < JUMP_HOLD_FRAMES { JUMP } else { NEUTRAL };
+    let fair = unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_F };
+    match scenario {
+        PRESS => {
+            if f >= PRESS_EVERY * PRESSES {
+                return None;
+            }
+            Some((inputs(if f % PRESS_EVERY == 0 { JUMP } else { NEUTRAL }, 0), None))
+        }
+        _ if f >= AIR_RUN_FRAMES => None,
+        FAIR => Some(match f {
+            ATTACK_FRAME => (inputs(ATTACK, forward), None),
+            f if f > ATTACK_FRAME => (inputs(NEUTRAL, forward), None),
+            _ => (inputs(jump_or_neutral, 0), None),
+        }),
+        DRIFT_BACK_KIND | DRIFT_BACK_PLAIN => {
+            let stick = if f >= DRIFT_FROM { back } else { 0 };
+            let kind = if scenario == DRIFT_BACK_KIND { Some(fair) } else { None };
+            Some(if f == ATTACK_FRAME {
+                (inputs(ATTACK, stick), kind)
+            } else {
+                (inputs(jump_or_neutral, stick), kind)
+            })
+        }
+        DRIFT_BACK_AFTER => Some(match f {
+            ATTACK_FRAME => (inputs(ATTACK, forward), None),
+            f if f > ATTACK_FRAME => (inputs(NEUTRAL, back), None),
+            _ => (inputs(jump_or_neutral, 0), None),
+        }),
+        _ => None,
+    }
+}
+
+fn set_owned(owned: bool) {
+    partner::set_owner(if owned { Some(ENTRY) } else { None });
+    line(format!("T f={} owner={}", FRAME.load(Relaxed), if partner::owns(ENTRY) { ENTRY } else { -1 }));
+    if !owned {
+        RUNNING.store(false, Relaxed);
+    }
+}
+
+/// Once per frame, from the input mapping hook for P1.
+pub fn on_input_frame(p1: &Controller) {
+    let frame = FRAME.fetch_add(1, Relaxed) + 1;
+    // The D-pad also moves the menus: it only drives the script while neither is open.
+    let menu_open = read(&VANILLA_MENU_ACTIVE) || read(&QUICK_MENU_ACTIVE);
+    if !menu_open {
+        handle_dpad(p1, frame);
+    }
+    let settle = SETTLE.load(Relaxed);
+    if settle > 0 {
+        SETTLE.store(settle - 1, Relaxed);
+        if settle == 1 {
+            flush();
+        }
+    }
+    let big = LINES.lock().map_or(false, |l| l.len() > FLUSH_BYTES);
+    if big || frame % 1800 == 0 {
+        flush();
+    }
+}
+
+fn handle_dpad(p1: &Controller, frame: u32) {
+    if p1.just_down.dpad_left() {
+        set_owned(!partner::owns(ENTRY));
+    }
+    if p1.just_down.dpad_down() {
+        let next = (SCENARIO.load(Relaxed) + 1) % SCENARIOS;
+        SCENARIO.store(next, Relaxed);
+        line(format!("N f={} scenario={}", frame, next));
+    }
+    if p1.just_down.dpad_right() {
+        if !partner::owns(ENTRY) {
+            set_owned(true);
+        }
+        SCRIPT_FRAME.store(0, Relaxed);
+        RUN.fetch_add(1, Relaxed);
+        RUNNING.store(true, Relaxed);
+    }
+}
+
+/// The control hook wrote the partner's input.
+pub fn on_write(input: MappedInputs) {
+    if RUNNING.load(Relaxed) {
+        line(format!("W f={} buttons={:#x} lx={}", FRAME.load(Relaxed), input.buttons.bits(), input.lstick_x));
+    }
+}
+
+/// From the fighter hook, which can run several times a frame: the first call per fighter per frame does the work.
+pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) {
+    let entry = WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+    if !(0..4).contains(&entry) || app::utility::get_kind(module_accessor) == *FIGHTER_KIND_NANA {
+        return;
+    }
+    let frame = FRAME.load(Relaxed);
+    let status = StatusModule::status_kind(module_accessor);
+    let motion = MotionModule::motion_kind(module_accessor);
+    if LAST_STATUS[entry as usize].swap(status, Relaxed) != status {
+        line(format!("S f={} entry={} status={} motion={:#x}", frame, entry, status, motion));
+    }
+    if LAST_FRAME[entry as usize].swap(frame, Relaxed) == frame {
+        return;
+    }
+    let (x, y) = (PostureModule::pos_x(module_accessor), PostureModule::pos_y(module_accessor));
+    let running = RUNNING.load(Relaxed);
+    if running && entry != ENTRY {
+        line(format!("O f={} entry={} x={:.4} y={:.4} status={}", frame, entry, x, y, status));
+    }
+    if entry != ENTRY || !partner::owns(ENTRY) || !running {
+        return;
+    }
+
+    let f = SCRIPT_FRAME.fetch_add(1, Relaxed);
+    let scenario = SCENARIO.load(Relaxed);
+    if f == 0 {
+        RUN_LR.store(if PostureModule::lr(module_accessor) < 0.0 { -1 } else { 1 }, Relaxed);
+        line(format!("R f={} run={} scenario={} lr={}", frame, RUN.load(Relaxed), scenario, RUN_LR.load(Relaxed)));
+    }
+    let mut mask = 0u32;
+    for id in 0..8 {
+        if AttackModule::is_attack(module_accessor, id, false) {
+            mask |= 1 << id;
+        }
+    }
+    line(format!(
+        "F f={} run={} sf={} x={:.4} y={:.4} status={} motion={:#x} lr={} mask={:#x}",
+        frame,
+        RUN.load(Relaxed),
+        f,
+        x,
+        y,
+        status,
+        motion,
+        PostureModule::lr(module_accessor),
+        mask,
+    ));
+    match script(scenario, f, RUN_LR.load(Relaxed)) {
+        Some((input, kind)) => partner::publish(input, kind),
+        None => {
+            partner::publish(inputs(NEUTRAL, 0), None);
+            RUNNING.store(false, Relaxed);
+            line(format!("E f={} run={}", frame, RUN.load(Relaxed)));
+            SETTLE.store(SETTLE_FRAMES, Relaxed);
+        }
+    }
+}

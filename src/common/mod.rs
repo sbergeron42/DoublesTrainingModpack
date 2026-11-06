@@ -167,8 +167,10 @@ fn is_operation_cpu_inner(module_accessor: &mut app::BattleObjectModuleAccessor)
 
         // Doubles: entries set as human at CSS should never receive
         // modpack AI (mash, DI, etc.) even if the game thinks they're CPU.
+        // The same goes for a CPU the practice partner is playing.
         if is_training_mode()
-            && crate::training::doubles::is_human_entry(entry_id_int)
+            && (crate::training::doubles::is_human_entry(entry_id_int)
+                || crate::training::partner::owns(entry_id_int))
         {
             return false;
         }

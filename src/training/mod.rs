@@ -31,6 +31,7 @@ pub mod crouch;
 pub mod directional_influence;
 pub mod frame_counter;
 pub mod ledge;
+pub mod partner;
 pub mod sdi;
 pub mod shield;
 pub mod tech;
@@ -93,6 +94,9 @@ pub unsafe fn handle_get_attack_air_kind(module_accessor: &mut BattleObjectModul
     }
 
     set_current_entry_id(module_accessor);
+    if let Some(kind) = partner::attack_air_kind(module_accessor) {
+        return kind;
+    }
     if input_record::is_playback_for_fighter(module_accessor) {
         return ori;
     }
@@ -147,6 +151,8 @@ fn once_per_frame_per_fighter(module_accessor: &mut BattleObjectModuleAccessor, 
     unsafe {
         doubles::track_boma_address(module_accessor);
         frame_counter::tick_ingame();
+        #[cfg(feature = "partner_test")]
+        partner::test_script::on_fighter_hook(module_accessor);
 
         let entry_id = WorkModule::get_int(
             module_accessor,
@@ -932,6 +938,8 @@ unsafe fn handle_final_input_mapping(
     // in-game counters, and set up native FIM dispatch for human entries.
     if player_idx == 0 {
         frame_counter::start_frame();
+        #[cfg(feature = "partner_test")]
+        partner::test_script::on_input_frame(&*controller_struct.controller);
 
         if doubles::is_team_mode() {
             // Save input manager pointer and set up controller slots + mappings
