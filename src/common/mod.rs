@@ -15,6 +15,7 @@ pub mod consts;
 pub mod dev_config;
 pub mod dialog;
 pub mod events;
+pub mod hook_stub;
 pub mod input;
 pub mod menu;
 pub mod offsets;
