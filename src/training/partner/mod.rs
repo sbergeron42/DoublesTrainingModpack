@@ -25,6 +25,7 @@ use crate::training::{doubles, input_record};
 
 pub mod arrange;
 pub mod feeder;
+pub mod predict;
 pub mod rep;
 #[cfg(feature = "partner_test")]
 pub mod test_script;
@@ -55,6 +56,7 @@ pub fn set_held(entry: Option<i32>) {
 pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) {
     arrange::on_fighter_hook(module_accessor);
     rep::on_fighter_hook(module_accessor);
+    predict::on_fighter_hook(module_accessor);
     feeder::on_fighter_hook(module_accessor);
 }
 

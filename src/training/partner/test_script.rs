@@ -52,9 +52,13 @@ const DRIFT_FROM: u32 = 5; // once airborne, so the jump itself goes straight up
 const AIR_RUN_FRAMES: u32 = 110;
 const PRESS_EVERY: u32 = 70;
 const PRESSES: u32 = 50;
+const FTILT_FRAME: u32 = 2;
+// Below the smash threshold, so A with it is a tilt; long enough for a high-percent flight to land.
+const TILT_STICK: i32 = 70;
+const FTILT_RUN_FRAMES: u32 = 200;
 
 /// In order, as Down selects them.
-const SCENARIOS: u32 = 11;
+const SCENARIOS: u32 = 13;
 const PRESS: u32 = 0; // one-frame jump presses, for the input delay
 const FAIR: u32 = 1; // full hop, forward air, drift forward
 const DRIFT_BACK_KIND: u32 = 2; // full hop, stick held back, forward air chosen by air_kind
@@ -66,6 +70,8 @@ const RUN_OFF: u32 = 7; // run forward off the stage, to a KO
 const REP_LOOP_LOGGED: u32 = 8; // reps of the forward air, one after another, with the drill log on
 const REP_LOOP_UNLOGGED: u32 = 9; // the same with the drill log off, to compare frame times
 const FEEDER_SWEEP: u32 = 10; // the Partner rows set to each throw and pummel setting in turn, SWEEP_REPS reps each
+const FTILT: u32 = 11; // one forward tilt, then standing: a hit with hitlag, for the flight prediction (step 4)
+const REP_LOOP_FTILT: u32 = 12; // reps of the forward tilt, one after another, with the drill log on
 
 const SWEEP_REPS: u32 = 10;
 const SWEEP_STEPS: u32 = 20;
@@ -90,6 +96,8 @@ static SCRIPT_FRAME: AtomicU32 = AtomicU32::new(0);
 static RUN_LR: AtomicI32 = AtomicI32::new(1);
 static SETTLE: AtomicU32 = AtomicU32::new(0);
 static LOOPING: AtomicBool = AtomicBool::new(false);
+// What a rep loop repeats: the forward air, or the forward tilt.
+static LOOP_SCENARIO: AtomicU32 = AtomicU32::new(FAIR);
 static REP_SCRIPT_STARTED: AtomicBool = AtomicBool::new(false);
 static TRIGGER: AtomicU32 = AtomicU32::new(NO_TRIGGER);
 static TRIGGER_READY: AtomicBool = AtomicBool::new(true);
@@ -161,6 +169,12 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
                 return None;
             }
             Some((inputs(NEUTRAL, forward), None))
+        }
+        FTILT => {
+            if f >= FTILT_RUN_FRAMES {
+                return None;
+            }
+            Some((if f == FTILT_FRAME { inputs(ATTACK, TILT_STICK * lr) } else { inputs(NEUTRAL, 0) }, None))
         }
         _ if f >= AIR_RUN_FRAMES => None,
         PHANTOM => Some((inputs_xy(if f < 60 { SPECIAL } else { NEUTRAL }, 0, if f < 60 { -STICK } else { 0 }), None)),
@@ -278,8 +292,11 @@ fn handle_dpad(p1: &Controller, frame: u32) {
             set_owned(true);
         }
         let scenario = SCENARIO.load(Relaxed);
-        if scenario == REP_LOOP_LOGGED || scenario == REP_LOOP_UNLOGGED {
-            rep::set_logging(scenario == REP_LOOP_LOGGED);
+        if scenario == REP_LOOP_LOGGED || scenario == REP_LOOP_UNLOGGED || scenario == REP_LOOP_FTILT {
+            // A load trigger would cut every rep short. Opening the mod menu (D-pad Up + B) steps the trigger too.
+            TRIGGER.store(NO_TRIGGER, Relaxed);
+            rep::set_logging(scenario != REP_LOOP_UNLOGGED);
+            LOOP_SCENARIO.store(if scenario == REP_LOOP_FTILT { FTILT } else { FAIR }, Relaxed);
             LOOPING.store(true, Relaxed);
             return;
         }
@@ -441,7 +458,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     }
 
     let f = SCRIPT_FRAME.fetch_add(1, Relaxed);
-    let scenario = if LOOPING.load(Relaxed) { FAIR } else { SCENARIO.load(Relaxed) };
+    let scenario = if LOOPING.load(Relaxed) { LOOP_SCENARIO.load(Relaxed) } else { SCENARIO.load(Relaxed) };
     if f == 0 {
         RUN_LR.store(if PostureModule::lr(module_accessor) < 0.0 { -1 } else { 1 }, Relaxed);
         line(format!("R f={} run={} scenario={} lr={}", frame, RUN.load(Relaxed), scenario, RUN_LR.load(Relaxed)));

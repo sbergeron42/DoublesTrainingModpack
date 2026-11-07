@@ -1,0 +1,135 @@
+//! Predicts each launched fighter's flight once its launch is final, from what the game holds then (step 4 of SSBU
+//! Reversing Agent docs/DOUBLES_PRACTICE_PARTNER.md). The simulation is `training_mod_partner::predict`; this reads
+//! the game for it and checks predicted moves against the stage. For now the prediction only goes into the drill log
+//! (a `P` line), to compare with where the fighter really went.
+//!
+//! A launch is final on the second frame out of hitlag with a launch speed: DI turns it on the first (13.0.5 hardware).
+
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+
+use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
+use smash::hash40;
+use smash::lib::lua_const::*;
+use smash::phx::Vector2f;
+use training_mod_partner::predict::{predict, Contact, Launch, Point};
+
+use crate::training::frame_counter;
+use crate::training::partner::rep;
+
+const NUM_ENTRIES: usize = 4;
+/// Longest flight predicted. An up throw at high percent on the Training stage landed on frame 180, the limit before.
+const MAX_FRAMES: usize = 300;
+// The gravity energy's acceleration, cap and easing, as found in its object on 13.0.5 (docs/PARTNER_PREDICT.md).
+const GRAVITY_ACCEL: usize = 0x38;
+const GRAVITY_CAP: usize = 0x3c;
+const GRAVITY_EASE: usize = 0x40;
+
+static LAST_FRAME: [AtomicU32; NUM_ENTRIES] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+static WAS_LAUNCHED: [AtomicBool; NUM_ENTRIES] =
+    [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+static PREDICTED: [AtomicBool; NUM_ENTRIES] =
+    [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+
+unsafe fn read_f32(base: *const u8, offset: usize) -> f32 {
+    core::ptr::read_volatile(base.add(offset) as *const f32)
+}
+
+/// What the game holds for this fighter's launch now.
+unsafe fn read_launch(boma: &mut BattleObjectModuleAccessor) -> Launch {
+    let damage = KineticModule::get_energy(boma, *FIGHTER_KINETIC_ENERGY_ID_DAMAGE) as *mut app::KineticEnergy;
+    let gravity = KineticModule::get_energy(boma, *FIGHTER_KINETIC_ENERGY_ID_GRAVITY) as *mut app::KineticEnergy;
+    let raw = gravity as *const u8;
+    let jostle = KineticModule::get_energy(boma, *FIGHTER_KINETIC_ENERGY_ID_JOSTLE) as *mut app::KineticEnergy;
+    Launch {
+        x: PostureModule::pos_x(boma),
+        y: PostureModule::pos_y(boma),
+        launch_x: KineticEnergy::get_speed_x(damage),
+        launch_y: KineticEnergy::get_speed_y(damage),
+        fall: KineticEnergy::get_speed_y(gravity),
+        gravity: -read_f32(raw, GRAVITY_ACCEL),
+        fall_cap: read_f32(raw, GRAVITY_CAP),
+        ease: read_f32(raw, GRAVITY_EASE),
+        gravity_after: WorkModule::get_param_float(boma, hash40("air_accel_y"), 0),
+        fall_cap_after: WorkModule::get_param_float(boma, hash40("air_speed_y_stable"), 0),
+        speed_up: WorkModule::get_float(boma, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_SPEED_UP_MAG),
+        speed_up_max: WorkModule::get_float(boma, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_SPEED_UP_MAX_MAG),
+        hitstun: WorkModule::get_float(boma, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME_LAST),
+        hitstun_left: WorkModule::get_float(boma, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME),
+        jostle_x: KineticEnergy::get_speed_x(jostle),
+        jostle_y: KineticEnergy::get_speed_y(jostle),
+    }
+}
+
+/// Whether moving between two points meets the stage: the game's own ground ray, floor if the surface faces up.
+unsafe fn ground(boma: &mut BattleObjectModuleAccessor, from: Point, to: Point) -> Option<Contact> {
+    let start = Vector2f { x: from.x, y: from.y };
+    let along = Vector2f { x: to.x - from.x, y: to.y - from.y };
+    let mut normal = Vector2f { x: 0.0, y: 0.0 };
+    if GroundModule::ray_check_hit_normal(boma, &start, &along, &mut normal, true) == 0 {
+        return None;
+    }
+    Some(if normal.y > 0.5 { Contact::Floor } else { Contact::Wall })
+}
+
+/// From the fighter hook. Predicts once per launch, while the drill log is on.
+pub unsafe fn on_fighter_hook(boma: &mut BattleObjectModuleAccessor) {
+    if !rep::logging() || app::utility::get_kind(boma) == *FIGHTER_KIND_NANA {
+        return;
+    }
+    let entry = WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+    if !(0..NUM_ENTRIES as i32).contains(&entry) {
+        return;
+    }
+    let e = entry as usize;
+    // The hook repeats when a status changes: the first call each frame counts.
+    let frame = frame_counter::ingame_frames();
+    if LAST_FRAME[e].swap(frame, Relaxed) == frame {
+        return;
+    }
+    let damage = KineticModule::get_energy(boma, *FIGHTER_KINETIC_ENERGY_ID_DAMAGE) as *mut app::KineticEnergy;
+    let moving = KineticEnergy::get_speed_x(damage) != 0.0 || KineticEnergy::get_speed_y(damage) != 0.0;
+    let stopped = StopModule::is_stop(boma);
+    let launched = moving && !stopped;
+    if !launched {
+        PREDICTED[e].store(false, Relaxed);
+    }
+    if launched && WAS_LAUNCHED[e].load(Relaxed) && !PREDICTED[e].swap(true, Relaxed) {
+        let launch = read_launch(boma);
+        let flight = predict(&launch, MAX_FRAMES, |from, to| ground(boma, from, to));
+        let mut text = format!(
+            "P f={} e={} x={:.4} y={:.4} lx={:.4} ly={:.4} fall={:.4} g={:.5} cap={:.4} ease={:.4} ga={:.5} ca={:.4} su={:.5} sumax={:.5} hs={:.3} left={:.3} jx={:.4} jy={:.4}",
+            frame,
+            entry,
+            launch.x,
+            launch.y,
+            launch.launch_x,
+            launch.launch_y,
+            launch.fall,
+            launch.gravity,
+            launch.fall_cap,
+            launch.ease,
+            launch.gravity_after,
+            launch.fall_cap_after,
+            launch.speed_up,
+            launch.speed_up_max,
+            launch.hitstun,
+            launch.hitstun_left,
+            launch.jostle_x,
+            launch.jostle_y,
+        );
+        match flight.contact {
+            Some((n, Contact::Floor)) => text.push_str(&format!(" contact={} kind=floor", n)),
+            Some((n, Contact::Wall)) => text.push_str(&format!(" contact={} kind=wall", n)),
+            None => text.push_str(" contact=-1 kind=none"),
+        }
+        text.push_str(" pts=");
+        for (i, f) in flight.frames.iter().enumerate() {
+            if i > 0 {
+                text.push(';');
+            }
+            text.push_str(&format!("{:.3},{:.3}", f.x, f.y));
+        }
+        rep::note(text);
+    }
+    WAS_LAUNCHED[e].store(launched, Relaxed);
+}

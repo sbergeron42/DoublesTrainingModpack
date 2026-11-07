@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
+use smash::hash40;
 use smash::lib::lua_const::*;
 
 use crate::common::input::MappedInputs;
@@ -58,7 +59,27 @@ struct Record {
     clatter: f32,
     hitboxes: u8,
     stopped: bool,
+    // For the flight prediction (step 4): the gravity energy alone, the game's launch speed-up (its flag, the factor
+    // now and its maximum), hitstun (the fighter's and the damage status's), and the fighter's gravity and fall speed.
+    gravity_y: f32,
+    speed_up: bool,
+    speed_up_mag: f32,
+    speed_up_max_mag: f32,
+    reaction_frame: f32,
+    reaction_frame_last: f32,
+    status_reaction_frame: f32,
+    air_accel_y: f32,
+    fall_speed: f32,
+    // The gravity energy object's first GRAVITY_WORDS words, while launched or in hitstun: to find where the game keeps
+    // the gravity and fall cap it uses for this flight (it changes them for some launches).
+    gravity_raw: Option<[u32; GRAVITY_WORDS]>,
+    // The other kinetic energies' speeds (x, y), on the same frames: a hit moves its target by something more.
+    energies: Option<[f32; ENERGY_SPEEDS]>,
 }
+
+const ENERGY_SPEEDS: usize = 12;
+
+const GRAVITY_WORDS: usize = 36;
 
 static STATE: AtomicU8 = AtomicU8::new(RepState::Idle as u8);
 static REP: AtomicU32 = AtomicU32::new(0);
@@ -89,7 +110,9 @@ static RECORDS: Mutex<Vec<Record>> = Mutex::new(Vec::new());
 // A finished buffer comes back here from the writer thread, so the next rep doesn't have to allocate one.
 static SPARE: Mutex<Vec<Record>> = Mutex::new(Vec::new());
 // Finished reps waiting for the writer thread.
-static QUEUE: Mutex<Vec<(String, Vec<Record>)>> = Mutex::new(Vec::new());
+static QUEUE: Mutex<Vec<(String, Vec<String>, Vec<Record>)>> = Mutex::new(Vec::new());
+// Lines other code adds to this rep's log, written after its header: the flight predictions (`predict`).
+static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static WRITER_STARTED: AtomicBool = AtomicBool::new(false);
 // What the drill chose for this rep, for the log.
 static DETAIL: Mutex<String> = Mutex::new(String::new());
@@ -134,8 +157,8 @@ fn writer_loop() {
     loop {
         std::thread::sleep(WRITER_POLL);
         let finished = QUEUE.lock().map(|mut q| core::mem::take(&mut *q)).unwrap_or_default();
-        for (header, records) in finished {
-            write_rep(header, records);
+        for (header, notes, records) in finished {
+            write_rep(header, notes, records);
         }
     }
 }
@@ -187,18 +210,32 @@ pub fn end(reason: &'static str) {
         DROPPED.swap(0, Relaxed),
         detail,
     );
+    let notes = NOTES.lock().map(|mut n| core::mem::take(&mut *n)).unwrap_or_default();
     if let Ok(mut queue) = QUEUE.lock() {
-        queue.push((header, records));
+        queue.push((header, notes, records));
     }
 }
 
-fn write_rep(header: String, mut records: Vec<Record>) {
-    let mut text = String::with_capacity(records.len() * 90 + header.len() + 2);
+/// Adds a line to this rep's log, if one is being kept.
+pub fn note(line: String) {
+    if LOGGING.load(Relaxed) && state() != RepState::Idle {
+        if let Ok(mut notes) = NOTES.lock() {
+            notes.push(line);
+        }
+    }
+}
+
+fn write_rep(header: String, notes: Vec<String>, mut records: Vec<Record>) {
+    let mut text = String::with_capacity(records.len() * 200 + header.len() + 2);
     text.push_str(&header);
     text.push('\n');
+    for line in &notes {
+        text.push_str(line);
+        text.push('\n');
+    }
     for r in &records {
         text.push_str(&format!(
-            "f={} e={} nana={} s={} sit={} m={:#x} x={:.4} y={:.4} vx={:.4} vy={:.4} lx={:.4} ly={:.4} d={:.2} lr={} sx={:.3} sy={:.3} c={:.1} h={:#x} stop={}\n",
+            "f={} e={} nana={} s={} sit={} m={:#x} x={:.4} y={:.4} vx={:.4} vy={:.4} lx={:.4} ly={:.4} d={:.2} lr={} sx={:.3} sy={:.3} c={:.1} h={:#x} stop={} gy={:.5} su={} mag={:.5} mmag={:.5} rf={:.3} rfl={:.3} srf={:.3} g={:.5} fs={:.5}\n",
             r.frame,
             r.entry,
             r.nana as u8,
@@ -218,7 +255,39 @@ fn write_rep(header: String, mut records: Vec<Record>) {
             r.clatter,
             r.hitboxes,
             r.stopped as u8,
+            r.gravity_y,
+            r.speed_up as u8,
+            r.speed_up_mag,
+            r.speed_up_max_mag,
+            r.reaction_frame,
+            r.reaction_frame_last,
+            r.status_reaction_frame,
+            r.air_accel_y,
+            r.fall_speed,
         ));
+        if let Some(words) = &r.gravity_raw {
+            text.pop();
+            text.push_str(" ge=");
+            for (i, w) in words.iter().enumerate() {
+                if i > 0 {
+                    text.push(',');
+                }
+                text.push_str(&format!("{:08x}", w));
+            }
+            text.push('\n');
+        }
+        // Control, motion, stop, jostle, wind, ground movement: x then y.
+        if let Some(speeds) = &r.energies {
+            text.pop();
+            text.push_str(" en=");
+            for (i, v) in speeds.iter().enumerate() {
+                if i > 0 {
+                    text.push(',');
+                }
+                text.push_str(&format!("{:.4}", v));
+            }
+            text.push('\n');
+        }
     }
     // Something else can hold the file for a while, an FTP read for one: on the Switch that cost 12 reps in 200.
     for _ in 0..WRITE_TRIES {
@@ -302,6 +371,39 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     }
     // A launch isn't in the speeds above: it's the damage energy.
     let damage_energy = KineticModule::get_energy(module_accessor, *FIGHTER_KINETIC_ENERGY_ID_DAMAGE) as *mut app::KineticEnergy;
+    let gravity_energy = KineticModule::get_energy(module_accessor, *FIGHTER_KINETIC_ENERGY_ID_GRAVITY) as *const u32;
+    let launched = KineticEnergy::get_speed_x(damage_energy) != 0.0 || KineticEnergy::get_speed_y(damage_energy) != 0.0;
+    let in_hitstun = WorkModule::get_float(module_accessor, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME) > 0.0;
+    let gravity_raw = if (launched || in_hitstun) && !gravity_energy.is_null() {
+        let mut words = [0u32; GRAVITY_WORDS];
+        for (i, w) in words.iter_mut().enumerate() {
+            *w = core::ptr::read_volatile(gravity_energy.add(i));
+        }
+        Some(words)
+    } else {
+        None
+    };
+    let energies = if launched || in_hitstun {
+        let ids = [
+            *FIGHTER_KINETIC_ENERGY_ID_CONTROL,
+            *FIGHTER_KINETIC_ENERGY_ID_MOTION,
+            *FIGHTER_KINETIC_ENERGY_ID_STOP,
+            *FIGHTER_KINETIC_ENERGY_ID_JOSTLE,
+            *FIGHTER_KINETIC_ENERGY_ID_ENV_WIND,
+            *FIGHTER_KINETIC_ENERGY_ID_GROUND_MOVEMENT,
+        ];
+        let mut speeds = [0f32; ENERGY_SPEEDS];
+        for (i, id) in ids.iter().enumerate() {
+            let energy = KineticModule::get_energy(module_accessor, *id) as *mut app::KineticEnergy;
+            if !energy.is_null() {
+                speeds[2 * i] = KineticEnergy::get_speed_x(energy);
+                speeds[2 * i + 1] = KineticEnergy::get_speed_y(energy);
+            }
+        }
+        Some(speeds)
+    } else {
+        None
+    };
     let record = Record {
         frame,
         entry: entry as u8,
@@ -326,6 +428,22 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
         },
         hitboxes,
         stopped: StopModule::is_stop(module_accessor),
+        gravity_y: KineticEnergy::get_speed_y(
+            KineticModule::get_energy(module_accessor, *FIGHTER_KINETIC_ENERGY_ID_GRAVITY) as *mut app::KineticEnergy,
+        ),
+        speed_up: WorkModule::is_flag(module_accessor, *FIGHTER_INSTANCE_WORK_ID_FLAG_DAMAGE_SPEED_UP),
+        speed_up_mag: WorkModule::get_float(module_accessor, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_SPEED_UP_MAG),
+        speed_up_max_mag: WorkModule::get_float(module_accessor, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_SPEED_UP_MAX_MAG),
+        reaction_frame: WorkModule::get_float(module_accessor, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME),
+        reaction_frame_last: WorkModule::get_float(
+            module_accessor,
+            *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME_LAST,
+        ),
+        status_reaction_frame: WorkModule::get_float(module_accessor, *FIGHTER_STATUS_DAMAGE_WORK_FLOAT_REACTION_FRAME),
+        air_accel_y: WorkModule::get_param_float(module_accessor, hash40("air_accel_y"), 0),
+        fall_speed: WorkModule::get_param_float(module_accessor, hash40("air_speed_y_stable"), 0),
+        gravity_raw,
+        energies,
     };
     if let Ok(mut records) = RECORDS.lock() {
         if records.len() < MAX_RECORDS {
