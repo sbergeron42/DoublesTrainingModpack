@@ -35,7 +35,7 @@ unsafe fn read_f32(base: *const u8, offset: usize) -> f32 {
 }
 
 /// What the game holds for this fighter's launch now.
-unsafe fn read_launch(boma: &mut BattleObjectModuleAccessor) -> Launch {
+pub unsafe fn read_launch(boma: &mut BattleObjectModuleAccessor) -> Launch {
     let damage = KineticModule::get_energy(boma, *FIGHTER_KINETIC_ENERGY_ID_DAMAGE) as *mut app::KineticEnergy;
     let gravity = KineticModule::get_energy(boma, *FIGHTER_KINETIC_ENERGY_ID_GRAVITY) as *mut app::KineticEnergy;
     let raw = gravity as *const u8;
@@ -61,7 +61,7 @@ unsafe fn read_launch(boma: &mut BattleObjectModuleAccessor) -> Launch {
 }
 
 /// Whether moving between two points meets the stage: the game's own ground ray, floor if the surface faces up.
-unsafe fn ground(boma: &mut BattleObjectModuleAccessor, from: Point, to: Point) -> Option<Contact> {
+pub unsafe fn ground(boma: &mut BattleObjectModuleAccessor, from: Point, to: Point) -> Option<Contact> {
     let start = Vector2f { x: from.x, y: from.y };
     let along = Vector2f { x: to.x - from.x, y: to.y - from.y };
     let mut normal = Vector2f { x: 0.0, y: 0.0 };

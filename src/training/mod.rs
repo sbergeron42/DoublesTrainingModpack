@@ -942,6 +942,11 @@ unsafe fn handle_final_input_mapping(
     // MUTATES controller state to apply recording or playback
     input_record::handle_final_input_mapping(player_idx, out);
 
+    #[cfg(feature = "partner_test")]
+    if player_idx == 0 {
+        partner::test_script::on_p1_mapped(out);
+    }
+
 }
 
 

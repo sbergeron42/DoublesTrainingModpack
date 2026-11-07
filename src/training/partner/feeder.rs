@@ -1,6 +1,9 @@
 //! The throw feeder: the partner grabs the opponent, pummels a chosen number of times and throws, so you can practise the
 //! followup. Then the scene resets and it goes again. The Partner menu tab sets it up.
 //!
+//! The Mode row's other drill, Return (`returns.rs`), runs in the same reps: you hit the opponent and the partner hits it
+//! back to you. This file handles the reps for both.
+//!
 //! A rep's throw and pummels are rolled once, when it begins. Inputs go through the partner's channel like any other: published
 //! in a fighter hook on frame N, written by the control call on frame N + 1.
 //!
@@ -19,7 +22,7 @@ use crate::common::consts::*;
 use crate::common::input::{Buttons, MappedInputs};
 use crate::common::menu::QUICK_MENU_ACTIVE;
 use crate::common::{is_airborne, is_dead, is_in_clatter, is_in_hitstun, is_in_tech, is_ready_go, try_get_module_accessor, MENU};
-use crate::training::partner::{self, arrange, rep};
+use crate::training::partner::{self, arrange, rep, returns};
 use crate::training::ui::menu::VANILLA_MENU_ACTIVE;
 use crate::training::ui::notifications;
 use crate::training::{doubles, frame_counter, save_states};
@@ -53,6 +56,8 @@ const CLATTER_KEEP: f32 = 30.0;
 // Throw Side and Free Random put the target this far in front of the partner. A grab reaches further than this (Switch: Zelda).
 const PLACED_GAP: f32 = 8.0;
 const FREE_RANDOM_RANGE: f32 = 20.0;
+// For Return, Free Random moves the partner up to this far from where it was saved.
+const RETURN_RANDOM_RANGE: f32 = 10.0;
 const GROUND_SEARCH_UNITS: i32 = 60;
 // The two push each other apart, so right at an edge the outer one goes over: 11 reps in 13, 1 unit from it on the Switch.
 const EDGE_MARGIN: f32 = 6.0;
@@ -68,6 +73,7 @@ enum Phase {
     Hold = 5,
     Throw = 6,
     Followup = 7,
+    Return = 8, // the Return mode's rep, played by `returns`
 }
 
 static PHASE: AtomicU8 = AtomicU8::new(Phase::Off as u8);
@@ -97,6 +103,8 @@ static LAST_FRAME: AtomicU32 = AtomicU32::new(u32::MAX);
 static LAST_PARTNER_FRAME: AtomicU32 = AtomicU32::new(u32::MAX);
 static LAST_TARGET_FRAME: AtomicU32 = AtomicU32::new(u32::MAX);
 static REPS_FINISHED: AtomicU32 = AtomicU32::new(0);
+// The Mode row as this rep started.
+static RETURNING: AtomicBool = AtomicBool::new(false);
 
 /// How many reps have ended.
 pub fn reps_finished() -> u32 {
@@ -117,6 +125,7 @@ fn phase() -> Phase {
         5 => Phase::Hold,
         6 => Phase::Throw,
         7 => Phase::Followup,
+        8 => Phase::Return,
         _ => Phase::Off,
     }
 }
@@ -224,7 +233,7 @@ fn wait_for_layout() {
 
 /// Ends the rep that's running, if one is, because something outside it needs the fighters.
 fn stop_rep(reason: &'static str) {
-    if matches!(phase(), Phase::Reset | Phase::Grab | Phase::Hold | Phase::Throw | Phase::Followup) {
+    if matches!(phase(), Phase::Reset | Phase::Grab | Phase::Hold | Phase::Throw | Phase::Followup | Phase::Return) {
         log_detail();
         rep::end(reason);
         REPS_FINISHED.fetch_add(1, Relaxed);
@@ -283,7 +292,13 @@ unsafe fn start_rep(from_load: bool) {
     THROW_MOTION.store(0, Relaxed);
     TARGET_FREE.store(0, Relaxed);
     TARGET_DEAD.store(false, Relaxed);
-    let hold_target = read_with(&MENU, |m| m.partner_target_escape) == TargetEscape::NEVER;
+    let returning = read_with(&MENU, |m| m.partner_mode) == PartnerMode::RETURN;
+    RETURNING.store(returning, Relaxed);
+    if returning {
+        returns::begin();
+    }
+    // In a return, the target is yours to hit: it isn't held.
+    let hold_target = !returning && read_with(&MENU, |m| m.partner_target_escape) == TargetEscape::NEVER;
     partner::set_held(if hold_target { Some(target) } else { None });
     if from_load {
         rep::begin_from_load();
@@ -316,6 +331,18 @@ unsafe fn place(boma: *mut BattleObjectModuleAccessor) {
     let (partner_entry, target) = (PARTNER.load(Relaxed), TARGET.load(Relaxed));
     let (me, them, you) = (save_states::saved_spot(partner_entry), save_states::saved_spot(target), save_states::saved_spot(0));
     let positioning = read_with(&MENU, |m| m.partner_positioning);
+    if RETURNING.load(Relaxed) {
+        // The partner faces you, to send the opponent back your way. Free Random moves it a little, if there's ground.
+        let mut x = me.x;
+        if positioning == PartnerPositioning::FREE_RANDOM && me.grounded {
+            let moved = me.x + get_random_float(-RETURN_RANDOM_RANGE, RETURN_RANDOM_RANGE);
+            if has_ground(boma, moved, me.y) {
+                x = moved;
+            }
+        }
+        save_states::set_placement(partner_entry, x, if you.x >= x { 1.0 } else { -1.0 });
+        return;
+    }
     let same_ground = me.grounded && them.grounded && (me.y - them.y).abs() < 1.0;
     let toward = |x: f32| if x >= me.x { 1.0f32 } else { -1.0 };
     let (from, side) = if !same_ground {
@@ -346,7 +373,19 @@ unsafe fn place(boma: *mut BattleObjectModuleAccessor) {
 }
 
 fn log_detail() {
-    if rep::logging() {
+    if rep::logging() && RETURNING.load(Relaxed) {
+        rep::set_detail(format!(
+            "partner={} target={} pos={} {}",
+            PARTNER.load(Relaxed),
+            TARGET.load(Relaxed),
+            match read_with(&MENU, |m| m.partner_positioning) {
+                PartnerPositioning::FREE_RANDOM => "free",
+                PartnerPositioning::THROW_SIDE => "side",
+                _ => "saved",
+            },
+            returns::detail()
+        ));
+    } else if rep::logging() {
         rep::set_detail(format!(
             "partner={} target={} throw={} smart={} want={} done={} paired={} throw_motion={:#x}",
             PARTNER.load(Relaxed),
@@ -432,9 +471,16 @@ unsafe fn on_frame(boma: *mut BattleObjectModuleAccessor) {
             }
             if rep::state() == rep::RepState::Running {
                 save_states::clear_placements();
-                set_phase(Phase::Grab);
+                if RETURNING.load(Relaxed) {
+                    returns::on_running();
+                    set_phase(Phase::Return);
+                    returns::on_p1_frame(boma);
+                } else {
+                    set_phase(Phase::Grab);
+                }
             }
         }
+        Phase::Return if !loading => returns::on_p1_frame(boma),
         Phase::Off => {}
         _ => {
             // The Load State combo, or Save State Autoload after a KO.
@@ -557,6 +603,11 @@ unsafe fn on_partner_frame(module_accessor: &mut BattleObjectModuleAccessor, sta
                 });
             }
         }
+        Phase::Return => {
+            if let Some((result, message)) = returns::on_partner_frame(module_accessor) {
+                finish(result, Some(&message));
+            }
+        }
         Phase::Followup => {
             if TARGET_DEAD.load(Relaxed) {
                 finish("ko", None);
@@ -604,6 +655,7 @@ unsafe fn on_target_frame(module_accessor: &mut BattleObjectModuleAccessor, stat
                 ControlModule::set_clatter_time(module_accessor, CLATTER_KEEP, 0);
             }
         }
+        Phase::Return => returns::on_target_frame(module_accessor),
         Phase::Followup => {
             TARGET_DEAD.store(is_dead(module_accessor), Relaxed);
             if target_is_busy(module_accessor, status) {

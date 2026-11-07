@@ -1,0 +1,590 @@
+//! The return (step 6 of SSBU Reversing Agent docs/DOUBLES_PRACTICE_PARTNER.md): you hit the opponent, and the partner
+//! full hops and lands its forward air's late hit, sending the opponent back toward you. Zelda only, for now.
+//!
+//! Each rep:
+//! 1. Wait for the stimulus the Reaction Stimulus row chose, on frame S. The partner's first input that isn't neutral is
+//!    applied on S + R or later, R being Reaction Frames.
+//! 2. Once the opponent's launch is final (its second frame out of hitlag with a launch speed), predict its flight and plan
+//!    the return (`training_mod_partner::plan`): when to jump, which way to drift, when to attack. If no plan reaches, the
+//!    partner goes with the closest attempt and the result says the miss was predicted.
+//! 3. Jump when the plan says. Once airborne, plan again every frame from where the partner really is, against the same
+//!    predicted flight, until the attack starts.
+//! 4. Report which hit landed, told by the damage it did (under 10% is the late hit), and which way the opponent went.
+//!
+//! The feeder (`feeder.rs`) runs the rep around this: the partner and target, resets, the notice and auto reset. Its hooks
+//! call these in frame order: P1's first, then the CPUs' in entry order.
+
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Mutex;
+use std::time::Instant;
+
+use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
+use smash::hash40;
+use smash::lib::lua_const::*;
+use training_mod_partner::plan::{plan, Kit, Miss, Partner, Plan, Target, DEFAULT_HURT, STICK_FROM};
+use training_mod_partner::predict::{predict, Contact};
+use training_mod_partner::zelda::*;
+use training_mod_sync::*;
+
+use crate::common::consts::*;
+use crate::common::input::{Buttons, MappedInputs};
+use crate::common::{is_in_hitstun, MENU};
+use crate::training::frame_counter;
+use crate::training::partner::{self, predict as flight};
+
+const NEUTRAL: Buttons = Buttons::FLICK_JUMP;
+const JUMP: Buttons = Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::JUMP.bits());
+const ATTACK: Buttons =
+    Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::ATTACK.bits() | Buttons::ATTACK_RAW.bits());
+const STICK: i8 = 127;
+// Held through the jump squat, for a full hop.
+const JUMP_HOLD_FRAMES: u32 = 6;
+// The forward air's late hit does 4%, its sweet spot 20%.
+const WANTED_BELOW: f32 = 10.0;
+// Enough of the flight for the plan: its longest wait and the hop.
+const PREDICT_FRAMES: usize = 150;
+// A pass that hasn't connected this long after the stimulus has missed: the partner goes anyway.
+const NO_PASS_FRAMES: u32 = 20;
+// A hit that hasn't launched the opponent this long after contact gives nothing to plan on: the partner goes anyway.
+const NO_LAUNCH_FRAMES: u32 = 30;
+// With nothing to react to, the rep ends after this long.
+const NO_STIMULUS_FRAMES: u32 = 240;
+// After a hit, how long to wait to see which way the opponent went.
+const SENT_WAIT_FRAMES: u32 = 30;
+// The attack's last active frame is its 10th: this leaves room for the hit to show.
+const ATTACK_DONE_FRAMES: u32 = 13;
+const MAX_FRAMES: u32 = 420;
+
+const KIT: Kit<'static> = ZELDA_KIT;
+
+struct Rep {
+    stimulus: PartnerStimulus,
+    reaction: u32,
+    // Frames, all from the frame counter. `began` is the frame the rep started running.
+    began: Option<u32>,
+    move_start: Option<u32>,
+    first_hitbox: Option<u32>,
+    contact: Option<u32>,
+    p1_x: f32,
+    target_x: f32,
+    target_grounded: bool,
+    // The first frame the target was on the ground after the pass launched it.
+    target_landed_at: Option<u32>,
+    target_damage: Option<f32>,
+    target_was_launched: bool,
+    // The pass's launch was final on this frame; `path[i]` is where the flight puts the target on that frame + 1 + i.
+    launch_final: Option<u32>,
+    path: Vec<(f32, f32)>,
+    // Hitstun left on the same frames, and the target's percent and weight when its launch was read.
+    stun: Vec<f32>,
+    target_percent: f32,
+    target_weight: f32,
+    lands: Option<usize>,
+    // The plan made at the launch, and the one being followed (made on `plan_frame`; the latest when airborne).
+    first: Option<(Plan, Option<Miss>)>,
+    plan: Option<Plan>,
+    plan_miss: Option<Miss>,
+    plan_frame: u32,
+    blind: bool,
+    planning: bool,
+    start_x: f32,
+    jump_frame: Option<u32>,
+    // The stick last published, in world x: applied for the next frame.
+    last_stick: i8,
+    base_y: f32,
+    last_x: f32,
+    attack_frame: Option<u32>,
+    // The first frame the partner was in its aerial: the attack's first frame, if it came out when planned.
+    attack_seen: Option<u32>,
+    first_input: Option<u32>,
+    replans: u32,
+    hit: Option<(u32, f32)>,
+    stopped_since_hit: bool,
+    sent_x: Option<f32>,
+    predict_us: u32,
+    plan_us: u32,
+    replan_us: u32,
+    result: &'static str,
+}
+
+impl Rep {
+    const fn new() -> Rep {
+        Rep {
+            stimulus: PartnerStimulus::MOVE_START,
+            reaction: 0,
+            began: None,
+            move_start: None,
+            first_hitbox: None,
+            contact: None,
+            p1_x: 0.0,
+            target_x: 0.0,
+            target_grounded: true,
+            target_landed_at: None,
+            target_damage: None,
+            target_was_launched: false,
+            launch_final: None,
+            path: Vec::new(),
+            stun: Vec::new(),
+            target_percent: 0.0,
+            target_weight: 0.0,
+            lands: None,
+            first: None,
+            plan: None,
+            plan_miss: None,
+            plan_frame: 0,
+            blind: false,
+            planning: true,
+            start_x: 0.0,
+            jump_frame: None,
+            last_stick: 0,
+            base_y: 0.0,
+            last_x: 0.0,
+            attack_frame: None,
+            attack_seen: None,
+            first_input: None,
+            replans: 0,
+            hit: None,
+            stopped_since_hit: false,
+            sent_x: None,
+            predict_us: 0,
+            plan_us: 0,
+            replan_us: 0,
+            result: "",
+        }
+    }
+
+    /// The stimulus frame S, if it's happened. When the chosen one never shows (a pass the mod doesn't count as an attack),
+    /// contact stands in.
+    fn stimulus_frame(&self) -> Option<u32> {
+        let chosen = match self.stimulus {
+            PartnerStimulus::FIRST_HITBOX => self.first_hitbox,
+            PartnerStimulus::CONTACT => self.contact,
+            _ => self.move_start,
+        };
+        chosen.or(self.contact)
+    }
+
+    fn gate(&self) -> Option<u32> {
+        self.stimulus_frame().map(|s| s + self.reaction)
+    }
+
+    /// The predicted flight from `now` on: `target[i]` on now + 1 + i, and the index it lands on.
+    fn target_from(&self, now: u32) -> Target<'_> {
+        let shift = self.launch_final.map_or(0, |f| now.saturating_sub(f) as usize).min(self.path.len());
+        Target {
+            path: &self.path[shift..],
+            lands: self.lands.map(|l| l.saturating_sub(shift)),
+            stun: &self.stun[shift.min(self.stun.len())..],
+            percent: self.target_percent,
+            weight: self.target_weight,
+            hurt: DEFAULT_HURT,
+        }
+    }
+}
+
+static REP: Mutex<Rep> = Mutex::new(Rep::new());
+// Off only in a test, to measure what predicting and planning cost: the partner then goes straight up at the gate.
+static PLANNING: AtomicBool = AtomicBool::new(true);
+
+pub fn set_planning(on: bool) {
+    PLANNING.store(on, Relaxed);
+}
+
+fn pad(buttons: Buttons, stick_x: i8) -> MappedInputs {
+    let mut input = MappedInputs::empty();
+    input.buttons = buttons;
+    input.lstick_x = stick_x;
+    input
+}
+
+fn us_since(start: Instant) -> u32 {
+    start.elapsed().as_micros().min(u32::MAX as u128) as u32
+}
+
+fn opt(v: Option<u32>) -> i64 {
+    v.map_or(-1, |v| v as i64)
+}
+
+/// Whether a status is an attack, for Move Start: the ground and air attacks, specials and throws.
+fn is_attack_status(status: i32) -> bool {
+    (*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_AIR).contains(&status)
+        || [
+            *FIGHTER_STATUS_KIND_SPECIAL_N,
+            *FIGHTER_STATUS_KIND_SPECIAL_S,
+            *FIGHTER_STATUS_KIND_SPECIAL_HI,
+            *FIGHTER_STATUS_KIND_SPECIAL_LW,
+            *FIGHTER_STATUS_KIND_THROW,
+        ]
+        .contains(&status)
+}
+
+/// A new rep: rolls its stimulus and reaction from the menu. Nothing is watched until it runs.
+pub fn begin() {
+    let stimulus = read_with(&MENU, |m| m.partner_stimulus).get_random();
+    let reaction = read_with(&MENU, |m| m.partner_reaction).get_random();
+    if let Ok(mut r) = REP.lock() {
+        let (mut path, mut stun) = (core::mem::take(&mut r.path), core::mem::take(&mut r.stun));
+        path.clear();
+        stun.clear();
+        *r = Rep::new();
+        r.path = path;
+        r.stun = stun;
+        r.stimulus = if stimulus == PartnerStimulus::empty() { PartnerStimulus::MOVE_START } else { stimulus };
+        r.reaction = reaction.into_delay();
+        r.planning = PLANNING.load(Relaxed);
+    }
+}
+
+/// The scene is reset and everyone is at rest: the rep is on.
+pub fn on_running() {
+    if let Ok(mut r) = REP.lock() {
+        r.began = Some(frame_counter::ingame_frames());
+    }
+}
+
+/// From P1's fighter hook, once a frame: Move Start and First Hitbox.
+pub unsafe fn on_p1_frame(boma: *mut BattleObjectModuleAccessor) {
+    let now = frame_counter::ingame_frames();
+    let Ok(mut r) = REP.lock() else { return };
+    if r.began.is_none() {
+        return;
+    }
+    r.p1_x = PostureModule::pos_x(boma);
+    if r.move_start.is_none() && is_attack_status(StatusModule::status_kind(boma)) {
+        r.move_start = Some(now);
+    }
+    if r.first_hitbox.is_none() && (0..8).any(|id| AttackModule::is_attack(boma, id, false)) {
+        r.first_hitbox = Some(now);
+    }
+}
+
+/// From the target's fighter hook, once a frame: contact, the launch to plan on, and what the return did.
+pub unsafe fn on_target_frame(boma: &mut BattleObjectModuleAccessor) {
+    let now = frame_counter::ingame_frames();
+    let Ok(mut r) = REP.lock() else { return };
+    if r.began.is_none() {
+        return;
+    }
+    let damage = DamageModule::damage(boma, 0);
+    let before = r.target_damage.replace(damage);
+    r.target_x = PostureModule::pos_x(boma);
+    r.target_grounded = StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND;
+    if r.target_grounded && r.launch_final.is_some() && r.target_landed_at.is_none() {
+        r.target_landed_at = Some(now);
+    }
+    let energy = KineticModule::get_energy(boma, *FIGHTER_KINETIC_ENERGY_ID_DAMAGE) as *mut app::KineticEnergy;
+    let (launch_x, launch_y) = (KineticEnergy::get_speed_x(energy), KineticEnergy::get_speed_y(energy));
+    let stopped = StopModule::is_stop(boma);
+    let launched = (launch_x != 0.0 || launch_y != 0.0) && !stopped;
+    let was_launched = core::mem::replace(&mut r.target_was_launched, launched);
+
+    if let Some(before) = before {
+        if damage > before + 0.01 {
+            if r.attack_frame.is_some() && r.hit.is_none() {
+                r.hit = Some((now, damage - before));
+            } else if r.contact.is_none() && r.attack_frame.is_none() {
+                r.contact = Some(now);
+            }
+        }
+    }
+    if let Some((hit_frame, _)) = r.hit {
+        // Which way the return sent it: its launch once final, after the hitlag.
+        r.stopped_since_hit |= stopped && now > hit_frame;
+        if r.sent_x.is_none() && r.stopped_since_hit && launched && was_launched {
+            r.sent_x = Some(launch_x);
+        }
+        return;
+    }
+    if r.planning && r.contact.is_some() && r.launch_final.is_none() && launched && was_launched {
+        let start = Instant::now();
+        let launch = flight::read_launch(boma);
+        let predicted = predict(&launch, PREDICT_FRAMES, |from, to| flight::ground(boma, from, to));
+        r.path.clear();
+        r.path.extend(predicted.frames.iter().map(|f| (f.x, f.y)));
+        r.stun.clear();
+        r.stun.extend(predicted.frames.iter().map(|f| f.hitstun_left));
+        r.target_percent = damage;
+        r.target_weight = WorkModule::get_param_float(boma, hash40("weight"), 0);
+        r.lands = match predicted.contact {
+            Some((n, Contact::Floor)) => Some(n - 1),
+            _ => None,
+        };
+        r.launch_final = Some(now);
+        r.predict_us = us_since(start);
+    }
+}
+
+fn publish(input: MappedInputs, air_kind: Option<i32>, r: &mut Rep, now: u32) {
+    if r.first_input.is_none() && (input.buttons != NEUTRAL || input.lstick_x != 0 || input.lstick_y != 0) {
+        r.first_input = Some(now + 1);
+    }
+    partner::publish(input, air_kind);
+}
+
+fn miss_message(miss: Miss) -> (&'static str, String) {
+    match miss {
+        Miss::TooLate(frames) => ("too_late", format!("Missed: too late by {}f (predicted)", frames)),
+        Miss::OutOfReach(units) => ("out_of_reach", format!("Missed: out of reach by {:.0} (predicted)", units.max(1.0))),
+        Miss::WrongHitbox => ("wrong_hitbox", "Missed: only the sweet spot reached (predicted)".to_string()),
+        Miss::WrongWay => ("wrong_way", "Missed: it would have gone the wrong way (predicted)".to_string()),
+    }
+}
+
+/// How a rep that's over ended: the result for the log and the notice.
+fn outcome(r: &mut Rep) -> (&'static str, String) {
+    let reacted = match (r.first_input, r.stimulus_frame()) {
+        (Some(input), Some(s)) => format!(" (+{}f)", input as i64 - s as i64),
+        _ => String::new(),
+    };
+    let (result, message) = if let Some((_, dealt)) = r.hit {
+        if dealt >= WANTED_BELOW {
+            ("wrong_hitbox", "Wrong hitbox: the sweet spot".to_string())
+        } else {
+            let toward = r.sent_x.map(|sx| (sx > 0.0) == (r.p1_x > r.target_x));
+            let way = match toward {
+                Some(true) => ", toward you",
+                Some(false) => ", away from you",
+                None => "",
+            };
+            ("hit", format!("Late hit{}{}", way, reacted))
+        }
+    } else if r.blind && !r.planning {
+        ("unplanned", "Missed (planning off)".to_string())
+    } else if r.blind {
+        ("no_pass", "No pass landed".to_string())
+    } else if let Some(miss) = r.plan_miss {
+        miss_message(miss)
+    } else if landed_first(r) {
+        ("target_landed", "Missed: the target landed".to_string())
+    } else {
+        ("out_of_reach", "Missed: out of reach".to_string())
+    };
+    r.result = result;
+    (result, message)
+}
+
+/// Whether the target was down before the attack's last active frame showed. A target that lands after a miss is out of
+/// reach: on the Switch, Mario landed 7 frames after hits planned with 0.15 units to spare that missed.
+fn landed_first(r: &Rep) -> bool {
+    let last_box = KIT.boxes.iter().map(|b| b.frame).max().unwrap_or(0);
+    match (r.target_landed_at, r.attack_frame) {
+        (Some(landed), Some(attack)) => landed <= attack + last_box,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+fn end(r: &mut Rep, result: &'static str, message: &str) -> Option<(&'static str, String)> {
+    r.result = result;
+    partner::publish(MappedInputs::empty(), None);
+    Some((result, message.to_string()))
+}
+
+/// From the partner's fighter hook, once a frame: plans, then plays the return. Returns how the rep ended, once it has.
+pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<(&'static str, String)> {
+    let now = frame_counter::ingame_frames();
+    let Ok(mut guard) = REP.lock() else { return None };
+    let r = &mut *guard;
+    let began = r.began?;
+    if app::utility::get_kind(boma) != *FIGHTER_KIND_ZELDA {
+        return end(r, "not_zelda", "Return needs Zelda as the partner");
+    }
+    if now.wrapping_sub(began) > MAX_FRAMES {
+        return end(r, "timeout", "Timed out");
+    }
+    let x = PostureModule::pos_x(boma);
+    let vx = x - r.last_x;
+    r.last_x = x;
+    let lr = PostureModule::lr(boma);
+    let fair = *FIGHTER_COMMAND_ATTACK_AIR_KIND_F;
+
+    if let Some((hit_frame, _)) = r.hit {
+        partner::publish(MappedInputs::empty(), None);
+        if r.sent_x.is_some() || now.wrapping_sub(hit_frame) > SENT_WAIT_FRAMES {
+            return Some(outcome(r));
+        }
+        return None;
+    }
+
+    let Some(jumped) = r.jump_frame else {
+        if r.plan.is_none() {
+            if r.launch_final.is_some() {
+                // The launch is final: plan the whole return from here.
+                let gate = r.gate().unwrap_or(now);
+                let earliest = gate.saturating_sub(now).max(1);
+                let start = Instant::now();
+                let planned = plan(&KIT, Partner::Standing { x, y: PostureModule::pos_y(boma) }, lr, &r.target_from(now), earliest);
+                r.plan_us = us_since(start);
+                if let Some(p) = planned {
+                    r.first = Some((p.plan, p.miss));
+                    r.plan = Some(p.plan);
+                    r.plan_miss = p.miss;
+                    r.plan_frame = now;
+                }
+            }
+            let stimulus = r.stimulus_frame();
+            let waited = |since: Option<u32>, frames: u32| since.map_or(false, |s| now.wrapping_sub(s) > frames);
+            let gate_open = r.gate().map_or(false, |g| now + 1 >= g);
+            let straight_up = Some(Plan { jump_on: 1, stick: 0, attack_on: KIT.first_attack, hit_on: 0, hit_frame: 0, margin: 0.0, robust: false, deep: false });
+            if r.plan.is_none() && gate_open && (!r.planning || (r.contact.is_none() && waited(stimulus, NO_PASS_FRAMES))) {
+                // The pass missed (or planning is off). The partner goes anyway, straight up, as soon as it may.
+                r.blind = true;
+                r.plan = straight_up;
+                r.plan_frame = now;
+            } else if r.plan.is_none() && gate_open && waited(r.contact, NO_LAUNCH_FRAMES) {
+                // It connected but didn't launch: too late from the start.
+                r.plan = straight_up;
+                r.plan_miss = Some(Miss::TooLate(0));
+                r.first = Some((straight_up.unwrap(), r.plan_miss));
+                r.plan_frame = now;
+            } else if r.plan.is_none() && stimulus.is_none() && now.wrapping_sub(began) > NO_STIMULUS_FRAMES {
+                return end(r, "no_pass", "No pass landed");
+            }
+        }
+        if let Some(p) = r.plan {
+            if now + 1 >= r.plan_frame + p.jump_on {
+                r.jump_frame = Some(now + 1);
+                r.base_y = PostureModule::pos_y(boma);
+                r.start_x = x;
+                publish(pad(JUMP, 0), None, r, now);
+                return None;
+            }
+        }
+        publish(pad(NEUTRAL, 0), None, r, now);
+        return None;
+    };
+
+    // The airborne frame shown now: 1 is the first, 0 and below are the jump squat. A jump applied on frame A shows in its
+    // squat from A + 1 (see `training_mod_partner::plan`).
+    let airborne = now as i64 - (jumped as i64 + KIT.jump_squat as i64);
+    let in_air = StatusModule::situation_kind(boma) == *SITUATION_KIND_AIR;
+    if is_in_hitstun(boma) || (airborne >= 1 && !in_air && r.attack_frame.is_none()) {
+        return end(r, "interrupted", "Interrupted");
+    }
+    let held = if now + 1 < jumped + JUMP_HOLD_FRAMES { JUMP } else { NEUTRAL };
+
+    if let Some(attacked) = r.attack_frame {
+        if r.attack_seen.is_none() && StatusModule::status_kind(boma) == *FIGHTER_STATUS_KIND_ATTACK_AIR {
+            r.attack_seen = Some(now);
+        }
+        let stick = r.plan.map_or(0, |p| p.stick) * STICK;
+        publish(pad(held, stick), Some(fair), r, now);
+        r.last_stick = stick.signum();
+        if now.wrapping_sub(attacked) >= ATTACK_DONE_FRAMES || (!in_air && now > attacked + 1) {
+            partner::publish(MappedInputs::empty(), None);
+            return Some(outcome(r));
+        }
+        return None;
+    }
+
+    if airborne >= 1 && !r.blind {
+        // Plan again from where the partner really is, against the same predicted flight.
+        let start = Instant::now();
+        let partner = Partner::Airborne {
+            x,
+            vx,
+            airborne: airborne as u32,
+            base_y: r.base_y,
+            stick_now: r.last_stick,
+            attacking_since: None,
+        };
+        if let Some(p) = plan(&KIT, partner, lr, &r.target_from(now), 1) {
+            r.plan = Some(p.plan);
+            r.plan_miss = p.miss;
+            r.plan_frame = now;
+            r.replans += 1;
+        }
+        r.replan_us = r.replan_us.max(us_since(start));
+    }
+    let Some(p) = r.plan else {
+        return end(r, "interrupted", "Interrupted");
+    };
+    // What's published now is applied next frame and shows the frame after: on airborne frame `airborne + 2`. Jump stays
+    // held through the squat, attack or not, or the jump would be a short hop.
+    let shows_on = (airborne + 2).max(0) as u32;
+    let stick = if shows_on >= STICK_FROM { p.stick * STICK } else { 0 };
+    r.last_stick = stick.signum();
+    if shows_on >= p.attack_on {
+        r.attack_frame = Some(now + 1);
+        let buttons = Buttons::from_bits_truncate(ATTACK.bits() | held.bits());
+        publish(pad(buttons, stick), Some(fair), r, now);
+    } else {
+        publish(pad(held, stick), None, r, now);
+    }
+    None
+}
+
+/// What this rep chose and did, for the drill log's header.
+pub fn detail() -> String {
+    let Ok(r) = REP.lock() else { return String::new() };
+    let (plan, miss) = match r.first {
+        Some((p, m)) => (Some(p), m),
+        None => (None, None),
+    };
+    let miss = match miss {
+        None => "none".to_string(),
+        Some(Miss::TooLate(f)) => format!("too_late:{}", f),
+        Some(Miss::OutOfReach(u)) => format!("out_of_reach:{:.2}", u),
+        Some(Miss::WrongHitbox) => "wrong_hitbox".to_string(),
+        Some(Miss::WrongWay) => "wrong_way".to_string(),
+    };
+    let last_miss = match r.plan_miss {
+        None => "none",
+        Some(Miss::TooLate(_)) => "too_late",
+        Some(Miss::OutOfReach(_)) => "out_of_reach",
+        Some(Miss::WrongHitbox) => "wrong_hitbox",
+        Some(Miss::WrongWay) => "wrong_way",
+    };
+    format!(
+        "mode=return planning={} start_x={:.3} stim={} react={} began={} move_start={} first_hitbox={} contact={} gate={} launch_final={} lands={} \
+         first_input={} jump={} attack={} attack_seen={} jump_on={} stick={} attack_on={} hit_on={} hit_frame={} margin={:.3} robust={} deep={} miss={} \
+         last_miss={} last_stick={} last_attack_on={} replans={} blind={} hit={} dealt={:.2} sent_x={:.4} p1_x={:.3} \
+         target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} predict_us={} plan_us={} replan_us={} result={}",
+        r.planning as i32,
+        r.start_x,
+        match r.stimulus {
+            PartnerStimulus::FIRST_HITBOX => "first_hitbox",
+            PartnerStimulus::CONTACT => "contact",
+            _ => "move_start",
+        },
+        r.reaction,
+        opt(r.began),
+        opt(r.move_start),
+        opt(r.first_hitbox),
+        opt(r.contact),
+        opt(r.gate()),
+        opt(r.launch_final),
+        r.lands.map_or(-1, |l| l as i64),
+        opt(r.first_input),
+        opt(r.jump_frame),
+        opt(r.attack_frame),
+        opt(r.attack_seen),
+        plan.map_or(-1, |p| p.jump_on as i64),
+        plan.map_or(0, |p| p.stick),
+        plan.map_or(-1, |p| p.attack_on as i64),
+        plan.map_or(-1, |p| p.hit_on as i64),
+        plan.map_or(-1, |p| p.hit_frame as i64),
+        plan.map_or(0.0, |p| p.margin),
+        plan.map_or(0, |p| p.robust as i32),
+        plan.map_or(0, |p| p.deep as i32),
+        miss,
+        last_miss,
+        r.plan.map_or(0, |p| p.stick),
+        r.plan.map_or(-1, |p| p.attack_on as i64),
+        r.replans,
+        r.blind as i32,
+        opt(r.hit.map(|h| h.0)),
+        r.hit.map_or(0.0, |h| h.1),
+        r.sent_x.unwrap_or(0.0),
+        r.p1_x,
+        r.target_x,
+        opt(r.target_landed_at),
+        r.target_percent,
+        r.target_weight,
+        r.stun.first().copied().unwrap_or(-1.0),
+        r.predict_us,
+        r.plan_us,
+        r.replan_us,
+        r.result,
+    )
+}

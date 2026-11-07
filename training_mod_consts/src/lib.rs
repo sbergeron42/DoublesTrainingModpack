@@ -109,6 +109,9 @@ pub struct TrainingModpackMenu {
     pub partner_positioning: PartnerPositioning,
     pub partner_target_escape: TargetEscape,
     pub partner_auto_reset: OnOff,
+    pub partner_mode: PartnerMode,
+    pub partner_stimulus: PartnerStimulus,
+    pub partner_reaction: Delay,
     #[serde(default)]
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
 }
@@ -247,6 +250,9 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_positioning: PartnerPositioning::SAVED,
     partner_target_escape: TargetEscape::NEVER,
     partner_auto_reset: OnOff::ON,
+    partner_mode: PartnerMode::THROW_FEEDER,
+    partner_stimulus: PartnerStimulus::MOVE_START,
+    partner_reaction: Delay::D15,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
 };
 
@@ -1108,6 +1114,13 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         ToggleSingle,
         false,
     ));
+    partner_tab_submenus.push(PartnerMode::to_submenu(
+        "Mode",
+        "partner_mode",
+        "Mode: Throw Feeder: the partner grabs and throws the opponent for your followup.\nReturn: you hit the opponent, and the partner (Zelda) hits it back to you with forward air's late hit.",
+        ToggleSingle,
+        false,
+    ));
     partner_tab_submenus.push(PartnerThrow::to_submenu(
         "Throw",
         "partner_throws",
@@ -1141,6 +1154,20 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         "partner_auto_reset",
         "Auto Reset: On: the scene resets when the followup is over.\nOff: it waits for your Load State.",
         ToggleSingle,
+        false,
+    ));
+    partner_tab_submenus.push(PartnerStimulus::to_submenu(
+        "Reaction Stimulus",
+        "partner_stimulus",
+        "Reaction Stimulus (Return): What the partner reacts to. Move Start: your attack begins. First Hitbox: it's out.\nContact: it hits the opponent. Several: one at random each rep.",
+        ToggleMultiple,
+        false,
+    ));
+    partner_tab_submenus.push(Delay::to_submenu(
+        "Reaction Frames",
+        "partner_reaction",
+        "Reaction Frames (Return): How many frames after the stimulus the partner may first move.\nSeveral: one at random each rep.",
+        ToggleMultiple,
         false,
     ));
     let partner_tab = Tab {

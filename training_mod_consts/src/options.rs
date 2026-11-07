@@ -844,6 +844,25 @@ byteflags! {
 
 impl_submenutrait!(TargetEscape);
 
+byteflags! {
+    pub struct PartnerMode {
+        pub THROW_FEEDER = "Throw Feeder",
+        pub RETURN = "Return",
+    }
+}
+
+impl_submenutrait!(PartnerMode);
+
+byteflags! {
+    pub struct PartnerStimulus {
+        pub MOVE_START = "Move Start",
+        pub FIRST_HITBOX = "First Hitbox",
+        pub CONTACT = "Contact",
+    }
+}
+
+impl_submenutrait!(PartnerStimulus);
+
 // TODO!() Is this redundant with OnOff?
 byteflags! {
     pub struct BoolFlag {

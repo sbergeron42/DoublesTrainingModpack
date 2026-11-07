@@ -116,10 +116,21 @@ static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static WRITER_STARTED: AtomicBool = AtomicBool::new(false);
 // What the drill chose for this rep, for the log.
 static DETAIL: Mutex<String> = Mutex::new(String::new());
+// A number a test sets to mark which part of a run each rep belongs to (0: none).
+static TAG: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_tag(tag: u32) {
+    TAG.store(tag, Relaxed);
+}
 
 /// How many reps have begun.
 pub fn count() -> u32 {
     REP.load(Relaxed)
+}
+
+/// The frame the last rep started running on.
+pub fn ready_frame() -> u32 {
+    READY_FRAME.load(Relaxed)
 }
 
 pub fn state() -> RepState {
@@ -199,8 +210,9 @@ pub fn end(reason: &'static str) {
     let records = RECORDS.lock().map(|mut r| core::mem::replace(&mut *r, spare)).unwrap_or_default();
     let detail = DETAIL.lock().map(|mut d| core::mem::take(&mut *d)).unwrap_or_default();
     let header = format!(
-        "REP rep={} begin={} ready={} end={} reason={} settle_timeout={} records={} dropped={} {}",
+        "REP rep={} tag={} begin={} ready={} end={} reason={} settle_timeout={} records={} dropped={} {}",
         REP.load(Relaxed),
+        TAG.load(Relaxed),
         BEGIN_FRAME.load(Relaxed),
         READY_FRAME.load(Relaxed),
         frame_counter::ingame_frames(),

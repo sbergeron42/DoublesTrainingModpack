@@ -6,7 +6,8 @@
 //! - `is_operation_cpu` is false for it, the same opt-out humans get, so mash, shield, DI, full hop and forced aerials
 //!   leave it alone.
 //!
-//! The Partner menu row chooses the CPU, and `feeder` plays it. The `partner_test` feature adds a test script.
+//! The Partner menu row chooses the CPU, and `feeder` plays it: throws, or with Mode on Return, `returns`. The `partner_test`
+//! feature adds a test script.
 //!
 //! `arrange` places fighters with one controller, and holds CPUs still the same way while it's on. `rep` runs one rep of a
 //! drill, from a save state reset, and keeps its log.
@@ -28,6 +29,7 @@ pub mod capture;
 pub mod feeder;
 pub mod predict;
 pub mod rep;
+pub mod returns;
 #[cfg(feature = "partner_test")]
 pub mod test_script;
 

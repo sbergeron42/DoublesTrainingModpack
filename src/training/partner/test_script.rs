@@ -4,6 +4,10 @@
 //! scenario, Right starts a run of the selected scenario, Up selects what triggers an automatic save state load. Runs on
 //! the Training stage so positions repeat.
 //!
+//! The last scenarios are for the Return drill (step 6). A scripted P1: while it's on, P1 forward tilts a fixed number of
+//! frames into every rep, the same way each time. A sweep of the Return rows and save state slots with it. And turning the
+//! return's planning off and on, to measure what it costs.
+//!
 //! A log goes to `sd:/ultimate/TrainingModpack/partner_test_log.txt`. Line kinds:
 //! - T: the owner changed. S: a fighter's status changed.
 //! - R and E: a run started and ended. W: a control call the partner wrote.
@@ -23,12 +27,12 @@ use smash::lib::lua_const::*;
 
 use training_mod_sync::*;
 
-use crate::common::consts::{PartnerFighter, PartnerPummels, PartnerThrow};
+use crate::common::consts::{Delay, PartnerFighter, PartnerPositioning, PartnerPummels, PartnerStimulus, PartnerThrow, SaveStateSlot};
 use crate::common::input::{Buttons, Controller, MappedInputs};
 use crate::common::menu::QUICK_MENU_ACTIVE;
 use crate::common::MENU;
-use crate::training::partner::{feeder, rep};
-use crate::training::{partner, save_states};
+use crate::training::partner::{feeder, rep, returns};
+use crate::training::{frame_counter, partner, save_states};
 use crate::training::ui::menu::VANILLA_MENU_ACTIVE;
 
 const ENTRY: i32 = 2; // P3
@@ -58,7 +62,7 @@ const TILT_STICK: i32 = 70;
 const FTILT_RUN_FRAMES: u32 = 200;
 
 /// In order, as Down selects them.
-const SCENARIOS: u32 = 15;
+const SCENARIOS: u32 = 18;
 const PRESS: u32 = 0; // one-frame jump presses, for the input delay
 const FAIR: u32 = 1; // full hop, forward air, drift forward
 const DRIFT_BACK_KIND: u32 = 2; // full hop, stick held back, forward air chosen by air_kind
@@ -74,6 +78,12 @@ const FTILT: u32 = 11; // one forward tilt, then standing: a hit with hitlag, fo
 const REP_LOOP_FTILT: u32 = 12; // reps of the forward tilt, one after another, with the drill log on
 const FAIR_STILL: u32 = 13; // full hop and forward air with the stick neutral throughout: no drift (step 5)
 const REP_LOOP_FAIR_STILL: u32 = 14; // reps of that, with the drill log on
+const SCRIPTED_P1: u32 = 15; // Right turns the scripted P1 on or off: a forward tilt P1_TILT_AFTER frames into each rep
+const RETURN_SWEEP: u32 = 16; // Right: the scripted P1 on, through each step of return_step, then quiet (no drill log)
+const PLANNING: u32 = 17; // Right turns the return's planning off or on
+
+// Frames from a rep starting to run to the scripted P1's forward tilt, counted in the input mapping hook.
+const P1_TILT_AFTER: u32 = 20;
 
 const SWEEP_REPS: u32 = 10;
 const SWEEP_STEPS: u32 = 20;
@@ -112,6 +122,12 @@ static SWEEPING: AtomicBool = AtomicBool::new(false);
 static SWEEP_BASE: AtomicU32 = AtomicU32::new(0);
 static SWEEP_STEP: AtomicU32 = AtomicU32::new(u32::MAX);
 static LINES: Mutex<String> = Mutex::new(String::new());
+static P1_SCRIPTED: AtomicBool = AtomicBool::new(false);
+static RETURN_SWEEPING: AtomicBool = AtomicBool::new(false);
+// Set once the return sweep is over: the drill log stays off, for frame timing.
+static QUIET: AtomicBool = AtomicBool::new(false);
+static PLANNING_ON: AtomicBool = AtomicBool::new(true);
+static P1_LR: AtomicI32 = AtomicI32::new(1);
 
 fn line(text: String) {
     // During rep loops and the feeder, the drill log is what's being measured.
@@ -223,6 +239,63 @@ fn set_owned(owned: bool) {
     }
 }
 
+/// A step of the return sweep: the rows and slot, for this many reps. The conf's slots: 1, Mario at 60% 12 ahead of you and
+/// Zelda 78 ahead facing you; 2, the same with Mario at 8%; 3, Zelda 150 ahead; 4, Mario 100 ahead, out of your tilt's
+/// reach and behind Zelda (`.lab/partner/conf-return`).
+fn return_step(step: u32) -> Option<(PartnerStimulus, Delay, PartnerPositioning, SaveStateSlot, u32)> {
+    use PartnerPositioning as Pos;
+    use PartnerStimulus as Stim;
+    use SaveStateSlot as Slot;
+    Some(match step {
+        0 => (Stim::MOVE_START, Delay::D15, Pos::SAVED, Slot::S1, 100), // the fixed setup
+        1 => (Stim::FIRST_HITBOX, Delay::D15, Pos::SAVED, Slot::S1, 20),
+        2 => (Stim::CONTACT, Delay::D15, Pos::SAVED, Slot::S1, 20),
+        3 => (Stim::all(), Delay::all(), Pos::SAVED, Slot::S1, 40), // any stimulus, any reaction from 0 to 30
+        4 => (Stim::MOVE_START, Delay::D15, Pos::FREE_RANDOM, Slot::S1, 100), // the partner moved up to 10 units
+        5 => (Stim::MOVE_START, Delay::D30, Pos::SAVED, Slot::S2, 20), // too low, and a slow reaction: too late
+        6 => (Stim::MOVE_START, Delay::D15, Pos::SAVED, Slot::S3, 20), // the partner too far
+        7 => (Stim::MOVE_START, Delay::D15, Pos::SAVED, Slot::S4, 20), // your pass misses
+        _ => return None,
+    })
+}
+
+/// Sets the Return rows and slot for this point in the return sweep. At the end: the fixed setup, with the drill log off.
+fn return_sweep() {
+    // The rep under way when the sweep started doesn't count: its P1 may not have tilted.
+    let (finished, base) = (feeder::reps_finished(), SWEEP_BASE.load(Relaxed));
+    if finished < base {
+        return;
+    }
+    let mut done = finished - base;
+    let mut step = 0;
+    while let Some((.., reps)) = return_step(step) {
+        if done < reps {
+            break;
+        }
+        done -= reps;
+        step += 1;
+    }
+    if SWEEP_STEP.swap(step, Relaxed) == step {
+        return;
+    }
+    keep_line(format!("Y f={} step={}", FRAME.load(Relaxed), step));
+    let (stimulus, reaction, positioning, slot) = match return_step(step) {
+        Some((stimulus, reaction, positioning, slot, _)) => (stimulus, reaction, positioning, slot),
+        None => {
+            RETURN_SWEEPING.store(false, Relaxed);
+            QUIET.store(true, Relaxed);
+            rep::set_logging(false);
+            (PartnerStimulus::MOVE_START, Delay::D15, PartnerPositioning::SAVED, SaveStateSlot::S1)
+        }
+    };
+    rep::set_tag(step + 1);
+    let mut menu = lock_write(&MENU);
+    menu.partner_stimulus = stimulus;
+    menu.partner_reaction = reaction;
+    menu.partner_positioning = positioning;
+    menu.save_state_slot = slot;
+}
+
 /// Sets the Partner rows for this point in the sweep, and turns the Partner row off at the end.
 fn sweep() {
     let step = (feeder::reps_finished() - SWEEP_BASE.load(Relaxed)) / SWEEP_REPS;
@@ -250,11 +323,14 @@ fn sweep() {
 /// Once per frame, from the input mapping hook for P1.
 pub fn on_input_frame(p1: &Controller) {
     let frame = FRAME.fetch_add(1, Relaxed) + 1;
-    if read_with(&MENU, |m| m.partner) != PartnerFighter::OFF && !rep::logging() {
+    if read_with(&MENU, |m| m.partner) != PartnerFighter::OFF && !rep::logging() && !QUIET.load(Relaxed) {
         rep::set_logging(true);
     }
     if SWEEPING.load(Relaxed) {
         sweep();
+    }
+    if RETURN_SWEEPING.load(Relaxed) {
+        return_sweep();
     }
     // The D-pad also moves the menus: it only drives the script while neither is open.
     let menu_open = read(&VANILLA_MENU_ACTIVE) || read(&QUICK_MENU_ACTIVE);
@@ -291,7 +367,24 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         SCENARIO.store(next, Relaxed);
         line(format!("N f={} scenario={}", frame, next));
     }
-    if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == FEEDER_SWEEP {
+    if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == SCRIPTED_P1 {
+        let on = !P1_SCRIPTED.load(Relaxed);
+        P1_SCRIPTED.store(on, Relaxed);
+        keep_line(format!("K f={} scripted_p1={}", frame, on as i32));
+    } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == RETURN_SWEEP {
+        P1_SCRIPTED.store(true, Relaxed);
+        QUIET.store(false, Relaxed);
+        SWEEP_BASE.store(feeder::reps_finished() + 1, Relaxed);
+        SWEEP_STEP.store(u32::MAX, Relaxed);
+        rep::set_tag(0);
+        RETURN_SWEEPING.store(true, Relaxed);
+        keep_line(format!("K f={} return_sweep=1", frame));
+    } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == PLANNING {
+        let on = !PLANNING_ON.load(Relaxed);
+        PLANNING_ON.store(on, Relaxed);
+        returns::set_planning(on);
+        keep_line(format!("K f={} planning={}", frame, on as i32));
+    } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == FEEDER_SWEEP {
         SWEEP_BASE.store(feeder::reps_finished(), Relaxed);
         SWEEP_STEP.store(u32::MAX, Relaxed);
         SWEEPING.store(true, Relaxed);
@@ -316,6 +409,19 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         SCRIPT_FRAME.store(0, Relaxed);
         RUN.fetch_add(1, Relaxed);
         RUNNING.store(true, Relaxed);
+    }
+}
+
+/// From the input mapping hook for P1, last: the scripted P1 replaces P1's input on the frame of its forward tilt.
+pub fn on_p1_mapped(out: *mut MappedInputs) {
+    if !P1_SCRIPTED.load(Relaxed) || rep::state() != rep::RepState::Running {
+        return;
+    }
+    // The counter ticks in the first fighter hook of a frame, so here it's still the frame before's: the same each rep.
+    if frame_counter::ingame_frames().wrapping_sub(rep::ready_frame()) == P1_TILT_AFTER {
+        unsafe {
+            *out = inputs(ATTACK, TILT_STICK * P1_LR.load(Relaxed));
+        }
     }
 }
 
@@ -385,6 +491,9 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
         return;
     }
     let (x, y) = (PostureModule::pos_x(module_accessor), PostureModule::pos_y(module_accessor));
+    if entry == 0 {
+        P1_LR.store(if PostureModule::lr(module_accessor) < 0.0 { -1 } else { 1 }, Relaxed);
+    }
 
     // Save state loads: when one began and ended, and every fighter per frame around it.
     let loading = save_states::is_loading();
