@@ -58,7 +58,7 @@ const TILT_STICK: i32 = 70;
 const FTILT_RUN_FRAMES: u32 = 200;
 
 /// In order, as Down selects them.
-const SCENARIOS: u32 = 13;
+const SCENARIOS: u32 = 15;
 const PRESS: u32 = 0; // one-frame jump presses, for the input delay
 const FAIR: u32 = 1; // full hop, forward air, drift forward
 const DRIFT_BACK_KIND: u32 = 2; // full hop, stick held back, forward air chosen by air_kind
@@ -72,6 +72,8 @@ const REP_LOOP_UNLOGGED: u32 = 9; // the same with the drill log off, to compare
 const FEEDER_SWEEP: u32 = 10; // the Partner rows set to each throw and pummel setting in turn, SWEEP_REPS reps each
 const FTILT: u32 = 11; // one forward tilt, then standing: a hit with hitlag, for the flight prediction (step 4)
 const REP_LOOP_FTILT: u32 = 12; // reps of the forward tilt, one after another, with the drill log on
+const FAIR_STILL: u32 = 13; // full hop and forward air with the stick neutral throughout: no drift (step 5)
+const REP_LOOP_FAIR_STILL: u32 = 14; // reps of that, with the drill log on
 
 const SWEEP_REPS: u32 = 10;
 const SWEEP_STEPS: u32 = 20;
@@ -184,6 +186,12 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
             f if f > ATTACK_FRAME => (inputs(NEUTRAL, forward), None),
             _ => (inputs(jump_or_neutral, 0), None),
         }),
+        // A with the stick neutral is a neutral air: air_kind makes it the forward air.
+        FAIR_STILL => Some(if f == ATTACK_FRAME {
+            (inputs(ATTACK, 0), Some(fair))
+        } else {
+            (inputs(jump_or_neutral, 0), Some(fair))
+        }),
         DRIFT_BACK_KIND | DRIFT_BACK_PLAIN => {
             let stick = if f >= DRIFT_FROM { back } else { 0 };
             let kind = if scenario == DRIFT_BACK_KIND { Some(fair) } else { None };
@@ -292,11 +300,16 @@ fn handle_dpad(p1: &Controller, frame: u32) {
             set_owned(true);
         }
         let scenario = SCENARIO.load(Relaxed);
-        if scenario == REP_LOOP_LOGGED || scenario == REP_LOOP_UNLOGGED || scenario == REP_LOOP_FTILT {
+        if [REP_LOOP_LOGGED, REP_LOOP_UNLOGGED, REP_LOOP_FTILT, REP_LOOP_FAIR_STILL].contains(&scenario) {
             // A load trigger would cut every rep short. Opening the mod menu (D-pad Up + B) steps the trigger too.
             TRIGGER.store(NO_TRIGGER, Relaxed);
             rep::set_logging(scenario != REP_LOOP_UNLOGGED);
-            LOOP_SCENARIO.store(if scenario == REP_LOOP_FTILT { FTILT } else { FAIR }, Relaxed);
+            let looped = match scenario {
+                REP_LOOP_FTILT => FTILT,
+                REP_LOOP_FAIR_STILL => FAIR_STILL,
+                _ => FAIR,
+            };
+            LOOP_SCENARIO.store(looped, Relaxed);
             LOOPING.store(true, Relaxed);
             return;
         }

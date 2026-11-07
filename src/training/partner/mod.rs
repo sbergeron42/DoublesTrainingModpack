@@ -24,6 +24,7 @@ use crate::common::input::{ControlModuleInternal, MappedInputs};
 use crate::training::{doubles, input_record};
 
 pub mod arrange;
+pub mod capture;
 pub mod feeder;
 pub mod predict;
 pub mod rep;
@@ -57,6 +58,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     arrange::on_fighter_hook(module_accessor);
     rep::on_fighter_hook(module_accessor);
     predict::on_fighter_hook(module_accessor);
+    capture::on_fighter_hook(module_accessor);
     feeder::on_fighter_hook(module_accessor);
 }
 
