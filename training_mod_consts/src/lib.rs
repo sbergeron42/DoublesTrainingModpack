@@ -101,6 +101,14 @@ pub struct TrainingModpackMenu {
     pub lra_reset: OnOff,
     pub team_outlines: OnOff,
     pub team_attack: OnOff,
+    pub partner: PartnerFighter,
+    // A row's saved length has to match, or the whole settings file is deleted on load (common/menu.rs). An added option means a
+    // new key: this was partner_throw, with four.
+    pub partner_throws: PartnerThrow,
+    pub partner_pummels: PartnerPummels,
+    pub partner_positioning: PartnerPositioning,
+    pub partner_target_escape: TargetEscape,
+    pub partner_auto_reset: OnOff,
     #[serde(default)]
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
 }
@@ -233,6 +241,12 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     lra_reset: OnOff::ON,
     team_outlines: OnOff::ON,
     team_attack: OnOff::ON,
+    partner: PartnerFighter::OFF,
+    partner_throws: PartnerThrow::FORWARD,
+    partner_pummels: PartnerPummels::ZERO,
+    partner_positioning: PartnerPositioning::SAVED,
+    partner_target_escape: TargetEscape::NEVER,
+    partner_auto_reset: OnOff::ON,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
 };
 
@@ -1084,6 +1098,61 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         ),
     };
     overall_menu.tabs.push(doubles_tab);
+
+    // Partner Tab
+    let mut partner_tab_submenus: Vec<SubMenu> = Vec::new();
+    partner_tab_submenus.push(PartnerFighter::to_submenu(
+        "Partner",
+        "partner",
+        "Partner: A CPU on your team the mod plays, to feed you throws.\nThe drill uses the save state slot: Arrange Fighters, then Save State.",
+        ToggleSingle,
+        false,
+    ));
+    partner_tab_submenus.push(PartnerThrow::to_submenu(
+        "Throw",
+        "partner_throws",
+        "Throw: Which throw the partner uses. Several: one at random each rep.\nSmart: forward or back, whichever goes toward you at that moment.",
+        ToggleMultiple,
+        false,
+    ));
+    partner_tab_submenus.push(PartnerPummels::to_submenu(
+        "Pummels",
+        "partner_pummels",
+        "Pummels: How many times the partner pummels before throwing. Several: one at random each rep.",
+        ToggleMultiple,
+        false,
+    ));
+    partner_tab_submenus.push(PartnerPositioning::to_submenu(
+        "Positioning",
+        "partner_positioning",
+        "Positioning: Where each rep starts.\nThrow Side: forward and back throws leave toward you. Free Random: the partner and opponent move, on either side.",
+        ToggleSingle,
+        false,
+    ));
+    partner_tab_submenus.push(TargetEscape::to_submenu(
+        "Target Escape",
+        "partner_target_escape",
+        "Target Escape: Never: the opponent holds still until thrown, and the grab can't run out.\nUse Profile: it acts on its own settings, and can escape.",
+        ToggleSingle,
+        false,
+    ));
+    partner_tab_submenus.push(OnOff::to_submenu(
+        "Auto Reset",
+        "partner_auto_reset",
+        "Auto Reset: On: the scene resets when the followup is over.\nOff: it waits for your Load State.",
+        ToggleSingle,
+        false,
+    ));
+    let partner_tab = Tab {
+        id: "partner",
+        title: "Partner",
+        submenus: StatefulTable::with_items(
+            NX_SUBMENU_ROWS,
+            NX_SUBMENU_COLUMNS,
+            partner_tab_submenus,
+        ),
+    };
+    overall_menu.tabs.push(partner_tab);
 
     // Ensure root tabs have first tab selected
     if overall_menu.tabs.get_selected().is_none() {

@@ -1,0 +1,640 @@
+//! The throw feeder: the partner grabs the opponent, pummels a chosen number of times and throws, so you can practise the
+//! followup. Then the scene resets and it goes again. The Partner menu tab sets it up.
+//!
+//! A rep's throw and pummels are rolled once, when it begins. Inputs go through the partner's channel like any other: published
+//! in a fighter hook on frame N, written by the control call on frame N + 1.
+//!
+//! Each frame P1's fighter hook runs first, then each CPU's control call and fighter hook, in entry order. So what happens here
+//! follows that order: `on_frame` first, then `on_target_frame` and `on_partner_frame` as those fighters come up.
+
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering::Relaxed};
+
+use smash::app::{lua_bind::*, BattleObjectModuleAccessor};
+use smash::hash40;
+use smash::lib::lua_const::*;
+use smash::phx::Vector2f;
+use training_mod_sync::*;
+
+use crate::common::consts::*;
+use crate::common::input::{Buttons, MappedInputs};
+use crate::common::menu::QUICK_MENU_ACTIVE;
+use crate::common::{is_airborne, is_dead, is_in_clatter, is_in_hitstun, is_in_tech, is_ready_go, try_get_module_accessor, MENU};
+use crate::training::partner::{self, arrange, rep};
+use crate::training::ui::menu::VANILLA_MENU_ACTIVE;
+use crate::training::ui::notifications;
+use crate::training::{doubles, frame_counter, save_states};
+
+const NONE: i32 = -1;
+const HEADER: &str = "Partner";
+const NOTICE_FRAMES: u32 = 120;
+const WAITING_NOTICE_FRAMES: u32 = 300;
+const UNUSABLE_NOTICE_AFTER_FRAMES: u32 = 30;
+const GONE_AFTER_FRAMES: u32 = 60;
+
+const NEUTRAL: Buttons = Buttons::FLICK_JUMP;
+// What a controller's grab button produces, read from P1's mapped inputs. Catch alone comes out as a jab.
+const GRAB: Buttons = Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::GUARD.bits() | Buttons::CATCH.bits());
+const ATTACK: Buttons =
+    Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::ATTACK.bits() | Buttons::ATTACK_RAW.bits());
+const STICK: i8 = 127;
+
+// A press is one frame, and a fresh press needs a gap: the game reads a held button once.
+const PRESS_GAP_FRAMES: u32 = 8;
+const GRAB_TIMEOUT_FRAMES: u32 = 240;
+const THROW_TIMEOUT_FRAMES: u32 = 60;
+// The followup is over once the target has been free this long.
+const FOLLOWUP_FREE_FRAMES: u32 = 20;
+const FOLLOWUP_MAX_FRAMES: u32 = 420;
+// Long enough to read the notice before the scene resets.
+const AFTER_NOTICE_FRAMES: u32 = 45;
+// The clatter time is what runs out to end a grab. Under Never it stays at least this high.
+const CLATTER_KEEP: f32 = 30.0;
+
+// Throw Side and Free Random put the target this far in front of the partner. A grab reaches further than this (Switch: Zelda).
+const PLACED_GAP: f32 = 8.0;
+const FREE_RANDOM_RANGE: f32 = 20.0;
+const GROUND_SEARCH_UNITS: i32 = 60;
+// The two push each other apart, so right at an edge the outer one goes over: 11 reps in 13, 1 unit from it on the Switch.
+const EDGE_MARGIN: f32 = 6.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[repr(u8)]
+enum Phase {
+    Off = 0,
+    Waiting = 1, // a Save State or Load State starts the next rep
+    Between = 2, // the next rep starts when the pause is over
+    Reset = 3,
+    Grab = 4,
+    Hold = 5,
+    Throw = 6,
+    Followup = 7,
+}
+
+static PHASE: AtomicU8 = AtomicU8::new(Phase::Off as u8);
+static PHASE_START: AtomicU32 = AtomicU32::new(0);
+static PAUSE_UNTIL: AtomicU32 = AtomicU32::new(0);
+static PARTNER: AtomicI32 = AtomicI32::new(NONE);
+static TARGET: AtomicI32 = AtomicI32::new(NONE);
+static THROW: RwLock<PartnerThrow> = RwLock::new(PartnerThrow::FORWARD);
+static SMART_USED: AtomicBool = AtomicBool::new(false);
+static P1_X: AtomicU32 = AtomicU32::new(0);
+static PUMMELS_WANTED: AtomicU32 = AtomicU32::new(0);
+static PUMMELS_DONE: AtomicU32 = AtomicU32::new(0);
+static GRAB_SEEN: AtomicBool = AtomicBool::new(false);
+static LAST_PRESS: AtomicU32 = AtomicU32::new(0);
+static PLACED: AtomicBool = AtomicBool::new(false);
+static PAIR_PLACED: AtomicBool = AtomicBool::new(false);
+static THROW_MOTION: AtomicU32 = AtomicU32::new(0);
+static TARGET_FREE: AtomicU32 = AtomicU32::new(0);
+static TARGET_DEAD: AtomicBool = AtomicBool::new(false);
+static ARRANGING: AtomicBool = AtomicBool::new(false);
+static SAVES_SEEN: AtomicU32 = AtomicU32::new(0);
+static UNUSABLE_FRAMES: AtomicU32 = AtomicU32::new(0);
+static UNUSABLE_ENTRY: AtomicI32 = AtomicI32::new(NONE);
+static GONE_FRAMES: AtomicU32 = AtomicU32::new(0);
+static LAST_STATUS: AtomicI32 = AtomicI32::new(NONE);
+static LAST_FRAME: AtomicU32 = AtomicU32::new(u32::MAX);
+static LAST_PARTNER_FRAME: AtomicU32 = AtomicU32::new(u32::MAX);
+static LAST_TARGET_FRAME: AtomicU32 = AtomicU32::new(u32::MAX);
+static REPS_FINISHED: AtomicU32 = AtomicU32::new(0);
+
+/// How many reps have ended.
+pub fn reps_finished() -> u32 {
+    REPS_FINISHED.load(Relaxed)
+}
+
+/// Whether the feeder is playing a CPU.
+pub fn active() -> bool {
+    PARTNER.load(Relaxed) != NONE
+}
+
+fn phase() -> Phase {
+    match PHASE.load(Relaxed) {
+        1 => Phase::Waiting,
+        2 => Phase::Between,
+        3 => Phase::Reset,
+        4 => Phase::Grab,
+        5 => Phase::Hold,
+        6 => Phase::Throw,
+        7 => Phase::Followup,
+        _ => Phase::Off,
+    }
+}
+
+fn set_phase(phase: Phase) {
+    PHASE.store(phase as u8, Relaxed);
+    PHASE_START.store(frame_counter::ingame_frames(), Relaxed);
+}
+
+fn in_phase_frames() -> u32 {
+    frame_counter::ingame_frames().wrapping_sub(PHASE_START.load(Relaxed))
+}
+
+fn notice(message: &str, frames: u32) {
+    notifications::clear_notification(HEADER);
+    notifications::notification(HEADER.to_string(), message.to_string(), frames);
+}
+
+fn pad(buttons: Buttons, stick_x: i8, stick_y: i8) -> MappedInputs {
+    let mut input = MappedInputs::empty();
+    input.buttons = buttons;
+    input.lstick_x = stick_x;
+    input.lstick_y = stick_y;
+    input
+}
+
+fn publish(input: MappedInputs) {
+    partner::publish(input, None);
+}
+
+fn accessor(entry: i32) -> Option<*mut BattleObjectModuleAccessor> {
+    let fighter_id = match entry {
+        0 => FighterId::Player,
+        1 => FighterId::CPU,
+        2 => FighterId::CPU2,
+        3 => FighterId::CPU3,
+        _ => return None,
+    };
+    try_get_module_accessor(fighter_id)
+}
+
+/// Whether the selected slot was saved with the fighters in this match. If it wasn't, it's nothing to drill from.
+unsafe fn slot_fits_match() -> bool {
+    (0..4).filter(|e| save_states::entry_is_active(*e)).all(|e| {
+        accessor(e).map_or(false, |boma| smash::app::utility::get_kind(&mut *boma) == save_states::saved_spot(e).fighter_kind)
+    })
+}
+
+fn usable_partner(entry: i32) -> bool {
+    save_states::entry_is_active(entry) && !doubles::is_human_entry(entry) && doubles::are_teammates(0, entry)
+}
+
+/// The CPU the menu row asks for, once it can be played.
+unsafe fn wanted_partner() -> i32 {
+    let row = read_with(&MENU, |m| m.partner);
+    let Some(entry) = row.into_entry() else {
+        UNUSABLE_FRAMES.store(0, Relaxed);
+        return NONE;
+    };
+    if !doubles::is_team_mode() || !is_ready_go() {
+        UNUSABLE_FRAMES.store(0, Relaxed);
+        return NONE;
+    }
+    let states_on = read_with(&MENU, |m| m.save_state_enable) == OnOff::ON;
+    // A partner that's already playing only stops if it's left the match: No. of CPUs was lowered, say.
+    if states_on && PARTNER.load(Relaxed) == entry {
+        if save_states::entry_is_active(entry) {
+            GONE_FRAMES.store(0, Relaxed);
+            return entry;
+        }
+        if GONE_FRAMES.fetch_add(1, Relaxed) < GONE_AFTER_FRAMES {
+            return entry;
+        }
+    }
+    GONE_FRAMES.store(0, Relaxed);
+    if states_on && usable_partner(entry) {
+        UNUSABLE_FRAMES.store(0, Relaxed);
+        return entry;
+    }
+    // Another unusable choice gets its own notice, or going from P2 to P4 would look like nothing happening.
+    if UNUSABLE_ENTRY.swap(entry, Relaxed) != entry {
+        UNUSABLE_FRAMES.store(0, Relaxed);
+    }
+    if UNUSABLE_FRAMES.fetch_add(1, Relaxed) == UNUSABLE_NOTICE_AFTER_FRAMES {
+        if states_on {
+            notice(&format!("P{} isn't a CPU on your team", entry + 1), NOTICE_FRAMES * 2);
+        } else {
+            notice("Needs Save States on", NOTICE_FRAMES * 2);
+        }
+    }
+    NONE
+}
+
+fn release() {
+    publish(MappedInputs::empty());
+    partner::set_held(None);
+    save_states::clear_placements();
+}
+
+fn wait_for_layout() {
+    SAVES_SEEN.store(save_states::saves(), Relaxed);
+    notice("Save or Load State to start", WAITING_NOTICE_FRAMES);
+    set_phase(Phase::Waiting);
+}
+
+/// Ends the rep that's running, if one is, because something outside it needs the fighters.
+fn stop_rep(reason: &'static str) {
+    if matches!(phase(), Phase::Reset | Phase::Grab | Phase::Hold | Phase::Throw | Phase::Followup) {
+        log_detail();
+        rep::end(reason);
+        REPS_FINISHED.fetch_add(1, Relaxed);
+        release();
+    }
+}
+
+unsafe fn hand_over(next: i32) {
+    let previous = PARTNER.load(Relaxed);
+    if previous != NONE {
+        stop_rep("partner_changed");
+        partner::set_owner(None);
+    }
+    PARTNER.store(next, Relaxed);
+    ARRANGING.store(false, Relaxed);
+    if next == NONE {
+        set_phase(Phase::Off);
+        return;
+    }
+    partner::set_owner(Some(next));
+    if slot_fits_match() {
+        PAUSE_UNTIL.store(0, Relaxed);
+        set_phase(Phase::Between);
+    } else {
+        wait_for_layout();
+    }
+}
+
+/// The nearest fighter on the other team, from where the slot puts them.
+unsafe fn pick_target(partner_entry: i32) -> i32 {
+    let from = save_states::saved_spot(partner_entry).x;
+    (0..4)
+        .filter(|e| *e != partner_entry && save_states::entry_is_active(*e) && !doubles::are_teammates(*e, partner_entry))
+        .map(|e| (e, (save_states::saved_spot(e).x - from).abs()))
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(core::cmp::Ordering::Equal))
+        .map_or(NONE, |(e, _)| e)
+}
+
+unsafe fn start_rep(from_load: bool) {
+    let partner_entry = PARTNER.load(Relaxed);
+    let target = pick_target(partner_entry);
+    if target == NONE {
+        wait_for_layout();
+        return;
+    }
+    TARGET.store(target, Relaxed);
+    let throw = read_with(&MENU, |m| m.partner_throws).get_random();
+    assign(&THROW, if throw == PartnerThrow::empty() { PartnerThrow::FORWARD } else { throw });
+    PUMMELS_WANTED.store(read_with(&MENU, |m| m.partner_pummels).get_random().into_count(), Relaxed);
+    PUMMELS_DONE.store(0, Relaxed);
+    SMART_USED.store(false, Relaxed);
+    GRAB_SEEN.store(false, Relaxed);
+    LAST_PRESS.store(0, Relaxed);
+    PLACED.store(false, Relaxed);
+    PAIR_PLACED.store(false, Relaxed);
+    THROW_MOTION.store(0, Relaxed);
+    TARGET_FREE.store(0, Relaxed);
+    TARGET_DEAD.store(false, Relaxed);
+    let hold_target = read_with(&MENU, |m| m.partner_target_escape) == TargetEscape::NEVER;
+    partner::set_held(if hold_target { Some(target) } else { None });
+    if from_load {
+        rep::begin_from_load();
+    } else {
+        rep::begin();
+    }
+    set_phase(Phase::Reset);
+}
+
+unsafe fn has_ground(boma: *mut BattleObjectModuleAccessor, x: f32, y: f32) -> bool {
+    GroundModule::ray_check(boma, &Vector2f { x, y: y + 3.0 }, &Vector2f { x: 0.0, y: -8.0 }, true) != 0
+}
+
+/// A spot near `from` where the partner and a target `side` of it both have ground under them.
+unsafe fn pair_spot(boma: *mut BattleObjectModuleAccessor, from: f32, y: f32, side: f32) -> Option<f32> {
+    for units in 0..=GROUND_SEARCH_UNITS {
+        for way in [-1.0f32, 1.0] {
+            let x = from + way * side * units as f32;
+            let spots = [x - side * EDGE_MARGIN, x, x + side * PLACED_GAP, x + side * (PLACED_GAP + EDGE_MARGIN)];
+            if spots.iter().all(|spot| has_ground(boma, *spot, y)) {
+                return Some(x);
+            }
+        }
+    }
+    None
+}
+
+/// Decides where this load puts the partner and the target. It runs before either gets to its spot.
+unsafe fn place(boma: *mut BattleObjectModuleAccessor) {
+    let (partner_entry, target) = (PARTNER.load(Relaxed), TARGET.load(Relaxed));
+    let (me, them, you) = (save_states::saved_spot(partner_entry), save_states::saved_spot(target), save_states::saved_spot(0));
+    let positioning = read_with(&MENU, |m| m.partner_positioning);
+    let same_ground = me.grounded && them.grounded && (me.y - them.y).abs() < 1.0;
+    let toward = |x: f32| if x >= me.x { 1.0f32 } else { -1.0 };
+    let (from, side) = if !same_ground {
+        (me.x, None)
+    } else if positioning == PartnerPositioning::THROW_SIDE {
+        let side = match read(&THROW) {
+            PartnerThrow::FORWARD => Some(toward(you.x)),
+            PartnerThrow::BACK => Some(-toward(you.x)),
+            _ => None,
+        };
+        (me.x, side)
+    } else if positioning == PartnerPositioning::FREE_RANDOM {
+        let side = if get_random_int(2) == 0 { 1.0 } else { -1.0 };
+        (me.x + get_random_float(-FREE_RANDOM_RANGE, FREE_RANDOM_RANGE), Some(side))
+    } else {
+        (me.x, None)
+    };
+    if let Some(side) = side {
+        if let Some(x) = pair_spot(boma, from, me.y, side) {
+            save_states::set_placement(partner_entry, x, side);
+            save_states::set_placement(target, x + side * PLACED_GAP, -side);
+            PAIR_PLACED.store(true, Relaxed);
+            return;
+        }
+    }
+    // The fighters stay where they were saved, but a grab has to face its target.
+    save_states::set_placement(partner_entry, me.x, toward(them.x));
+}
+
+fn log_detail() {
+    if rep::logging() {
+        rep::set_detail(format!(
+            "partner={} target={} throw={} smart={} want={} done={} paired={} throw_motion={:#x}",
+            PARTNER.load(Relaxed),
+            TARGET.load(Relaxed),
+            read(&THROW),
+            SMART_USED.load(Relaxed) as i32,
+            PUMMELS_WANTED.load(Relaxed),
+            PUMMELS_DONE.load(Relaxed),
+            PAIR_PLACED.load(Relaxed) as i32,
+            THROW_MOTION.load(Relaxed),
+        ));
+    }
+}
+
+/// The rep is over.
+fn finish(result: &'static str, message: Option<&str>) {
+    log_detail();
+    rep::end(result);
+    REPS_FINISHED.fetch_add(1, Relaxed);
+    release();
+    if let Some(message) = message {
+        notice(message, NOTICE_FRAMES);
+    }
+    if read_with(&MENU, |m| m.partner_auto_reset) == OnOff::ON {
+        let pause = if message.is_some() { AFTER_NOTICE_FRAMES } else { 0 };
+        PAUSE_UNTIL.store(frame_counter::ingame_frames().wrapping_add(pause), Relaxed);
+        set_phase(Phase::Between);
+    } else {
+        SAVES_SEEN.store(save_states::saves(), Relaxed);
+        set_phase(Phase::Waiting);
+    }
+}
+
+/// Once per frame, from P1's fighter hook, which comes first.
+unsafe fn on_frame(boma: *mut BattleObjectModuleAccessor) {
+    let next = wanted_partner();
+    if next != PARTNER.load(Relaxed) {
+        hand_over(next);
+    }
+    if next == NONE {
+        return;
+    }
+    P1_X.store(PostureModule::pos_x(boma).to_bits(), Relaxed);
+    if arrange::active() {
+        if !ARRANGING.swap(true, Relaxed) {
+            SAVES_SEEN.store(save_states::saves(), Relaxed);
+        }
+        stop_rep("arrange");
+        set_phase(Phase::Between);
+        return;
+    }
+    if ARRANGING.swap(false, Relaxed) && save_states::saves() == SAVES_SEEN.load(Relaxed) {
+        // A rep would load over the layout just made, so it waits for a save.
+        wait_for_layout();
+    }
+    if read(&VANILLA_MENU_ACTIVE) || read(&QUICK_MENU_ACTIVE) {
+        stop_rep("menu");
+        if phase() != Phase::Waiting {
+            PAUSE_UNTIL.store(0, Relaxed);
+            set_phase(Phase::Between);
+        }
+        return;
+    }
+    let loading = save_states::is_loading();
+    match phase() {
+        Phase::Waiting => {
+            if loading {
+                start_rep(true);
+            } else if save_states::saves() != SAVES_SEEN.load(Relaxed) {
+                start_rep(false);
+            }
+        }
+        Phase::Between => {
+            if loading {
+                start_rep(true);
+            } else if frame_counter::ingame_frames().wrapping_sub(PAUSE_UNTIL.load(Relaxed)) < u32::MAX / 2 {
+                start_rep(false);
+            }
+        }
+        Phase::Reset => {
+            if loading && !PLACED.swap(true, Relaxed) {
+                place(boma);
+            }
+            if rep::state() == rep::RepState::Running {
+                save_states::clear_placements();
+                set_phase(Phase::Grab);
+            }
+        }
+        Phase::Off => {}
+        _ => {
+            // The Load State combo, or Save State Autoload after a KO.
+            if loading {
+                stop_rep("load");
+                start_rep(true);
+            }
+        }
+    }
+}
+
+fn is_catching(status: i32) -> bool {
+    status == *FIGHTER_STATUS_KIND_CATCH || status == *FIGHTER_STATUS_KIND_CATCH_DASH || status == *FIGHTER_STATUS_KIND_CATCH_TURN
+}
+
+fn is_holding(status: i32) -> bool {
+    status == *FIGHTER_STATUS_KIND_CATCH_PULL
+        || status == *FIGHTER_STATUS_KIND_CATCH_DASH_PULL
+        || status == *FIGHTER_STATUS_KIND_CATCH_WAIT
+        || status == *FIGHTER_STATUS_KIND_CATCH_ATTACK
+}
+
+/// Sends a one-frame press if it's been long enough since the last, and lets go otherwise.
+fn press(buttons: Buttons) {
+    let now = frame_counter::ingame_frames();
+    if now.wrapping_sub(LAST_PRESS.load(Relaxed)) >= PRESS_GAP_FRAMES {
+        LAST_PRESS.store(now, Relaxed);
+        publish(pad(buttons, 0, 0));
+    } else {
+        publish(pad(NEUTRAL, 0, 0));
+    }
+}
+
+/// Smart becomes forward or back as the throw starts, from where P1 is by then: a person moves during the pummels. P1 is the human
+/// here because the partner has to be on P1's team.
+unsafe fn resolve_smart(module_accessor: &mut BattleObjectModuleAccessor) {
+    if read(&THROW) != PartnerThrow::SMART {
+        return;
+    }
+    let to_p1 = f32::from_bits(P1_X.load(Relaxed)) - PostureModule::pos_x(module_accessor);
+    let p1_in_front = to_p1 * PostureModule::lr(module_accessor) >= 0.0;
+    assign(&THROW, if p1_in_front { PartnerThrow::FORWARD } else { PartnerThrow::BACK });
+    SMART_USED.store(true, Relaxed);
+}
+
+/// The partner let go early: the target got out, or someone broke it up.
+fn hold_ended(status: i32) {
+    if status == *FIGHTER_STATUS_KIND_CATCH_CUT {
+        finish("escaped", Some("Target escaped"));
+    } else {
+        finish("interrupted", Some("Interrupted"));
+    }
+}
+
+/// Once per frame, from the partner's fighter hook.
+unsafe fn on_partner_frame(module_accessor: &mut BattleObjectModuleAccessor, status: i32) {
+    match phase() {
+        Phase::Grab => {
+            if is_holding(status) {
+                publish(pad(NEUTRAL, 0, 0));
+                set_phase(Phase::Hold);
+            } else if is_catching(status) {
+                GRAB_SEEN.store(true, Relaxed);
+                publish(pad(NEUTRAL, 0, 0));
+            } else if GRAB_SEEN.load(Relaxed) {
+                if is_in_hitstun(module_accessor) {
+                    finish("interrupted", Some("Interrupted"));
+                } else {
+                    finish("missed", Some("Grab missed"));
+                }
+            } else if in_phase_frames() > GRAB_TIMEOUT_FRAMES {
+                finish("no_grab", Some("Couldn't grab"));
+            } else if status == *FIGHTER_STATUS_KIND_WAIT {
+                press(GRAB);
+            } else {
+                publish(pad(NEUTRAL, 0, 0));
+            }
+        }
+        Phase::Hold => {
+            if !is_holding(status) {
+                hold_ended(status);
+            } else if status != *FIGHTER_STATUS_KIND_CATCH_WAIT {
+                publish(pad(NEUTRAL, 0, 0));
+            } else if PUMMELS_DONE.load(Relaxed) < PUMMELS_WANTED.load(Relaxed) {
+                press(ATTACK);
+            } else if WorkModule::is_enable_transition_term(module_accessor, *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_THROW_HI) {
+                resolve_smart(module_accessor);
+                set_phase(Phase::Throw);
+                on_partner_frame(module_accessor, status);
+            } else {
+                publish(pad(NEUTRAL, 0, 0));
+            }
+        }
+        Phase::Throw => {
+            if status == *FIGHTER_STATUS_KIND_THROW {
+                publish(pad(NEUTRAL, 0, 0));
+                // The target is on its way: its own settings decide its DI and what it does next.
+                partner::set_held(None);
+                let motion = MotionModule::motion_kind(module_accessor);
+                THROW_MOTION.store(
+                    [hash40("throw_f"), hash40("throw_b"), hash40("throw_hi"), hash40("throw_lw")]
+                        .iter()
+                        .position(|m| *m == motion)
+                        .map_or(0xff, |i| i as u32 + 1),
+                    Relaxed,
+                );
+                set_phase(Phase::Followup);
+            } else if !is_holding(status) {
+                hold_ended(status);
+            } else if in_phase_frames() > THROW_TIMEOUT_FRAMES {
+                finish("no_throw", Some("Couldn't throw"));
+            } else {
+                let lr = PostureModule::lr(module_accessor);
+                let forward = if lr < 0.0 { -STICK } else { STICK };
+                publish(match read(&THROW) {
+                    PartnerThrow::BACK => pad(NEUTRAL, -forward, 0),
+                    PartnerThrow::UP => pad(NEUTRAL, 0, STICK),
+                    PartnerThrow::DOWN => pad(NEUTRAL, 0, -STICK),
+                    _ => pad(NEUTRAL, forward, 0),
+                });
+            }
+        }
+        Phase::Followup => {
+            if TARGET_DEAD.load(Relaxed) {
+                finish("ko", None);
+            } else if TARGET_FREE.load(Relaxed) >= FOLLOWUP_FREE_FRAMES {
+                finish("recovered", None);
+            } else if in_phase_frames() > FOLLOWUP_MAX_FRAMES {
+                finish("timeout", None);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a fighter can still be followed up on: in the air, in hitstun, or on the ground getting up.
+unsafe fn target_is_busy(module_accessor: &mut BattleObjectModuleAccessor, status: i32) -> bool {
+    status == *FIGHTER_STATUS_KIND_THROWN
+        || is_airborne(module_accessor)
+        || is_in_hitstun(module_accessor)
+        || is_in_tech(module_accessor)
+        || [
+            *FIGHTER_STATUS_KIND_DOWN,
+            *FIGHTER_STATUS_KIND_DOWN_WAIT,
+            *FIGHTER_STATUS_KIND_DOWN_WAIT_CONTINUE,
+            *FIGHTER_STATUS_KIND_DOWN_CONTINUE,
+            *FIGHTER_STATUS_KIND_DOWN_DAMAGE,
+            *FIGHTER_STATUS_KIND_DOWN_EAT,
+            *FIGHTER_STATUS_KIND_DOWN_REFLECT_LR,
+            *FIGHTER_STATUS_KIND_DOWN_SPOT,
+            *FIGHTER_STATUS_KIND_DOWN_STAND,
+            *FIGHTER_STATUS_KIND_DOWN_STAND_ATTACK,
+            *FIGHTER_STATUS_KIND_DOWN_STAND_FB,
+        ]
+        .contains(&status)
+}
+
+/// Once per frame, from the target's fighter hook.
+unsafe fn on_target_frame(module_accessor: &mut BattleObjectModuleAccessor, status: i32) {
+    match phase() {
+        Phase::Hold | Phase::Throw => {
+            // A grab ends when this runs out, mashing or not.
+            if read_with(&MENU, |m| m.partner_target_escape) == TargetEscape::NEVER
+                && is_in_clatter(module_accessor)
+                && ControlModule::get_clatter_time(module_accessor, 0) < CLATTER_KEEP
+            {
+                ControlModule::set_clatter_time(module_accessor, CLATTER_KEEP, 0);
+            }
+        }
+        Phase::Followup => {
+            TARGET_DEAD.store(is_dead(module_accessor), Relaxed);
+            if target_is_busy(module_accessor, status) {
+                TARGET_FREE.store(0, Relaxed);
+            } else {
+                TARGET_FREE.fetch_add(1, Relaxed);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// From the fighter hook, which can run several times a frame.
+pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) {
+    let entry = WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+    let frame = frame_counter::ingame_frames();
+    if entry == 0 && LAST_FRAME.swap(frame, Relaxed) != frame {
+        on_frame(module_accessor);
+    }
+    if PARTNER.load(Relaxed) == NONE || smash::app::utility::get_kind(module_accessor) == *FIGHTER_KIND_NANA {
+        return;
+    }
+    let status = StatusModule::status_kind(module_accessor);
+    if entry == PARTNER.load(Relaxed) {
+        if LAST_STATUS.swap(status, Relaxed) != status && status == *FIGHTER_STATUS_KIND_CATCH_ATTACK && phase() == Phase::Hold {
+            PUMMELS_DONE.fetch_add(1, Relaxed);
+        }
+        if LAST_PARTNER_FRAME.swap(frame, Relaxed) != frame {
+            on_partner_frame(module_accessor, status);
+        }
+    } else if entry == TARGET.load(Relaxed) && LAST_TARGET_FRAME.swap(frame, Relaxed) != frame {
+        on_target_frame(module_accessor, status);
+    }
+}

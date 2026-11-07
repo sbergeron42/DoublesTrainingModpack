@@ -23,9 +23,11 @@ use smash::lib::lua_const::*;
 
 use training_mod_sync::*;
 
+use crate::common::consts::{PartnerFighter, PartnerPummels, PartnerThrow};
 use crate::common::input::{Buttons, Controller, MappedInputs};
 use crate::common::menu::QUICK_MENU_ACTIVE;
-use crate::training::partner::rep;
+use crate::common::MENU;
+use crate::training::partner::{feeder, rep};
 use crate::training::{partner, save_states};
 use crate::training::ui::menu::VANILLA_MENU_ACTIVE;
 
@@ -52,7 +54,7 @@ const PRESS_EVERY: u32 = 70;
 const PRESSES: u32 = 50;
 
 /// In order, as Down selects them.
-const SCENARIOS: u32 = 10;
+const SCENARIOS: u32 = 11;
 const PRESS: u32 = 0; // one-frame jump presses, for the input delay
 const FAIR: u32 = 1; // full hop, forward air, drift forward
 const DRIFT_BACK_KIND: u32 = 2; // full hop, stick held back, forward air chosen by air_kind
@@ -63,6 +65,10 @@ const DINS_FIRE: u32 = 6; // Zelda's side special, held: an article on stage
 const RUN_OFF: u32 = 7; // run forward off the stage, to a KO
 const REP_LOOP_LOGGED: u32 = 8; // reps of the forward air, one after another, with the drill log on
 const REP_LOOP_UNLOGGED: u32 = 9; // the same with the drill log off, to compare frame times
+const FEEDER_SWEEP: u32 = 10; // the Partner rows set to each throw and pummel setting in turn, SWEEP_REPS reps each
+
+const SWEEP_REPS: u32 = 10;
+const SWEEP_STEPS: u32 = 20;
 
 // What triggers an automatic save state load, as Up selects them.
 const TRIGGERS: u32 = 7;
@@ -92,13 +98,20 @@ static LOAD_WINDOW: AtomicU32 = AtomicU32::new(0);
 static LOADS: AtomicU32 = AtomicU32::new(0);
 static LAST_FRAME: [AtomicU32; 4] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 static LAST_STATUS: [AtomicI32; 4] = [AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1)];
+static SWEEPING: AtomicBool = AtomicBool::new(false);
+static SWEEP_BASE: AtomicU32 = AtomicU32::new(0);
+static SWEEP_STEP: AtomicU32 = AtomicU32::new(u32::MAX);
 static LINES: Mutex<String> = Mutex::new(String::new());
 
 fn line(text: String) {
-    // During rep loops the drill log is what's being measured.
-    if LOOPING.load(Relaxed) {
+    // During rep loops and the feeder, the drill log is what's being measured.
+    if LOOPING.load(Relaxed) || feeder::active() {
         return;
     }
+    keep_line(text);
+}
+
+fn keep_line(text: String) {
     if let Ok(mut lines) = LINES.lock() {
         lines.push_str(&text);
         lines.push('\n');
@@ -188,9 +201,39 @@ fn set_owned(owned: bool) {
     }
 }
 
+/// Sets the Partner rows for this point in the sweep, and turns the Partner row off at the end.
+fn sweep() {
+    let step = (feeder::reps_finished() - SWEEP_BASE.load(Relaxed)) / SWEEP_REPS;
+    if SWEEP_STEP.swap(step, Relaxed) == step {
+        return;
+    }
+    let mut menu = lock_write(&MENU);
+    if step >= SWEEP_STEPS {
+        menu.partner = PartnerFighter::OFF;
+        SWEEPING.store(false, Relaxed);
+        return;
+    }
+    menu.partner = PartnerFighter::P3;
+    menu.partner_throws =
+        [PartnerThrow::FORWARD, PartnerThrow::BACK, PartnerThrow::UP, PartnerThrow::DOWN][(step / 5) as usize];
+    menu.partner_pummels = [
+        PartnerPummels::ZERO,
+        PartnerPummels::ONE,
+        PartnerPummels::TWO,
+        PartnerPummels::THREE,
+        PartnerPummels::all(),
+    ][(step % 5) as usize];
+}
+
 /// Once per frame, from the input mapping hook for P1.
 pub fn on_input_frame(p1: &Controller) {
     let frame = FRAME.fetch_add(1, Relaxed) + 1;
+    if read_with(&MENU, |m| m.partner) != PartnerFighter::OFF && !rep::logging() {
+        rep::set_logging(true);
+    }
+    if SWEEPING.load(Relaxed) {
+        sweep();
+    }
     // The D-pad also moves the menus: it only drives the script while neither is open.
     let menu_open = read(&VANILLA_MENU_ACTIVE) || read(&QUICK_MENU_ACTIVE);
     if !menu_open {
@@ -226,7 +269,11 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         SCENARIO.store(next, Relaxed);
         line(format!("N f={} scenario={}", frame, next));
     }
-    if p1.just_down.dpad_right() {
+    if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == FEEDER_SWEEP {
+        SWEEP_BASE.store(feeder::reps_finished(), Relaxed);
+        SWEEP_STEP.store(u32::MAX, Relaxed);
+        SWEEPING.store(true, Relaxed);
+    } else if p1.just_down.dpad_right() {
         if !partner::owns(ENTRY) {
             set_owned(true);
         }
@@ -244,7 +291,8 @@ fn handle_dpad(p1: &Controller, frame: u32) {
 
 /// A fighter's values were just saved in a save state.
 pub fn on_saved(entry: i32, x: f32, y: f32, lr: f32, percent: f32, situation: i32) {
-    line(format!(
+    SETTLE.store(SETTLE_FRAMES, Relaxed);
+    keep_line(format!(
         "V f={} entry={} x={:.4} y={:.4} lr={} dmg={:.4} situation={}",
         FRAME.load(Relaxed),
         entry,

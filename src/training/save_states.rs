@@ -26,6 +26,7 @@ use crate::common::MENU;
 use crate::is_operation_cpu;
 use crate::training::buff;
 use crate::training::doubles;
+use crate::training::frame_counter;
 use crate::training::character_specific::{ptrainer, steve};
 use crate::training::charge::{self, ChargeState};
 use crate::training::input_record;
@@ -292,8 +293,63 @@ pub fn request_load() {
 
 static LOAD_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Frame counter incremented once per frame (when entry 0's save_states runs).
-static SAVE_STATE_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// How many saves have been made since the game started.
+static SAVES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn saves() -> u32 {
+    SAVES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Where a load puts a fighter instead of its saved spot, as (x, facing), until cleared.
+static PLACEMENTS: RwLock<[Option<(f32, f32)>; 4]> = RwLock::new([None; 4]);
+
+pub fn set_placement(entry: i32, x: f32, lr: f32) {
+    if (0..4).contains(&entry) {
+        lock_write(&PLACEMENTS)[entry as usize] = Some((x, lr));
+    }
+}
+
+pub fn clear_placements() {
+    assign(&PLACEMENTS, [None; 4]);
+}
+
+fn placement(entry: i32) -> Option<(f32, f32)> {
+    if (0..4).contains(&entry) {
+        read(&PLACEMENTS)[entry as usize]
+    } else {
+        None
+    }
+}
+
+/// Where the selected slot puts a fighter, with mirroring applied.
+#[derive(Clone, Copy)]
+pub struct SavedSpot {
+    pub x: f32,
+    pub y: f32,
+    pub lr: f32,
+    pub grounded: bool,
+    pub fighter_kind: i32,
+}
+
+pub unsafe fn saved_spot(entry: i32) -> SavedSpot {
+    let save_state = save_state_for_entry(entry, get_slot());
+    SavedSpot {
+        x: mirrored_x(save_state.x),
+        y: save_state.y,
+        lr: MIRROR_STATE * save_state.lr,
+        grounded: save_state.situation_kind == SITUATION_KIND_GROUND,
+        fighter_kind: save_state.fighter_kind,
+    }
+}
+
+unsafe fn mirrored_x(x: f32) -> f32 {
+    if MIRROR_STATE == -1.0 {
+        MIRROR_STATE * (x - get_stage_offset(stage_id()))
+    } else {
+        x
+    }
+}
+
 /// Last frame each entry had save_states() called.
 static ENTRY_LAST_SEEN: [std::sync::atomic::AtomicU32; 4] = [
     std::sync::atomic::AtomicU32::new(0),
@@ -307,7 +363,9 @@ static ENTRY_LAST_SEEN: [std::sync::atomic::AtomicU32; 4] = [
 /// but aren't processed by the game (e.g. entry 3 when CPU count < 3).
 pub fn entry_is_active(entry_id: i32) -> bool {
     if entry_id < 0 || entry_id >= 4 { return false; }
-    let current = SAVE_STATE_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+    // Real frames: save_states() runs 2-3 times a frame for a fighter whose status changes. Counting P1's calls made other
+    // fighters look absent when P1 acted just as a load began, and is_loading then cancelled their part of the load.
+    let current = frame_counter::ingame_frames();
     let last_seen = ENTRY_LAST_SEEN[entry_id as usize].load(std::sync::atomic::Ordering::Relaxed);
     current.wrapping_sub(last_seen) <= 2
 }
@@ -482,14 +540,8 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
     let entry_id = WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
 
     // Track which entries are actively processed by the game
-    if entry_id == 0 {
-        SAVE_STATE_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
     if entry_id >= 0 && entry_id < 4 {
-        ENTRY_LAST_SEEN[entry_id as usize].store(
-            SAVE_STATE_FRAME.load(std::sync::atomic::Ordering::Relaxed),
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        ENTRY_LAST_SEEN[entry_id as usize].store(frame_counter::ingame_frames(), std::sync::atomic::Ordering::Relaxed);
     }
     let is_cpu = !doubles::is_human_entry(entry_id);
     let save_state = save_state_for_entry(entry_id, selected_slot);
@@ -591,23 +643,19 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         ControlModule::stop_rumble(module_accessor, false);
         KineticModule::clear_speed_all(module_accessor);
 
-        let mut pos = if MIRROR_STATE == -1.0 {
-            Vector3f {
-                x: MIRROR_STATE * (save_state.x - get_stage_offset(stage_id())),
-                y: save_state.y,
-                z: 0.0,
-            }
-        } else {
-            Vector3f {
-                x: save_state.x,
-                y: save_state.y,
-                z: 0.0,
-            }
+        let mut pos = Vector3f {
+            x: mirrored_x(save_state.x),
+            y: save_state.y,
+            z: 0.0,
         };
 
         // Adjust fighter y position if they won't grab ledge when they should
         adjust_ledge_pos(&mut pos, save_state.fighter_kind, save_state.situation_kind);
-        let lr = MIRROR_STATE * save_state.lr;
+        let mut lr = MIRROR_STATE * save_state.lr;
+        if let Some((placed_x, placed_lr)) = placement(entry_id) {
+            pos.x = placed_x;
+            lr = placed_lr;
+        }
         PostureModule::set_pos(module_accessor, &pos);
         PostureModule::set_lr(module_accessor, lr);
         reset::on_reset();
@@ -857,6 +905,7 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
             !entry_is_active(i) || save_state_for_entry(i, selected_slot).state != Save
         });
         if all_saved {
+            SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             std::thread::spawn(move || save_to_file());
         }
     }

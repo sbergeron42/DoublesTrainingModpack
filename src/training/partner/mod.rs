@@ -6,13 +6,12 @@
 //! - `is_operation_cpu` is false for it, the same opt-out humans get, so mash, shield, DI, full hop and forced aerials
 //!   leave it alone.
 //!
-//! Nothing owns a CPU in a release build yet, so these paths are inert: the Partner menu row arrives with the throw
-//! feeder (step 3). The `partner_test` feature adds a test script that drives them.
+//! The Partner menu row chooses the CPU, and `feeder` plays it. The `partner_test` feature adds a test script.
 //!
 //! `arrange` places fighters with one controller, and holds CPUs still the same way while it's on. `rep` runs one rep of a
 //! drill, from a save state reset, and keeps its log.
 
-// Used by the test script until the menu row arrives.
+// The drill log and a few counters are only turned on or read by the test script.
 #![allow(dead_code)]
 
 use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
@@ -25,6 +24,7 @@ use crate::common::input::{ControlModuleInternal, MappedInputs};
 use crate::training::{doubles, input_record};
 
 pub mod arrange;
+pub mod feeder;
 pub mod rep;
 #[cfg(feature = "partner_test")]
 pub mod test_script;
@@ -32,6 +32,7 @@ pub mod test_script;
 const NONE: i32 = -1;
 
 static OWNER: AtomicI32 = AtomicI32::new(NONE);
+static HELD: AtomicI32 = AtomicI32::new(NONE);
 static AIR_KIND: AtomicI32 = AtomicI32::new(NONE);
 static INPUT: RwLock<MappedInputs> = RwLock::new(MappedInputs::empty());
 
@@ -40,15 +41,21 @@ pub fn owns(entry: i32) -> bool {
     OWNER.load(Relaxed) == entry
 }
 
-/// Whether the partner decides this entry's inputs: it's owned, or Arrange mode is holding CPUs still.
+/// Whether the partner decides this entry's inputs: it's owned, or it's a CPU being held still.
 pub fn controls(entry: i32) -> bool {
-    owns(entry) || (arrange::active() && entry > 0 && !doubles::is_human_entry(entry))
+    owns(entry) || ((arrange::active() || HELD.load(Relaxed) == entry) && entry > 0 && !doubles::is_human_entry(entry))
+}
+
+/// Holds one more CPU still, with its AI and the mod's options off, or lets go with None.
+pub fn set_held(entry: Option<i32>) {
+    HELD.store(entry.unwrap_or(NONE), Relaxed);
 }
 
 /// From the fighter hook, every call. Each does nothing unless it's in use.
 pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) {
     arrange::on_fighter_hook(module_accessor);
     rep::on_fighter_hook(module_accessor);
+    feeder::on_fighter_hook(module_accessor);
 }
 
 /// Hands a CPU to the partner, or gives it back to its CPU Behavior with None. A human can't be handed over.
@@ -75,7 +82,7 @@ pub unsafe fn apply_input(entry: i32, cmi: *mut ControlModuleInternal) -> bool {
     if !controls(entry) {
         return false;
     }
-    let input = if arrange::active() { MappedInputs::empty() } else { read(&INPUT) };
+    let input = if owns(entry) && !arrange::active() { read(&INPUT) } else { MappedInputs::empty() };
     doubles::write_mapped_inputs(cmi, input);
     #[cfg(feature = "partner_test")]
     test_script::on_write(input);

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use skyline::nn::ui2d::Pane;
-use smash::ui2d::SmashPane;
+use crate::training::ui::pane_guard::SmashPane;
 
 /// Calls a miss is trusted before the name is searched again, for panes a layout shows later in the match.
 const MISS_RETRY_CALLS: u32 = 60;
@@ -41,7 +41,8 @@ unsafe fn has_name(pane: *const Pane, name: &str) -> bool {
         && stored[bytes.len()] == 0
 }
 
-/// `parent.find_pane_by_name_recursive(name)`, cached while a match runs.
+/// `parent.find_pane_by_name_recursive(name)`, cached while a match runs. Caller tracked for `pane_guard`.
+#[track_caller]
 pub unsafe fn find<'a>(parent: &'a Pane, name: &'static str) -> Option<&'a mut Pane> {
     let mut guard = CACHE.lock().unwrap();
     let Some(cache) = guard.as_mut() else {
@@ -68,6 +69,7 @@ pub unsafe fn find<'a>(parent: &'a Pane, name: &'static str) -> Option<&'a mut P
 }
 
 /// [`find`] for panes the layout always has.
+#[track_caller]
 pub unsafe fn find_expect<'a>(parent: &'a Pane, name: &'static str) -> &'a mut Pane {
     find(parent, name).unwrap_or_else(|| panic!("Could not find pane {}", name))
 }

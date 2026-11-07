@@ -21,8 +21,12 @@ const PATH: &str = "sd:/ultimate/TrainingModpack/partner_reps.log";
 const MAX_RECORDS: usize = NUM_ENTRIES * 60 * 30; // 30 seconds of four fighters
 const REQUEST_TIMEOUT_FRAMES: u32 = 30; // save states may be turned off
 const SETTLE_TIMEOUT_FRAMES: u32 = 180;
+// A CPU the partner isn't playing may be on an active behavior and never come to rest. From a load, one that does takes 3 to 6
+// frames on the Switch, or up to 23 coming out of a crouch.
+const OTHER_CPU_SETTLE_FRAMES: u32 = 25;
 const AT_REST_SPEED: f32 = 0.001;
 const WRITER_POLL: Duration = Duration::from_millis(200);
+const WRITE_TRIES: u32 = 300;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
@@ -45,10 +49,13 @@ struct Record {
     y: f32,
     vx: f32,
     vy: f32,
+    launch_x: f32,
+    launch_y: f32,
     damage: f32,
     lr: f32,
     stick_x: f32,
     stick_y: f32,
+    clatter: f32,
     hitboxes: u8,
     stopped: bool,
 }
@@ -84,6 +91,8 @@ static SPARE: Mutex<Vec<Record>> = Mutex::new(Vec::new());
 // Finished reps waiting for the writer thread.
 static QUEUE: Mutex<Vec<(String, Vec<Record>)>> = Mutex::new(Vec::new());
 static WRITER_STARTED: AtomicBool = AtomicBool::new(false);
+// What the drill chose for this rep, for the log.
+static DETAIL: Mutex<String> = Mutex::new(String::new());
 
 /// How many reps have begun.
 pub fn count() -> u32 {
@@ -101,6 +110,17 @@ pub fn state() -> RepState {
 
 fn set_state(state: RepState) {
     STATE.store(state as u8, Relaxed);
+}
+
+pub fn logging() -> bool {
+    LOGGING.load(Relaxed)
+}
+
+/// What this rep's header says about the drill.
+pub fn set_detail(detail: String) {
+    if let Ok(mut d) = DETAIL.lock() {
+        *d = detail;
+    }
 }
 
 pub fn set_logging(on: bool) {
@@ -122,13 +142,23 @@ fn writer_loop() {
 
 /// Starts a rep: the partner lets go of the stick, and the scene resets through the save state slot.
 pub fn begin() {
+    start();
+    save_states::request_load();
+}
+
+/// Starts a rep from a load that's already under way: the Load State combo, say.
+pub fn begin_from_load() {
+    start();
+    LOAD_SEEN.store(true, Relaxed);
+}
+
+fn start() {
     partner::publish(MappedInputs::empty(), None);
     REP.fetch_add(1, Relaxed);
     BEGIN_FRAME.store(frame_counter::ingame_frames(), Relaxed);
     LOAD_SEEN.store(false, Relaxed);
     SETTLE_TIMED_OUT.store(false, Relaxed);
     AT_REST.iter().for_each(|rest| rest.store(false, Relaxed));
-    save_states::request_load();
     set_state(RepState::Resetting);
 }
 
@@ -144,8 +174,9 @@ pub fn end(reason: &'static str) {
     }
     let spare = SPARE.lock().map(|mut s| core::mem::take(&mut *s)).unwrap_or_default();
     let records = RECORDS.lock().map(|mut r| core::mem::replace(&mut *r, spare)).unwrap_or_default();
+    let detail = DETAIL.lock().map(|mut d| core::mem::take(&mut *d)).unwrap_or_default();
     let header = format!(
-        "REP rep={} begin={} ready={} end={} reason={} settle_timeout={} records={} dropped={}",
+        "REP rep={} begin={} ready={} end={} reason={} settle_timeout={} records={} dropped={} {}",
         REP.load(Relaxed),
         BEGIN_FRAME.load(Relaxed),
         READY_FRAME.load(Relaxed),
@@ -154,6 +185,7 @@ pub fn end(reason: &'static str) {
         SETTLE_TIMED_OUT.load(Relaxed) as i32,
         records.len(),
         DROPPED.swap(0, Relaxed),
+        detail,
     );
     if let Ok(mut queue) = QUEUE.lock() {
         queue.push((header, records));
@@ -166,7 +198,7 @@ fn write_rep(header: String, mut records: Vec<Record>) {
     text.push('\n');
     for r in &records {
         text.push_str(&format!(
-            "f={} e={} nana={} s={} sit={} m={:#x} x={:.4} y={:.4} vx={:.4} vy={:.4} d={:.2} lr={} sx={:.3} sy={:.3} h={:#x} stop={}\n",
+            "f={} e={} nana={} s={} sit={} m={:#x} x={:.4} y={:.4} vx={:.4} vy={:.4} lx={:.4} ly={:.4} d={:.2} lr={} sx={:.3} sy={:.3} c={:.1} h={:#x} stop={}\n",
             r.frame,
             r.entry,
             r.nana as u8,
@@ -177,16 +209,24 @@ fn write_rep(header: String, mut records: Vec<Record>) {
             r.y,
             r.vx,
             r.vy,
+            r.launch_x,
+            r.launch_y,
             r.damage,
             r.lr,
             r.stick_x,
             r.stick_y,
+            r.clatter,
             r.hitboxes,
             r.stopped as u8,
         ));
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(PATH) {
-        let _ = f.write_all(text.as_bytes());
+    // Something else can hold the file for a while, an FTP read for one: on the Switch that cost 12 reps in 200.
+    for _ in 0..WRITE_TRIES {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(PATH) {
+            let _ = f.write_all(text.as_bytes());
+            break;
+        }
+        std::thread::sleep(WRITER_POLL);
     }
     records.clear();
     if let Ok(mut spare) = SPARE.lock() {
@@ -211,7 +251,10 @@ unsafe fn step(frame: u32) {
         RepState::Settling => {
             // A human may already be moving again. That's theirs to do, and it mustn't change when the rep starts.
             let all_at_rest = (1..NUM_ENTRIES as i32).all(|e| {
-                !save_states::entry_is_active(e) || doubles::is_human_entry(e) || AT_REST[e as usize].load(Relaxed)
+                !save_states::entry_is_active(e)
+                    || doubles::is_human_entry(e)
+                    || AT_REST[e as usize].load(Relaxed)
+                    || (!partner::owns(e) && begun > OTHER_CPU_SETTLE_FRAMES)
             });
             let timed_out = begun > SETTLE_TIMEOUT_FRAMES;
             if all_at_rest || timed_out {
@@ -257,6 +300,8 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
             hitboxes |= 1 << id;
         }
     }
+    // A launch isn't in the speeds above: it's the damage energy.
+    let damage_energy = KineticModule::get_energy(module_accessor, *FIGHTER_KINETIC_ENERGY_ID_DAMAGE) as *mut app::KineticEnergy;
     let record = Record {
         frame,
         entry: entry as u8,
@@ -268,10 +313,17 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
         y: PostureModule::pos_y(module_accessor),
         vx,
         vy,
+        launch_x: KineticEnergy::get_speed_x(damage_energy),
+        launch_y: KineticEnergy::get_speed_y(damage_energy),
         damage: DamageModule::damage(module_accessor, 0),
         lr: PostureModule::lr(module_accessor),
         stick_x: ControlModule::get_stick_x(module_accessor),
         stick_y: ControlModule::get_stick_y(module_accessor),
+        clatter: if crate::common::is_in_clatter(module_accessor) {
+            ControlModule::get_clatter_time(module_accessor, 0)
+        } else {
+            0.0
+        },
         hitboxes,
         stopped: StopModule::is_stop(module_accessor),
     };

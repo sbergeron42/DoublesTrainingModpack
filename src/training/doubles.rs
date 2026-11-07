@@ -18,7 +18,7 @@ use skyline::nn::ui2d::{MaterialColorType, MaterialFlags};
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::lib::lua_const::*;
 #[cfg(feature = "doubles_ui_diagnostics")]
-use smash::ui2d::SmashPane;
+use crate::training::ui::pane_guard::SmashPane;
 use training_mod_sync::*;
 
 // ---------------------------------------------------------------------------

@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use byte_unit::MEBIBYTE;
 use sarc::SarcFile;
 use skyline::nn::ui2d::*;
-use smash::ui2d::SmashPane;
+use crate::training::ui::pane_guard::SmashPane;
 use crate::common::text_box::SmashTextBox;
 use training_mod_consts::{OnOff, MENU};
 
@@ -21,6 +21,7 @@ mod display;
 pub mod menu;
 pub mod notifications;
 pub mod pane_cache;
+pub mod pane_guard;
 
 pub unsafe fn set_icon_text(pane: &mut TextBox, icons: &[u16]) {
     pane.set_text_string("");
@@ -307,6 +308,8 @@ unsafe fn handle_layout_arc_malloc(ctx: &mut skyline::hooks::InlineCtx) {
 }
 
 pub trait PaneExt {
+    /// Caller tracked so `pane_guard` can name the line that asked.
+    #[track_caller]
     unsafe fn find_pane_by_name_recursive_expect(&self, name: &str) -> &mut Pane;
 }
 

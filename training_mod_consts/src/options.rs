@@ -769,6 +769,81 @@ impl ThrowOption {
     }
 }
 
+byteflags! {
+    pub struct PartnerFighter {
+        pub OFF = "Off",
+        pub P2 = "P2",
+        pub P3 = "P3",
+        pub P4 = "P4",
+    }
+}
+
+impl_submenutrait!(PartnerFighter);
+
+impl PartnerFighter {
+    pub fn into_entry(self) -> Option<i32> {
+        match self {
+            PartnerFighter::P2 => Some(1),
+            PartnerFighter::P3 => Some(2),
+            PartnerFighter::P4 => Some(3),
+            _ => None,
+        }
+    }
+}
+
+byteflags! {
+    pub struct PartnerThrow {
+        pub FORWARD = "Forward",
+        pub BACK = "Back",
+        pub UP = "Up",
+        pub DOWN = "Down",
+        pub SMART = "Smart",
+    }
+}
+
+impl_submenutrait!(PartnerThrow);
+
+byteflags! {
+    pub struct PartnerPummels {
+        pub ZERO = "0",
+        pub ONE = "1",
+        pub TWO = "2",
+        pub THREE = "3",
+    }
+}
+
+impl_submenutrait!(PartnerPummels);
+
+impl PartnerPummels {
+    pub fn into_count(self) -> u32 {
+        match self {
+            PartnerPummels::ONE => 1,
+            PartnerPummels::TWO => 2,
+            PartnerPummels::THREE => 3,
+            _ => 0,
+        }
+    }
+}
+
+byteflags! {
+    pub struct PartnerPositioning {
+        pub SAVED = "Saved",
+        pub THROW_SIDE = "Throw Side",
+        pub FREE_RANDOM = "Free Random",
+    }
+}
+
+impl_submenutrait!(PartnerPositioning);
+
+byteflags! {
+    pub struct TargetEscape {
+        pub NEVER = "Never",
+        pub USE_PROFILE = "Use Profile",
+    }
+}
+
+impl_submenutrait!(TargetEscape);
+
 // TODO!() Is this redundant with OnOff?
 byteflags! {
     pub struct BoolFlag {

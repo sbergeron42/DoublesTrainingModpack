@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use skyline::nn::ui2d::*;
-use smash::ui2d::SmashPane;
+use crate::training::ui::pane_guard::SmashPane;
 use crate::common::text_box::SmashTextBox;
 use training_mod_tui::{
     App, AppPage, ConfirmationState, SliderState, NX_SUBMENU_COLUMNS, NX_SUBMENU_ROWS,
