@@ -370,9 +370,13 @@ pub unsafe fn set_cpu_hit_team(module_accessor: &mut BattleObjectModuleAccessor)
     if TeamModule::hit_team_no(module_accessor) as i32 != desired_hit_team {
         TeamModule::set_hit_team(module_accessor, desired_hit_team);
     }
-    // Also set team_no to a unique value — game checks both for some interactions.
-    if TeamModule::team_no(module_accessor) as i32 != entry_id {
-        TeamModule::set_team(module_accessor, entry_id, false);
+    // Team number follows the same rule. The game checks it as well as the hit team for some interactions:
+    // Training gives P1 0 and every CPU 1, so CPUs couldn't hit each other until each fighter got its own. But
+    // with every fighter on its own number, the partner grabbed P1 with Team Attack off while their hit teams
+    // matched (16 of 16 on 13.0.5 hardware, 2026-11-06). So teammates share their team color's number when
+    // Team Attack is off, as in a real team battle, and everyone has their own otherwise.
+    if TeamModule::team_no(module_accessor) as i32 != desired_hit_team {
+        TeamModule::set_team(module_accessor, desired_hit_team, false);
     }
 
     // Jostle only once per entry (a new object keeps the game's jostle team, which only affects pushing).
