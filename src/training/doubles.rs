@@ -1223,6 +1223,16 @@ const OFFSET_CSS_SETUP: usize = 0x1A20200;
 /// 1301: FUN_7101a25700, 1304: +0xB00 delta.
 const OFFSET_CSS_PANEL_LAYOUT: usize = 0x1A26200;
 
+/// Functions the mod hooks that another plugin also hooks. ssbu-online-deluxe hooks the panel layout.
+const SHARED_HOOK_OFFSETS: [usize; 1] = [OFFSET_CSS_PANEL_LAYOUT];
+
+/// See `hook_stub::make_relocatable`. Call while plugins load.
+pub unsafe fn make_shared_hooks_relocatable() {
+    for offset in SHARED_HOOK_OFFSETS {
+        crate::common::hook_stub::make_relocatable(offset);
+    }
+}
+
 /// Offset of the `ldr w19, [x20]` instruction inside the CSS restoration loop.
 /// This instruction loads the controller slot from the second BSS array entry.
 /// If the value is -1 (0xFFFFFFFF), the loop takes an alternate path that

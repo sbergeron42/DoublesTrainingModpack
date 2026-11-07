@@ -684,45 +684,6 @@ pub unsafe fn handle_effect_follow(
     )
 }
 
-#[skyline::hook(replace = EffectModule::req)] // hooked to prevent death gfx from playing when loading save states
-pub unsafe fn handle_fighter_effect(
-    module_accessor: &mut BattleObjectModuleAccessor,
-    eff_hash: Hash40,
-    pos: *const Vector3f,
-    rot: *const Vector3f,
-    mut size: f32,
-    arg6: u32,
-    arg7: i32,
-    arg8: bool,
-    arg9: i32,
-) -> u64 {
-    if !is_training_mode() {
-        return original!()(
-            module_accessor,
-            eff_hash,
-            pos,
-            rot,
-            size,
-            arg6,
-            arg7,
-            arg8,
-            arg9,
-        );
-    }
-    size = ptrainer::handle_pokemon_effect(module_accessor, eff_hash, size);
-    original!()(
-        module_accessor,
-        eff_hash,
-        pos,
-        rot,
-        size,
-        arg6,
-        arg7,
-        arg8,
-        arg9,
-    )
-}
-
 #[skyline::hook(replace = EffectModule::req_on_joint)] // hooked to prevent death gfx from playing when loading save states
 pub unsafe fn handle_fighter_joint_effect(
     module_accessor: &mut BattleObjectModuleAccessor,
@@ -771,13 +732,14 @@ pub unsafe fn handle_fighter_joint_effect(
     )
 }
 
+// The only hook on this function: a second one can crash Smash at boot (see common::hook_stub).
 #[skyline::hook(replace = EffectModule::req)] // hooked to prevent death gfx from playing when loading save states
 pub unsafe fn handle_effect(
     module_accessor: &mut BattleObjectModuleAccessor,
     eff_hash: Hash40,
     pos: *const Vector3f,
     rot: *const Vector3f,
-    size: f32,
+    mut size: f32,
     arg6: u32,
     arg7: i32,
     arg8: bool,
@@ -796,6 +758,7 @@ pub unsafe fn handle_effect(
             arg9,
         );
     }
+    size = ptrainer::handle_pokemon_effect(module_accessor, eff_hash, size);
     if save_states::is_loading() && !buff::is_buffing(module_accessor) {
         // Making the size 0 prevents these effects from being displayed. Fixes throw explosions, ICs squall, etc.
         return original!()(
@@ -1013,6 +976,10 @@ pub fn training_mods() {
     );
     println!("Searching for STALE offset second! : {}", *OFFSET_STALE);
 
+    // Plugins may load before or after this one, so cover both hooks on a shared function: theirs
+    // before we hook it, and ours after.
+    unsafe { doubles::make_shared_hooks_relocatable() };
+
     skyline::install_hooks!(
         // Mash airdodge/jump
         handle_get_command_flag_cat,
@@ -1068,7 +1035,6 @@ pub fn training_mods() {
         handle_final_input_mapping,
         // Charge
         handle_article_get_int,
-        handle_fighter_effect,
         handle_fighter_joint_effect,
         // L+R+A Reset
         lra_handle,
@@ -1106,6 +1072,8 @@ pub fn training_mods() {
         // Doubles: prevent P1 from being set to CPU on CSS
         doubles::set_panel_type_hook
     );
+
+    unsafe { doubles::make_shared_hooks_relocatable() };
 
     items::init();
     input_record::init();
