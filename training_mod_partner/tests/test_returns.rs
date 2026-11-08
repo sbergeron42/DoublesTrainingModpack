@@ -31,7 +31,16 @@ struct Flight {
 
 impl Flight {
     fn target(&self) -> Target<'_> {
-        Target { path: &self.pts, lands: self.lands, stun: &self.stun, percent: self.damage, weight: MARIO_WEIGHT, hurt: DEFAULT_HURT }
+        Target {
+            path: &self.pts,
+            lands: self.lands,
+            stun: &self.stun,
+            percent: self.damage,
+            weight: MARIO_WEIGHT,
+            shapes: &[],
+            hurt: DEFAULT_HURT,
+            grow: 0.0,
+        }
     }
 }
 
@@ -126,4 +135,39 @@ fn where_to_stand() {
         }
         println!("{ahead:>3} ahead:{row}");
     }
+}
+
+/// What planning against real hurtboxes costs: every flight with Mario's 10 tumbling capsules (Switch, 13.0.5, one frame of
+/// his roll) on every frame. Run with --ignored --nocapture.
+#[test]
+#[ignore]
+fn cost_with_real_hurtboxes() {
+    use training_mod_partner::plan::Capsule;
+    let mario = [
+        (0.38, 6.14, 0.87, 5.38, 2.5),
+        (-2.09, 9.17, -1.82, 8.44, 3.1),
+        (0.40, 3.12, -1.09, 1.94, 1.4),
+        (-0.85, 4.66, -2.66, 3.83, 1.4),
+        (1.97, 4.35, 0.47, 3.18, 1.4),
+        (1.23, 4.90, -0.75, 4.67, 1.4),
+        (0.88, 7.26, 1.06, 7.07, 0.9),
+        (-0.93, 7.75, -1.44, 8.03, 0.9),
+        (1.08, 7.01, -0.36, 6.70, 1.1),
+        (-2.01, 8.01, -3.75, 7.78, 1.1),
+    ];
+    let shape: Vec<Capsule> = mario.iter().map(|&(ax, ay, bx, by, r)| Capsule { ax, ay, bx, by, r }).collect();
+    let kit = ZELDA_KIT;
+    let (mut total, mut slowest, mut n) = (0f64, 0f64, 0);
+    for fl in load() {
+        let shapes = vec![Some(shape.clone()); fl.pts.len()];
+        let target = Target { shapes: &shapes, ..fl.target() };
+        let earliest = (fl.move_start + 15).saturating_sub(fl.final_frame).max(1);
+        let start = Instant::now();
+        let _ = plan(&kit, Partner::Standing { x: fl.falcon_x + ZELDA_AHEAD, y: 0.01 }, -1.0, &target, earliest);
+        let t = start.elapsed().as_secs_f64();
+        total += t;
+        slowest = slowest.max(t);
+        n += 1;
+    }
+    println!("with real hurtboxes: mean {:.3} ms, slowest {:.3} ms on this PC", total * 1000.0 / n as f64, slowest * 1000.0);
 }

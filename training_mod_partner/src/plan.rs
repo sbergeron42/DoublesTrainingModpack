@@ -56,6 +56,16 @@ pub struct Hurt {
 /// above his position at radius 2.5, and `HURT_ENVELOPE`.
 pub const DEFAULT_HURT: Hurt = Hurt { low: 2.0, high: 9.0, radius: 4.0 };
 
+/// One of a fighter's hurtboxes, relative to its position: a capsule from (ax, ay) to (bx, by), radius r.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Capsule {
+    pub ax: f32,
+    pub ay: f32,
+    pub bx: f32,
+    pub by: f32,
+    pub r: f32,
+}
+
 /// The launched target, as predicted from now.
 #[derive(Clone, Copy, Debug)]
 pub struct Target<'a> {
@@ -68,7 +78,11 @@ pub struct Target<'a> {
     /// Its percent now, and its weight.
     pub percent: f32,
     pub weight: f32,
+    /// Its real hurtboxes on each frame of `path`, where known. Elsewhere (and if empty) `hurt` stands in.
+    pub shapes: &'a [Option<Vec<Capsule>>],
     pub hurt: Hurt,
+    /// Added to each known hurtbox's radius: positive for a larger one, negative for a smaller one.
+    pub grow: f32,
 }
 
 /// The hitstun a hitbox gives a target at this percent and weight: Ultimate's knockback formula, with the hit's damage
@@ -80,10 +94,10 @@ pub fn hitstun(b: &Hitbox, percent: f32, weight: f32) -> f32 {
 }
 
 /// A hit must give at least this many frames more hitstun than the target has left, so the prediction's error can't make it
-/// fall short. Checked for the box the guessed hurtbox meets first. On the Switch, 26 hits planned for box 3 (21.1 frames)
-/// with 18.4 left went the wrong way, so a box giving 17.9 connected. Checking the weakest box on the frame instead ruled
-/// out a return that went 100 of 100 toward you, and the plans left missed 15-19 of 100: it isn't done.
-pub const STUN_MARGIN: f32 = 1.0;
+/// fall short. Checked against the weakest wanted box on the frame: with real hurtboxes on the Switch, 31 hits with 18.41
+/// frames left all kept the target's launch and 67 with 6.41 to 17.41 left all replaced it. That's the 17.94 frames boxes 1
+/// and 2 give there, not box 3's 21.1.
+pub const STUN_MARGIN: f32 = 0.5;
 /// No hit is planned this close to the target's predicted landing: the landing is predicted to within 2 frames (step 4),
 /// and on the Switch 8 of 12 hits planned within that missed, the target down first.
 pub const LAND_MARGIN: usize = 2;
@@ -170,6 +184,9 @@ pub struct Planned {
 pub const HURT_ENVELOPE: Hurt = Hurt { low: 0.0, high: 10.0, radius: 6.5 };
 /// Switch: with a plan good for `DEFAULT_HURT` but not this, 14 of 100 reps missed Mario by a hair (2026-11-07, s7).
 pub const HURT_CORE: Hurt = Hurt { low: 2.5, high: 8.0, radius: 3.0 };
+/// Where the target's real hurtboxes are known, the robustness checks grow and shrink each by this much instead: the
+/// error in its predicted position, about 0.15 units at +20 frames (step 4), with room to spare.
+pub const SHAPE_SLACK: f32 = 0.4;
 /// Plans with at least this much margin are preferred to sooner ones: on the Switch the same return with 0.07 units of
 /// margin missed 15 of 100 times, with 0.64 none of 100 (both good with `HURT_ENVELOPE`, not with `HURT_CORE`).
 pub const WANTED_MARGIN: f32 = 1.0;
@@ -211,6 +228,55 @@ fn gap(hx: f32, hy: f32, radius: f32, tx: f32, ty: f32, hurt: &Hurt) -> f32 {
     let nearest = hy.clamp(ty + hurt.low, ty + hurt.high);
     let (dx, dy) = (hx - tx, hy - nearest);
     (dx * dx + dy * dy).sqrt() - (radius + hurt.radius)
+}
+
+/// A circle around a whole shape: its centre and radius, relative to the fighter's position.
+type Bound = (f32, f32, f32);
+
+fn bound(shape: &[Capsule]) -> Bound {
+    let (mut lo_x, mut lo_y, mut hi_x, mut hi_y, mut r) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN, 0f32);
+    for c in shape {
+        lo_x = lo_x.min(c.ax).min(c.bx);
+        hi_x = hi_x.max(c.ax).max(c.bx);
+        lo_y = lo_y.min(c.ay).min(c.by);
+        hi_y = hi_y.max(c.ay).max(c.by);
+        r = r.max(c.r);
+    }
+    ((lo_x + hi_x) / 2.0, (lo_y + hi_y) / 2.0, ((hi_x - lo_x).powi(2) + (hi_y - lo_y).powi(2)).sqrt() / 2.0 + r)
+}
+
+/// How far a hitbox is from the nearest of the target's real hurtboxes (each grown by `grow`): negative when they overlap.
+fn gap_shape(hx: f32, hy: f32, radius: f32, tx: f32, ty: f32, shape: &[Capsule], grow: f32, around: Option<Bound>) -> f32 {
+    let (px, py) = (hx - tx, hy - ty);
+    // The circle around the whole shape first: most boxes checked are nowhere near.
+    if let Some((cx, cy, r)) = around {
+        let far = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - (radius + r + grow);
+        if far > 0.0 {
+            return far;
+        }
+    }
+    shape
+        .iter()
+        .map(|c| {
+            let (sx, sy) = (c.bx - c.ax, c.by - c.ay);
+            let len = sx * sx + sy * sy;
+            let t = if len > 0.0 { (((px - c.ax) * sx + (py - c.ay) * sy) / len).clamp(0.0, 1.0) } else { 0.0 };
+            let (dx, dy) = (px - (c.ax + t * sx), py - (c.ay + t * sy));
+            (dx * dx + dy * dy).sqrt() - (radius + c.r + grow)
+        })
+        .fold(f32::MAX, f32::min)
+}
+
+impl Target<'_> {
+    /// How far a hitbox is from the target on frame `ti` of its path: from its real hurtboxes when known. `bounds` are their
+    /// shapes' circles, frame by frame.
+    fn gap(&self, ti: usize, hx: f32, hy: f32, radius: f32, bounds: &[Option<Bound>]) -> f32 {
+        let (tx, ty) = self.path[ti];
+        match self.shapes.get(ti) {
+            Some(Some(shape)) => gap_shape(hx, hy, radius, tx, ty, shape, self.grow, bounds.get(ti).copied().flatten()),
+            _ => gap(hx, hy, radius, tx, ty, &self.hurt),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -267,7 +333,7 @@ impl Boxes {
 /// One attack starting on airborne frame `attack_on`, with the partner on `path` (airborne frame `path_from` first, on
 /// offset `path_offset`).
 fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from: u32, path_offset: u32, attack_on: u32,
-              target: &Target) -> Trial {
+              target: &Target, bounds: &[Option<Bound>]) -> Trial {
     let (lands, hurt) = (target.lands, &target.hurt);
     let mut closest = f32::MAX;
     let mut window_on = u32::MAX;
@@ -289,7 +355,13 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
         if ti < target.path.len() && !landed(ti) && !on_frame.is_empty() {
             // Too far for any box: skip checking each (most of the search).
             let ((px, py), (tx, ty)) = (at(n), target.path[ti]);
-            let far = gap(px, py, boxes.reach, tx, ty, hurt);
+            // Known hurtboxes may reach further than the guess: check against the larger of it and the envelope.
+            let wide = Hurt {
+                low: hurt.low.min(HURT_ENVELOPE.low),
+                high: hurt.high.max(HURT_ENVELOPE.high),
+                radius: hurt.radius.max(HURT_ENVELOPE.radius) + target.grow.max(0.0),
+            };
+            let far = gap(px, py, boxes.reach, tx, ty, &wide);
             if far > 0.0 {
                 window_on = window_on.min(offset);
                 closest = closest.min(far);
@@ -308,9 +380,9 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
                 continue;
             }
             let (px, py) = at(n);
-            let (tx, ty) = target.path[ti];
+            let (tx, _) = target.path[ti];
             let hx = px + lr * b.forward;
-            let g = gap(hx, py + b.up, b.radius, tx, ty, hurt);
+            let g = target.gap(ti, hx, py + b.up, b.radius, bounds);
             let wanted = b.damage < kit.wanted_below;
             if !wanted {
                 unwanted_gap = unwanted_gap.min(g);
@@ -325,7 +397,12 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
         }
         if let Some((b, g, ahead, ti)) = first {
             let stun_left = target.stun.get(ti).copied().unwrap_or(0.0);
-            let keeps_launch = !target.stun.is_empty() && hitstun(b, target.percent, target.weight) < stun_left + STUN_MARGIN;
+            let weakest = on_frame
+                .iter()
+                .filter(|w| w.damage < kit.wanted_below)
+                .map(|w| hitstun(w, target.percent, target.weight))
+                .fold(hitstun(b, target.percent, target.weight), f32::min);
+            let keeps_launch = !target.stun.is_empty() && weakest < stun_left + STUN_MARGIN;
             let (kind, margin) = if b.damage >= kit.wanted_below {
                 (Hit::WrongHitbox, -unwanted_gap)
             } else if ahead <= 0.0 || keeps_launch {
@@ -344,6 +421,7 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
 pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32) -> Option<Planned> {
     let lands = target.lands;
     let boxes = Boxes::new(kit);
+    let bounds: Vec<Option<Bound>> = target.shapes.iter().map(|s| s.as_deref().map(bound)).collect();
     let earliest = earliest.max(1);
     let last_attack = kit.hop.len() as u32;
     let mut best: Option<(Plan, bool)> = None; // (plan, robust and deep)
@@ -390,7 +468,7 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
                 if first_box_on(attack_on) > horizon && earliest_window != u32::MAX {
                     break; // this attack and every later one come out after the target has landed
                 }
-                let t = try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, target);
+                let t = try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, target, &bounds);
                 let candidate =
                     |hit_on, hit_frame, margin| Plan { jump_on, stick, attack_on, hit_on, hit_frame, margin, robust: false, deep: false };
                 if t.window_on < earliest_window {
@@ -408,14 +486,14 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
                             None => true,
                             Some((b, _)) => rank(q).partial_cmp(&rank(&b)) == Some(core::cmp::Ordering::Less),
                         };
-                        let good_with = |hurt: Hurt| {
-                            let t = try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, &Target { hurt, ..*target });
+                        let good_with = |hurt: Hurt, grow: f32| {
+                            let t = try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, &Target { hurt, grow, ..*target }, &bounds);
                             matches!(t.hit, Some((_, _, _, Hit::Good)))
                         };
                         let p = candidate(hit_on, hit_frame, margin);
                         // Each check costs another trial: only for a plan that could still win with it.
-                        let robust = beats(&Plan { robust: true, deep: true, ..p }) && good_with(HURT_ENVELOPE);
-                        let deep = beats(&Plan { robust, deep: true, ..p }) && good_with(HURT_CORE);
+                        let robust = beats(&Plan { robust: true, deep: true, ..p }) && good_with(HURT_ENVELOPE, SHAPE_SLACK);
+                        let deep = beats(&Plan { robust, deep: true, ..p }) && good_with(HURT_CORE, -SHAPE_SLACK);
                         let p = Plan { robust, deep, ..p };
                         if beats(&p) {
                             best = Some((p, robust && deep));
@@ -484,7 +562,33 @@ mod tests {
     }
 
     fn at(path: &[(f32, f32)], lands: Option<usize>) -> Target<'_> {
-        Target { path, lands, stun: &[], percent: 40.0, weight: 98.0, hurt: DEFAULT_HURT }
+        Target { path, lands, stun: &[], percent: 40.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0 }
+    }
+
+    #[test]
+    fn real_hurtboxes_are_used_where_known() {
+        // A target 14 in front at the height of airborne frame 13. The guess has it hittable; the real hurtbox is one small
+        // capsule far above its position, out of reach.
+        let path = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+        let guessed = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&path, None), 1).unwrap();
+        assert!(guessed.miss.is_none(), "{guessed:?}");
+        let far = Capsule { ax: 0.0, ay: 60.0, bx: 0.0, by: 61.0, r: 0.5 };
+        let shapes = vec![Some(vec![far]); 80];
+        let known = Target { shapes: &shapes, ..at(&path, None) };
+        let p = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &known, 1).unwrap();
+        assert!(matches!(p.miss, Some(Miss::OutOfReach(_))), "{p:?}");
+    }
+
+    #[test]
+    fn the_distance_to_a_capsule_is_to_its_nearest_point() {
+        let c = Capsule { ax: 0.0, ay: 0.0, bx: 0.0, by: 10.0, r: 1.0 };
+        for around in [None, Some(bound(&[c]))] {
+            assert!((gap_shape(3.0, 5.0, 1.0, 0.0, 0.0, &[c], 0.0, around) - 1.0).abs() < 1e-5);
+            assert!((gap_shape(0.0, 13.0, 1.0, 0.0, 0.0, &[c], 0.0, around) - 1.0).abs() < 1e-5);
+            assert!((gap_shape(3.0, 5.0, 1.0, 0.0, 0.0, &[c], 0.5, around) - 0.5).abs() < 1e-5);
+        }
+        // Far away, the circle answers: never more than the true distance.
+        assert!(gap_shape(40.0, 5.0, 1.0, 0.0, 0.0, &[c], 0.0, Some(bound(&[c]))) <= gap_shape(40.0, 5.0, 1.0, 0.0, 0.0, &[c], 0.0, None));
     }
 
     #[test]

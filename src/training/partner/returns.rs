@@ -21,7 +21,7 @@ use std::time::Instant;
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
-use training_mod_partner::plan::{plan, Kit, Miss, Partner, Plan, Target, DEFAULT_HURT, STICK_FROM};
+use training_mod_partner::plan::{plan, Capsule, Kit, Miss, Partner, Plan, Target, DEFAULT_HURT, STICK_FROM};
 use training_mod_partner::predict::{predict, Contact};
 use training_mod_partner::zelda::*;
 use training_mod_sync::*;
@@ -30,7 +30,7 @@ use crate::common::consts::*;
 use crate::common::input::{Buttons, MappedInputs};
 use crate::common::{is_in_hitstun, MENU};
 use crate::training::frame_counter;
-use crate::training::partner::{self, predict as flight};
+use crate::training::partner::{self, hurt, predict as flight};
 
 const NEUTRAL: Buttons = Buttons::FLICK_JUMP;
 const JUMP: Buttons = Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::JUMP.bits());
@@ -77,6 +77,10 @@ struct Rep {
     path: Vec<(f32, f32)>,
     // Hitstun left on the same frames, and the target's percent and weight when its launch was read.
     stun: Vec<f32>,
+    // Its real hurtboxes on the same frames, where remembered for the animation it's in (`hurt`), and that animation.
+    shapes: Vec<Option<Vec<Capsule>>>,
+    target_motion: u64,
+    scratch: Vec<Capsule>,
     target_percent: f32,
     target_weight: f32,
     lands: Option<usize>,
@@ -125,6 +129,9 @@ impl Rep {
             launch_final: None,
             path: Vec::new(),
             stun: Vec::new(),
+            shapes: Vec::new(),
+            target_motion: 0,
+            scratch: Vec::new(),
             target_percent: 0.0,
             target_weight: 0.0,
             lands: None,
@@ -177,7 +184,9 @@ impl Rep {
             stun: &self.stun[shift.min(self.stun.len())..],
             percent: self.target_percent,
             weight: self.target_weight,
+            shapes: &self.shapes[shift.min(self.shapes.len())..],
             hurt: DEFAULT_HURT,
+            grow: 0.0,
         }
     }
 }
@@ -224,11 +233,15 @@ pub fn begin() {
     let reaction = read_with(&MENU, |m| m.partner_reaction).get_random();
     if let Ok(mut r) = REP.lock() {
         let (mut path, mut stun) = (core::mem::take(&mut r.path), core::mem::take(&mut r.stun));
+        let (mut shapes, scratch) = (core::mem::take(&mut r.shapes), core::mem::take(&mut r.scratch));
+        shapes.clear();
         path.clear();
         stun.clear();
         *r = Rep::new();
         r.path = path;
         r.stun = stun;
+        r.shapes = shapes;
+        r.scratch = scratch;
         r.stimulus = if stimulus == PartnerStimulus::empty() { PartnerStimulus::MOVE_START } else { stimulus };
         r.reaction = reaction.into_delay();
         r.planning = PLANNING.load(Relaxed);
@@ -287,6 +300,11 @@ pub unsafe fn on_target_frame(boma: &mut BattleObjectModuleAccessor) {
             }
         }
     }
+    // Its hurtboxes for each animation frame of its flight, to plan against next time it's in this animation.
+    let in_hitstun = WorkModule::get_float(boma, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME) > 0.0;
+    if !stopped && (launched || in_hitstun) {
+        hurt::remember(boma, &mut r.scratch);
+    }
     if let Some((hit_frame, _)) = r.hit {
         // Which way the return sent it: its launch once final, after the hitlag.
         r.stopped_since_hit |= stopped && now > hit_frame;
@@ -309,6 +327,14 @@ pub unsafe fn on_target_frame(boma: &mut BattleObjectModuleAccessor) {
             Some((n, Contact::Floor)) => Some(n - 1),
             _ => None,
         };
+        // Its animation changes when hitstun ends, so remembered hurtboxes only stand for the frames before that.
+        hurt::ahead(boma, r.path.len(), &mut r.shapes);
+        for i in 0..r.shapes.len().min(r.stun.len()) {
+            if r.stun[i] <= 0.0 {
+                r.shapes[i] = None;
+            }
+        }
+        r.target_motion = MotionModule::motion_kind(boma);
         r.launch_final = Some(now);
         r.predict_us = us_since(start);
     }
@@ -539,7 +565,8 @@ pub fn detail() -> String {
         "mode=return planning={} start_x={:.3} stim={} react={} began={} move_start={} first_hitbox={} contact={} gate={} launch_final={} lands={} \
          first_input={} jump={} attack={} attack_seen={} jump_on={} stick={} attack_on={} hit_on={} hit_frame={} margin={:.3} robust={} deep={} miss={} \
          last_miss={} last_stick={} last_attack_on={} replans={} blind={} hit={} dealt={:.2} sent_x={:.4} p1_x={:.3} \
-         target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} predict_us={} plan_us={} replan_us={} result={}",
+         target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} motion={:#x} shapes={}/{} hit_shape={} \
+         remembered={} predict_us={} plan_us={} replan_us={} result={}",
         r.planning as i32,
         r.start_x,
         match r.stimulus {
@@ -582,6 +609,14 @@ pub fn detail() -> String {
         r.target_percent,
         r.target_weight,
         r.stun.first().copied().unwrap_or(-1.0),
+        r.target_motion,
+        r.shapes.iter().filter(|s| s.is_some()).count(),
+        r.shapes.len(),
+        plan.map_or(-1, |p| {
+            let i = (p.hit_on as usize + r.plan_frame.saturating_sub(r.launch_final.unwrap_or(0)) as usize).saturating_sub(1);
+            r.shapes.get(i).map_or(-1, |s| s.is_some() as i64)
+        }),
+        hurt::remembered(),
         r.predict_us,
         r.plan_us,
         r.replan_us,

@@ -27,6 +27,7 @@ use crate::training::{doubles, input_record};
 pub mod arrange;
 pub mod capture;
 pub mod feeder;
+pub mod hurt;
 pub mod predict;
 pub mod rep;
 pub mod returns;
