@@ -124,6 +124,8 @@ pub struct Kit<'a> {
     pub ground_brake: f32,
     /// How much of its speed along the ground a jump with the stick neutral keeps as it leaves the ground.
     pub jump_keeps: f32,
+    /// How much more speed the first frame of a turn around loses.
+    pub turn_brake: f32,
 }
 
 /// Where the partner is when the plan is made.
@@ -132,8 +134,8 @@ pub enum Partner {
     /// On the ground and not jumping yet.
     Standing { x: f32, y: f32 },
     /// The same, moving along the ground at `vx`: walking, turning, or sliding to a stop. The stick goes neutral with the first
-    /// input, so it slows down from then on.
-    Moving { x: f32, y: f32, vx: f32 },
+    /// input, so it slows down from then on. `turning` is that it turns around first, which the plan's facing already allows for.
+    Moving { x: f32, y: f32, vx: f32, turning: bool },
     /// In the jump: `airborne` is the airborne frame shown now, `x` and `vx` as of it, `base_y` where it left the ground.
     /// `stick_now` is the stick already applied for the next frame. `attacking_since` is the airborne frame its attack
     /// started on, if it has.
@@ -236,11 +238,15 @@ fn arc(kit: &Kit, x: f32, vx: f32, from: u32, base_y: f32, before: i8, stick: i8
 ///
 /// Switch, 13.0.5: walking at 0.909, a jump published on frame P shows speeds 0.794, 0.678 and 0.562 in the squat on P + 2 to
 /// P + 4, and 0.3875 on the first airborne frame, which is 0.562 x 0.7 less the air brake.
-pub fn takeoff(kit: &Kit, x: f32, vx: f32, jump_on: u32) -> (f32, f32) {
+///
+/// Turning around, the turn shows from offset 2, and that frame loses `turn_brake` as well: walking at 0.910, 0.706 on it, against
+/// 0.794 without the turn.
+pub fn takeoff(kit: &Kit, x: f32, vx: f32, jump_on: u32, turning: bool) -> (f32, f32) {
     let (mut x, mut speed, way) = (x, vx.abs(), vx.signum());
     for offset in 1..=jump_on + kit.jump_squat {
         if offset >= 2 {
-            speed = (speed - kit.ground_brake).max(0.0);
+            let extra = if turning && offset == 2 { kit.turn_brake } else { 0.0 };
+            speed = (speed - kit.ground_brake - extra).max(0.0);
         }
         x += way * speed;
     }
@@ -457,7 +463,7 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
     let mut path = Vec::with_capacity(kit.hop.len());
     let (jumps, from, x, vx, base_y, attack_from, before, stick_from) = match partner {
         Partner::Standing { x, y } => (earliest..=earliest + MAX_WAIT, 1, x, 0.0, y, 1, 0, STICK_FROM),
-        Partner::Moving { x, y, vx } => (earliest..=earliest + MAX_WAIT, 1, x, vx, y, 1, 0, STICK_FROM),
+        Partner::Moving { x, y, vx, .. } => (earliest..=earliest + MAX_WAIT, 1, x, vx, y, 1, 0, STICK_FROM),
         Partner::Airborne { x, vx, airborne, base_y, stick_now, attacking_since } => {
             if attacking_since.is_some() || airborne + 1 >= last_attack {
                 return None; // committed: nothing left to choose
@@ -489,7 +495,7 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
         }
         // From the ground, the arc starts wherever the walk has carried it by the time it leaves.
         let (arc_x, arc_vx) = match partner {
-            Partner::Moving { .. } => takeoff(kit, x, vx, jump_on),
+            Partner::Moving { turning, .. } => takeoff(kit, x, vx, jump_on, turning),
             _ => (x, vx),
         };
         for &stick in STICKS.iter() {
@@ -654,18 +660,37 @@ mod tests {
     fn a_walking_start_takes_off_as_on_the_switch() {
         // Zelda walking left at 0.909 from 44.528, the jump published now. Switch, 13.0.5.
         let zelda = kit();
-        let (x, vx) = takeoff(&zelda, 44.528, -0.9093, 1);
+        let (x, vx) = takeoff(&zelda, 44.528, -0.9093, 1, false);
         assert!((x - 41.583).abs() < 0.01, "{x}");
         let first = arc_first(&zelda, x, vx);
         assert!((first - -0.3875).abs() < 0.002, "{first}");
         // A frame's wait first.
-        let (x, vx) = takeoff(&zelda, 44.528, -0.9093, 2);
+        let (x, vx) = takeoff(&zelda, 44.528, -0.9093, 2, false);
         assert!((x - 41.137).abs() < 0.01, "{x}");
         assert!((arc_first(&zelda, x, vx) - -0.3063).abs() < 0.002);
         // A slow walk has stopped by the time it leaves.
-        let (x, vx) = takeoff(&zelda, 0.0, -0.2879, 1);
+        let (x, vx) = takeoff(&zelda, 0.0, -0.2879, 1, false);
         assert!((x - -0.5157).abs() < 0.01, "{x}");
         assert_eq!(vx.abs(), 0.0);
+    }
+
+    #[test]
+    fn turning_around_from_a_walk_takes_off_as_on_the_switch() {
+        // Walking left at 0.909 from 44.528: the stick back for two frames, the jump published the frame after. Switch, 13.0.5.
+        let zelda = kit();
+        let (x, vx) = takeoff(&zelda, 44.528, -0.9093, 3, true);
+        assert!((x - 41.248).abs() < 0.01, "{x}");
+        let first = arc_first(&zelda, x, vx);
+        assert!((first - -0.1634).abs() < 0.002, "{first}");
+    }
+
+    #[test]
+    fn turning_around_waits_for_the_turn() {
+        // Facing right with the target to the left: planned facing left, the jump can't be applied before offset 3.
+        let target = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+        let p = plan(&kit(), Partner::Moving { x: 0.0, y: 0.0, vx: 0.0, turning: true }, -1.0, &at(&target, None), 3).unwrap();
+        assert!(p.miss.is_none(), "{p:?}");
+        assert!(p.plan.jump_on >= 3, "{p:?}");
     }
 
     fn arc_first(kit: &Kit, x: f32, vx: f32) -> f32 {
@@ -678,14 +703,14 @@ mod tests {
     fn standing_still_and_moving_at_no_speed_plan_alike() {
         let target = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let a = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&target, None), 1).unwrap();
-        let b = plan(&kit(), Partner::Moving { x: 0.0, y: 0.0, vx: 0.0 }, -1.0, &at(&target, None), 1).unwrap();
+        let b = plan(&kit(), Partner::Moving { x: 0.0, y: 0.0, vx: 0.0, turning: false }, -1.0, &at(&target, None), 1).unwrap();
         assert_eq!(a, b);
     }
 
     #[test]
     fn a_walking_start_finds_a_good_hit() {
         let target = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
-        let moving = plan(&kit(), Partner::Moving { x: 0.0, y: 0.0, vx: -0.9 }, -1.0, &at(&target, None), 1).unwrap();
+        let moving = plan(&kit(), Partner::Moving { x: 0.0, y: 0.0, vx: -0.9, turning: false }, -1.0, &at(&target, None), 1).unwrap();
         assert!(moving.miss.is_none(), "{moving:?}");
     }
 

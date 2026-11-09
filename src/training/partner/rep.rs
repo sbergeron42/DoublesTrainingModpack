@@ -188,13 +188,18 @@ pub fn begin_from_load() {
 
 /// Starts a rep with no reset: At The Hit logs an exchange from the hit on, in the middle of play.
 pub fn begin_watched() {
-    start();
+    // The partner is still a CPU here: there's no input of ours to clear.
+    mark_started();
     READY_FRAME.store(frame_counter::ingame_frames(), Relaxed);
     set_state(RepState::Running);
 }
 
 fn start() {
     partner::publish(MappedInputs::empty(), None);
+    mark_started();
+}
+
+fn mark_started() {
     REP.fetch_add(1, Relaxed);
     BEGIN_FRAME.store(frame_counter::ingame_frames(), Relaxed);
     LOAD_SEEN.store(false, Relaxed);

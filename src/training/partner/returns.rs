@@ -16,11 +16,13 @@
 //!
 //! The Takeover row's At The Hit plays the same return in the middle of normal play. The partner stays a normal CPU, with no
 //! resets, until your hit's launch is final and the reaction time has passed. Then, if it's standing, walking, turning,
-//! crouching or falling freely, it's facing you and the plan lands, the mod takes it for the return and gives it back after.
+//! crouching or falling freely, it's facing you (on the ground it can turn around first) and the plan lands, the mod takes it for
+//! the return and gives it back after.
 //! Otherwise it carries on as a CPU. An exchange's log starts at the hit.
 //!
 //! The feeder (`feeder.rs`) runs the rep around this: the partner, resets, the notice and auto reset. Its hooks call these in
-//! frame order: P1's first, then the CPUs' in entry order.
+//! frame order: P1's first, then the CPUs'. With their AI on, the CPUs' order changes from frame to frame, so the partner can
+//! see a launch a frame after it's final. The plan works from the frame it's made on, so that only costs the frame.
 
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -64,6 +66,8 @@ const ATTACK_DONE_FRAMES: u32 = 13;
 const MAX_FRAMES: u32 = 420;
 // At The Hit, a plan that says no is tried again this many frames later: the partner's AI may have moved it into reach.
 const PLAN_EVERY: u32 = 3;
+// The stick that turns it around: a harder one starts a dash (Switch: 127 did, 60 didn't, from standing and from a walk).
+const TURN_STICK: i8 = 60;
 // How far ahead the partner's fall is worked out, at most.
 const MAX_FALL_FRAMES: usize = 120;
 // A change in its vertical speed this close to gravity is free fall. Switch, 13.0.5: a jump's first five airborne frames are
@@ -107,6 +111,9 @@ struct Rep {
     // Where the mod took it from: the speed along the ground or through the air, and the facing the plan was made for.
     start_vx: f32,
     taken_lr: f32,
+    // Facing away when taken: how many frames the stick turns it around for, from the frame it was taken, and which way.
+    turn_frames: u32,
+    turn_stick: i8,
     // Already in the air when taken: its own fall from there, as heights above where it was, in place of the hop.
     from_air: bool,
     air_hop: Vec<f32>,
@@ -182,6 +189,8 @@ impl Rep {
             refused: None,
             start_vx: 0.0,
             taken_lr: 0.0,
+            turn_frames: 0,
+            turn_stick: 0,
             from_air: false,
             air_hop: Vec::new(),
             last_vy: 0.0,
@@ -566,8 +575,10 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         r.busy_why = "status";
         return Watched::Wait;
     };
-    // The hit goes the way it's facing, which has to be toward you.
-    if (r.p1_x - x) * lr <= 0.0 {
+    // The hit goes the way it's facing, which has to be toward you. On the ground, it can turn around first.
+    let away = (r.p1_x - x) * lr <= 0.0;
+    let turn = if away { frames_to_turn(start, status) } else { 0 };
+    if away && turn == 0 {
         r.busy_frames += 1;
         r.busy_why = "facing";
         return Watched::Wait;
@@ -581,16 +592,18 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     let timer = Instant::now();
     let y = PostureModule::pos_y(boma);
     let from = match start {
-        Start::Ground => Partner::Moving { x, y, vx },
+        Start::Ground => Partner::Moving { x, y, vx, turning: turn > 0 },
         Start::Air => {
             fall_ahead(r, boma, x, y, vx, vy);
             r.from_air = true;
             Partner::Airborne { x, vx, airborne: 1, base_y: y, stick_now: stick_sign(boma), attacking_since: None }
         }
     };
+    // The jump can't be applied until the turn is showing.
+    let facing = if turn > 0 { -lr } else { lr };
     let planned = {
         let kit = r.kit();
-        plan(&kit, from, lr, &r.target_from(now), 1)
+        plan(&kit, from, facing, &r.target_from(now), turn + 1)
     };
     r.plan_us = r.plan_us.max(us_since(timer));
     r.tries += 1;
@@ -613,7 +626,9 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         }
     }
     r.start_vx = vx;
-    r.taken_lr = lr;
+    r.taken_lr = facing;
+    r.turn_frames = turn;
+    r.turn_stick = if turn > 0 { facing.signum() as i8 * TURN_STICK } else { 0 };
     if start == Start::Air {
         // The airborne code counts from a jump: this makes the frame it's taken on airborne frame 1 of its own fall.
         r.jump_frame = Some(now - KIT.jump_squat - 1);
@@ -665,6 +680,21 @@ unsafe fn can_start(boma: &mut BattleObjectModuleAccessor, status: i32, vy: f32,
     let change = vy - vy_was;
     let falling = (change + gravity).abs() < FREE_FALL_TOLERANCE || (vy <= -cap + FREE_FALL_TOLERANCE && change.abs() < FREE_FALL_TOLERANCE);
     (free && can_attack && falling).then_some(Start::Air)
+}
+
+/// How many frames of stick turn it around from here, or 0 if it can't. From standing or a walk, two: the turn shows, with its new
+/// facing, on the frame after the second. A crouch has to stand up first, which takes eight. A turn already under way can't be
+/// reversed in time, and it can't turn in the air. Switch, 13.0.5.
+fn frames_to_turn(start: Start, status: i32) -> u32 {
+    if start != Start::Ground {
+        0
+    } else if status == *FIGHTER_STATUS_KIND_WAIT || status == *FIGHTER_STATUS_KIND_WALK {
+        2
+    } else if status == *FIGHTER_STATUS_KIND_SQUAT_WAIT {
+        8
+    } else {
+        0
+    }
 }
 
 /// Which way the stick already applied pushes it: for the frame the first input is too late to change.
@@ -770,7 +800,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             }
         }
         // Its AI's last stick can still turn it, the frame after it was taken: a forward air would then go the wrong way.
-        if r.watch && lr != r.taken_lr {
+        if r.watch && lr != r.taken_lr && now >= r.plan_frame + r.turn_frames {
             return end(r, "turned", "No return: turned around");
         }
         if let Some(p) = r.plan {
@@ -782,7 +812,8 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
                 return None;
             }
         }
-        publish(pad(NEUTRAL, 0), None, r, now);
+        let stick = if now < r.plan_frame + r.turn_frames { r.turn_stick } else { 0 };
+        publish(pad(NEUTRAL, stick), None, r, now);
         return None;
     };
 
@@ -877,7 +908,7 @@ pub fn detail() -> String {
          last_miss={} last_stick={} last_attack_on={} replans={} blind={} hit={} dealt={:.2} sent_x={:.4} p1_x={:.3} \
          target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} motion={:#x} shapes={}/{} hit_shape={} \
          remembered={} predict_us={} plan_us={} replan_us={} watch={} target_entry={} taken={} busy={} why={} decided_status={} \
-         attacker_color={} from_air={} start_vx={:.4} tries={} result={}",
+         attacker_color={} from_air={} start_vx={:.4} tries={} turn={} result={}",
         r.planning as i32,
         r.start_x,
         match r.stimulus {
@@ -941,6 +972,7 @@ pub fn detail() -> String {
         r.from_air as i32,
         r.start_vx,
         r.tries,
+        r.turn_frames,
         r.result,
     )
 }

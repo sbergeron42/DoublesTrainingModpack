@@ -338,6 +338,14 @@ enum Start {
     Turn { stick: i32, frames: u32 },
     /// A jump, the stick held forward for frames 8 to `drift_until` of it, then an optional double jump and forward air.
     Air { short: bool, drift_until: u32, double_at: Option<u32>, fair_at: Option<u32> },
+    /// Walk forward as `Walk` does, the stick back at `back` for `frames`, let go for `wait`, then full hop.
+    WalkTurn { stick: i32, back: i32, frames: u32, wait: u32 },
+    /// From standing, the stick back at `back` for `frames`, let go for `wait`, then full hop.
+    StandTurn { back: i32, frames: u32, wait: u32 },
+    /// Crouch for 30 frames, the stick back at `back` for `frames`, then full hop.
+    CrouchTurn { back: i32, frames: u32 },
+    /// Turn around (the stick back for 3 frames), `after` frames later the stick forward at 60 for 2 frames, then full hop.
+    TurnBack { after: u32 },
 }
 
 const CALIB_WALK_FRAMES: u32 = 45;
@@ -345,7 +353,7 @@ const CALIB_CASE_FRAMES: u32 = 190;
 const CALIB_SETTLE: u32 = 40;
 const CALIB_REPEATS: u32 = 3;
 const CALIB_RAMP: i32 = 5;
-const CALIB_CASES: [Start; 36] = [
+const CALIB_CASES: [Start; 57] = [
     Start::Walk { stick: 40, wait: 0 },
     Start::Walk { stick: 70, wait: 0 },
     Start::Walk { stick: 100, wait: 0 },
@@ -382,7 +390,30 @@ const CALIB_CASES: [Start; 36] = [
     Start::Air { short: false, drift_until: 0, double_at: Some(25), fair_at: Some(40) },
     Start::Air { short: false, drift_until: 0, double_at: Some(25), fair_at: Some(70) },
     Start::Air { short: false, drift_until: 45, double_at: Some(25), fair_at: None },
+    Start::WalkTurn { stick: 40, back: 60, frames: 2, wait: 0 },
+    Start::WalkTurn { stick: 70, back: 60, frames: 2, wait: 0 },
+    Start::WalkTurn { stick: 127, back: 60, frames: 2, wait: 0 },
+    Start::WalkTurn { stick: 127, back: 60, frames: 2, wait: 3 },
+    Start::WalkTurn { stick: 127, back: 60, frames: 3, wait: 0 },
+    Start::WalkTurn { stick: 127, back: 127, frames: 2, wait: 0 },
+    Start::StandTurn { back: 60, frames: 2, wait: 1 },
+    Start::StandTurn { back: 60, frames: 2, wait: 2 },
+    Start::StandTurn { back: 60, frames: 2, wait: 3 },
+    Start::StandTurn { back: 60, frames: 2, wait: 6 },
+    Start::StandTurn { back: 60, frames: 2, wait: 12 },
+    Start::StandTurn { back: 127, frames: 2, wait: 0 },
+    Start::CrouchTurn { back: 60, frames: 2 },
+    Start::CrouchTurn { back: 60, frames: 3 },
+    Start::CrouchTurn { back: 60, frames: 4 },
+    Start::CrouchTurn { back: 60, frames: 8 },
+    Start::TurnBack { after: 0 },
+    Start::TurnBack { after: 2 },
+    Start::TurnBack { after: 4 },
+    Start::TurnBack { after: 8 },
+    Start::TurnBack { after: 12 },
 ];
+// The cases run: the ones before this were measured by run c1.
+const CALIB_FROM: u32 = 36;
 
 /// A case's input `t` frames after it settled, with the facing it started with.
 fn calib_input(case: Start, t: u32, lr: i32) -> (MappedInputs, Option<i32>) {
@@ -408,6 +439,42 @@ fn calib_input(case: Start, t: u32, lr: i32) -> (MappedInputs, Option<i32>) {
                 (inputs(NEUTRAL, -lr * stick), None)
             } else {
                 (inputs(hold(frames), 0), None)
+            }
+        }
+        Start::WalkTurn { stick, back, frames, wait } => {
+            if t < CALIB_WALK_FRAMES {
+                (inputs(NEUTRAL, lr * stick.min((t as i32 + 1) * CALIB_RAMP)), None)
+            } else if t < CALIB_WALK_FRAMES + frames {
+                (inputs(NEUTRAL, -lr * back), None)
+            } else {
+                (inputs(hold(CALIB_WALK_FRAMES + frames + wait), 0), None)
+            }
+        }
+        Start::StandTurn { back, frames, wait } => {
+            if t < frames {
+                (inputs(NEUTRAL, -lr * back), None)
+            } else {
+                (inputs(hold(frames + wait), 0), None)
+            }
+        }
+        Start::CrouchTurn { back, frames } => {
+            if t < 30 {
+                (inputs_xy(NEUTRAL, 0, -STICK), None)
+            } else if t < 30 + frames {
+                (inputs(NEUTRAL, -lr * back), None)
+            } else {
+                (inputs(hold(30 + frames), 0), None)
+            }
+        }
+        Start::TurnBack { after } => {
+            if t < 3 {
+                (inputs(NEUTRAL, -lr * 60), None)
+            } else if t < 3 + after {
+                (inputs(NEUTRAL, 0), None)
+            } else if t < 5 + after {
+                (inputs(NEUTRAL, lr * 60), None)
+            } else {
+                (inputs(hold(5 + after), 0), None)
             }
         }
         Start::Air { short, drift_until, double_at, fair_at } => {
@@ -458,7 +525,7 @@ unsafe fn calib_params(boma: &mut BattleObjectModuleAccessor) -> String {
 /// One frame of the calibration, from the partner's fighter hook.
 unsafe fn calibrate(boma: &mut BattleObjectModuleAccessor, frame: u32, x: f32, y: f32, status: i32, motion: u64) {
     let n = CALIB_FRAME.fetch_add(1, Relaxed);
-    let cases = CALIB_CASES.len() as u32;
+    let cases = CALIB_CASES.len() as u32 - CALIB_FROM;
     let index = n / CALIB_CASE_FRAMES;
     if index >= cases * CALIB_REPEATS {
         CALIBRATING.store(false, Relaxed);
@@ -468,7 +535,7 @@ unsafe fn calibrate(boma: &mut BattleObjectModuleAccessor, frame: u32, x: f32, y
         return;
     }
     let t = n % CALIB_CASE_FRAMES;
-    let case = (index % cases) as usize;
+    let case = (CALIB_FROM + index % cases) as usize;
     if t == 0 {
         save_states::request_load();
     }
@@ -507,6 +574,8 @@ unsafe fn calibrate(boma: &mut BattleObjectModuleAccessor, frame: u32, x: f32, y
 /// What the partner is doing as P1's hit lands, until the mod takes it. Frames are counted from the start of a cycle.
 #[derive(Clone, Copy)]
 enum PreRoll {
+    /// Standing where the slot put it.
+    Idle,
     /// Walking in world direction `stick`'s sign, ramped up to it, from frame `from`.
     Walk { stick: i32, from: u32 },
     Crouch { from: u32 },
@@ -521,6 +590,8 @@ enum PreRoll {
 const LAUNCH_AT: u32 = WATCH_TILT_AT + 18;
 const PRE_ROLL_FROM: u32 = 40;
 const PRE_ROLL_TO: u32 = LAUNCH_AT + 45;
+// The steps before this were run by s1.
+const STARTS_FROM: u32 = 10;
 
 /// A step of the starts sweep at cycle `phase` of it: what the partner does, the slot, and how many cycles the step is.
 /// Slot 1 has Zelda facing you; slot 2 facing away, for her to turn around.
@@ -528,7 +599,7 @@ fn start_case(step: u32, phase: u32) -> Option<(PreRoll, SaveStateSlot, u32)> {
     use SaveStateSlot as Slot;
     let toward = -STICK; // the slots have you to her left
     let p = phase % 10;
-    Some(match step {
+    Some(match step + STARTS_FROM {
         0 => (PreRoll::Walk { stick: toward, from: LAUNCH_AT - 15 - p * 3 }, Slot::S1, 20),
         1 => (PreRoll::Walk { stick: -70, from: LAUNCH_AT - 15 - p * 3 }, Slot::S1, 20),
         2 => (PreRoll::Walk { stick: STICK, from: LAUNCH_AT - 30 }, Slot::S1, 5),
@@ -539,6 +610,11 @@ fn start_case(step: u32, phase: u32) -> Option<(PreRoll, SaveStateSlot, u32)> {
         7 => (PreRoll::Jump { at: LAUNCH_AT - 45 + p * 3, short: false, drift: 0, double_after: Some(18) }, Slot::S1, 20),
         8 => (PreRoll::Jump { at: LAUNCH_AT - 50 + p * 4, short: false, drift: toward, double_after: None }, Slot::S1, 20),
         9 => (PreRoll::Jump { at: LAUNCH_AT - 50 + p * 4, short: false, drift: STICK, double_after: None }, Slot::S1, 20),
+        // Facing away from you, so she has to turn around first.
+        10 => (PreRoll::Idle, Slot::S2, 10),
+        11 => (PreRoll::Walk { stick: STICK, from: LAUNCH_AT - 15 - p * 3 }, Slot::S2, 20),
+        12 => (PreRoll::Walk { stick: 70, from: LAUNCH_AT - 15 - p * 3 }, Slot::S2, 20),
+        13 => (PreRoll::Crouch { from: LAUNCH_AT - 12 - p }, Slot::S2, 10),
         _ => return None,
     })
 }
@@ -640,7 +716,7 @@ fn watch_sweep() {
                     (PartnerStimulus::MOVE_START, Delay::D15, SaveStateSlot::S1)
                 }
             };
-            rep::set_tag(step + if STARTS_SWEEPING.load(Relaxed) { 51 } else { 41 });
+            rep::set_tag(step + if STARTS_SWEEPING.load(Relaxed) { 51 + STARTS_FROM } else { 41 });
             let mut menu = lock_write(&MENU);
             menu.partner_stimulus = stimulus;
             menu.partner_reaction = reaction;

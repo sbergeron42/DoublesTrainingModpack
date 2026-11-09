@@ -56,4 +56,5 @@ pub const ZELDA_KIT: Kit<'static> = Kit {
     first_attack: 2,
     ground_brake: 0.116,
     jump_keeps: 0.7,
+    turn_brake: 0.088,
 };

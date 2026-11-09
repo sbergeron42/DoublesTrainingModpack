@@ -8,8 +8,9 @@
 //! A rep's throw and pummels are rolled once, when it begins. Inputs go through the partner's channel like any other: published
 //! in a fighter hook on frame N, written by the control call on frame N + 1.
 //!
-//! Each frame P1's fighter hook runs first, then each CPU's control call and fighter hook, in entry order. So what happens here
-//! follows that order: `on_frame` first, then `on_target_frame` and `on_partner_frame` as those fighters come up.
+//! Each frame P1's fighter hook runs first, then each CPU's control call and fighter hook. The CPUs go in entry order until their
+//! AI is on; then the order changes from frame to frame (Switch, 13.0.5: Zelda before Mario on 28% and 63% of frames in two runs).
+//! So what happens here follows that order: `on_frame` first, then `on_target_frame` and `on_partner_frame` as those fighters come up.
 
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering::Relaxed};
 
