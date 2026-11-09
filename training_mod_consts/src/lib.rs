@@ -1126,7 +1126,7 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     partner_tab_submenus.push(PartnerTakeover::to_submenu(
         "Takeover",
         "partner_takeover",
-        "Takeover (Return): Whole Drill: the mod plays the partner all the time, and resets the scene each rep.\nAt The Hit: she plays as a normal CPU, with no resets. The mod takes her when your hit's launch is final, if she's standing and facing you.",
+        "Takeover (Return): Whole Drill: the mod plays the partner all the time, and resets the scene each rep.\nAt The Hit: she plays as a normal CPU, with no resets. The mod takes her when your hit's launch is final, if she's standing, walking, turning, crouching or in the air, and facing you.",
         ToggleSingle,
         false,
     ));

@@ -7,7 +7,8 @@
 //! The last scenarios are for the Return drill (step 6). A scripted P1: while it's on, P1 forward tilts a fixed number of
 //! frames into every rep, the same way each time. A sweep of the Return rows and save state slots with it. And turning the
 //! return's planning off and on, to measure what it costs. A sweep with two opponents. And At The Hit: the scene reset before
-//! each scripted forward tilt, with the partner a normal CPU.
+//! each scripted forward tilt, with the partner a normal CPU. Then the starts: measuring how each one moves (A and G lines), and
+//! At The Hit again with the partner walking, crouching, turning or jumping as the hit lands.
 //!
 //! A log goes to `sd:/ultimate/TrainingModpack/partner_test_log.txt`. Line kinds:
 //! - T: the owner changed. S: a fighter's status changed.
@@ -24,6 +25,7 @@ use std::io::Write;
 use std::sync::Mutex;
 
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
+use smash::hash40;
 use smash::lib::lua_const::*;
 
 use training_mod_sync::*;
@@ -65,7 +67,7 @@ const TILT_STICK: i32 = 70;
 const FTILT_RUN_FRAMES: u32 = 200;
 
 /// In order, as Down selects them.
-const SCENARIOS: u32 = 21;
+const SCENARIOS: u32 = 23;
 const PRESS: u32 = 0; // one-frame jump presses, for the input delay
 const FAIR: u32 = 1; // full hop, forward air, drift forward
 const DRIFT_BACK_KIND: u32 = 2; // full hop, stick held back, forward air chosen by air_kind
@@ -87,6 +89,8 @@ const PLANNING: u32 = 17; // Right turns the return's planning off or on
 const WATCH_SWEEP: u32 = 18; // Right: At The Hit, the scripted P1 through each step of watch_step, then quiet (no drill log)
 const TAKEOVER: u32 = 19; // Right switches the Takeover row
 const TWO_OPPONENT_SWEEP: u32 = 20; // Right: the return sweep's second table, for a match with two opponents
+const START_CALIBRATION: u32 = 21; // Right: the walking, crouching, turning and in-air starts, each from a load (A lines)
+const STARTS_SWEEP: u32 = 22; // Right: At The Hit, the scripted P1, and the partner driven into each start until it's taken
 
 // At The Hit has no reps to time the scripted P1 by: each cycle loads the save state, and P1 tilts this far in.
 const WATCH_CYCLE_FRAMES: u32 = 270;
@@ -143,6 +147,9 @@ static SWEEP_TABLE: AtomicU32 = AtomicU32::new(0);
 static WATCH_SWEEPING: AtomicBool = AtomicBool::new(false);
 static WATCH_FRAME: AtomicU32 = AtomicU32::new(0);
 static WATCH_CYCLES: AtomicU32 = AtomicU32::new(0);
+static CALIBRATING: AtomicBool = AtomicBool::new(false);
+static STARTS_SWEEPING: AtomicBool = AtomicBool::new(false);
+static CALIB_FRAME: AtomicU32 = AtomicU32::new(0);
 
 fn line(text: String) {
     // During rep loops and the feeder, the drill log is what's being measured.
@@ -320,10 +327,284 @@ fn return_sweep() {
     menu.save_state_slot = slot;
 }
 
+/// How the partner gets into a start, for measuring what the planner has to know about it.
+#[derive(Clone, Copy)]
+enum Start {
+    /// Walk forward with the stick ramped up to `stick` (a ramp, so it isn't a dash), let go for `wait` frames, then full hop.
+    Walk { stick: i32, wait: u32 },
+    /// Hold down for `frames`, let go for `wait`, then full hop.
+    Crouch { frames: u32, wait: u32 },
+    /// From standing, the stick back at `stick` for `frames`, then full hop.
+    Turn { stick: i32, frames: u32 },
+    /// A jump, the stick held forward for frames 8 to `drift_until` of it, then an optional double jump and forward air.
+    Air { short: bool, drift_until: u32, double_at: Option<u32>, fair_at: Option<u32> },
+}
+
+const CALIB_WALK_FRAMES: u32 = 45;
+const CALIB_CASE_FRAMES: u32 = 190;
+const CALIB_SETTLE: u32 = 40;
+const CALIB_REPEATS: u32 = 3;
+const CALIB_RAMP: i32 = 5;
+const CALIB_CASES: [Start; 36] = [
+    Start::Walk { stick: 40, wait: 0 },
+    Start::Walk { stick: 70, wait: 0 },
+    Start::Walk { stick: 100, wait: 0 },
+    Start::Walk { stick: 127, wait: 0 },
+    Start::Walk { stick: 127, wait: 1 },
+    Start::Walk { stick: 127, wait: 2 },
+    Start::Walk { stick: 127, wait: 3 },
+    Start::Walk { stick: 127, wait: 6 },
+    Start::Walk { stick: 127, wait: 12 },
+    Start::Walk { stick: 70, wait: 3 },
+    Start::Crouch { frames: 30, wait: 0 },
+    Start::Crouch { frames: 2, wait: 0 },
+    Start::Crouch { frames: 4, wait: 0 },
+    Start::Crouch { frames: 30, wait: 1 },
+    Start::Crouch { frames: 30, wait: 3 },
+    Start::Turn { stick: 60, frames: 1 },
+    Start::Turn { stick: 60, frames: 2 },
+    Start::Turn { stick: 60, frames: 3 },
+    Start::Turn { stick: 60, frames: 4 },
+    Start::Turn { stick: 60, frames: 5 },
+    Start::Turn { stick: 60, frames: 6 },
+    Start::Turn { stick: 60, frames: 7 },
+    Start::Turn { stick: 60, frames: 8 },
+    Start::Turn { stick: 60, frames: 10 },
+    Start::Turn { stick: 60, frames: 12 },
+    Start::Turn { stick: 60, frames: 14 },
+    Start::Air { short: false, drift_until: 0, double_at: None, fair_at: None },
+    Start::Air { short: false, drift_until: 0, double_at: None, fair_at: Some(40) },
+    Start::Air { short: false, drift_until: 25, double_at: None, fair_at: None },
+    Start::Air { short: false, drift_until: 25, double_at: None, fair_at: Some(40) },
+    Start::Air { short: true, drift_until: 0, double_at: None, fair_at: None },
+    Start::Air { short: true, drift_until: 0, double_at: None, fair_at: Some(22) },
+    Start::Air { short: false, drift_until: 0, double_at: Some(25), fair_at: None },
+    Start::Air { short: false, drift_until: 0, double_at: Some(25), fair_at: Some(40) },
+    Start::Air { short: false, drift_until: 0, double_at: Some(25), fair_at: Some(70) },
+    Start::Air { short: false, drift_until: 45, double_at: Some(25), fair_at: None },
+];
+
+/// A case's input `t` frames after it settled, with the facing it started with.
+fn calib_input(case: Start, t: u32, lr: i32) -> (MappedInputs, Option<i32>) {
+    let fair = unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_F };
+    let hold = |from: u32| if t >= from && t < from + JUMP_HOLD_FRAMES { JUMP } else { NEUTRAL };
+    match case {
+        Start::Walk { stick, wait } => {
+            if t < CALIB_WALK_FRAMES {
+                (inputs(NEUTRAL, lr * stick.min((t as i32 + 1) * CALIB_RAMP)), None)
+            } else {
+                (inputs(hold(CALIB_WALK_FRAMES + wait), 0), None)
+            }
+        }
+        Start::Crouch { frames, wait } => {
+            if t < frames {
+                (inputs_xy(NEUTRAL, 0, -STICK), None)
+            } else {
+                (inputs(hold(frames + wait), 0), None)
+            }
+        }
+        Start::Turn { stick, frames } => {
+            if t < frames {
+                (inputs(NEUTRAL, -lr * stick), None)
+            } else {
+                (inputs(hold(frames), 0), None)
+            }
+        }
+        Start::Air { short, drift_until, double_at, fair_at } => {
+            let stick = if t >= 8 && t < drift_until { lr * STICK } else { 0 };
+            let mut buttons = if short {
+                if t == 0 {
+                    JUMP
+                } else {
+                    NEUTRAL
+                }
+            } else {
+                hold(0)
+            };
+            if double_at == Some(t) {
+                buttons = JUMP;
+            }
+            if fair_at == Some(t) {
+                buttons = Buttons::from_bits_truncate(ATTACK.bits() | buttons.bits());
+            }
+            (inputs(buttons, stick), fair_at.map(|_| fair))
+        }
+    }
+}
+
+/// The fighter params the starts depend on.
+unsafe fn calib_params(boma: &mut BattleObjectModuleAccessor) -> String {
+    let mut text = String::from("G");
+    for (name, hash) in [
+        ("walk_speed_max", hash40("walk_speed_max")),
+        ("ground_brake", hash40("ground_brake")),
+        ("jump_speed_x", hash40("jump_speed_x")),
+        ("jump_speed_x_mul", hash40("jump_speed_x_mul")),
+        ("jump_speed_x_max", hash40("jump_speed_x_max")),
+        ("jump_aerial_speed_x_mul", hash40("jump_aerial_speed_x_mul")),
+        ("air_speed_x_stable", hash40("air_speed_x_stable")),
+        ("air_accel_x_mul", hash40("air_accel_x_mul")),
+        ("air_accel_x_add", hash40("air_accel_x_add")),
+        ("air_brake_x", hash40("air_brake_x")),
+        ("air_accel_y", hash40("air_accel_y")),
+        ("air_speed_y_stable", hash40("air_speed_y_stable")),
+        ("dive_speed_y", hash40("dive_speed_y")),
+    ] {
+        text.push_str(&format!(" {}={:.5}", name, WorkModule::get_param_float(boma, hash, 0)));
+    }
+    text
+}
+
+/// One frame of the calibration, from the partner's fighter hook.
+unsafe fn calibrate(boma: &mut BattleObjectModuleAccessor, frame: u32, x: f32, y: f32, status: i32, motion: u64) {
+    let n = CALIB_FRAME.fetch_add(1, Relaxed);
+    let cases = CALIB_CASES.len() as u32;
+    let index = n / CALIB_CASE_FRAMES;
+    if index >= cases * CALIB_REPEATS {
+        CALIBRATING.store(false, Relaxed);
+        partner::set_owner(None);
+        keep_line(format!("K f={} calibration=0", frame));
+        flush();
+        return;
+    }
+    let t = n % CALIB_CASE_FRAMES;
+    let case = (index % cases) as usize;
+    if t == 0 {
+        save_states::request_load();
+    }
+    if t < CALIB_SETTLE {
+        partner::publish(inputs(NEUTRAL, 0), None);
+        return;
+    }
+    if t == CALIB_SETTLE {
+        RUN_LR.store(if PostureModule::lr(boma) < 0.0 { -1 } else { 1 }, Relaxed);
+    }
+    let (input, kind) = calib_input(CALIB_CASES[case], t - CALIB_SETTLE, RUN_LR.load(Relaxed));
+    partner::publish(input, kind);
+    keep_line(format!(
+        "A c={} r={} t={} x={:.4} y={:.4} s={} sit={} m={:#x} mf={:.2} lr={} vx={:.4} vy={:.4} sx={:.3} jump={} air={} in={} iy={} b={:#x}",
+        case,
+        index / cases,
+        t - CALIB_SETTLE,
+        x,
+        y,
+        status,
+        StatusModule::situation_kind(boma),
+        motion,
+        MotionModule::frame(boma),
+        PostureModule::lr(boma),
+        KineticModule::get_sum_speed_x(boma, *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN),
+        KineticModule::get_sum_speed_y(boma, *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN),
+        ControlModule::get_stick_x(boma),
+        WorkModule::is_enable_transition_term(boma, *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_JUMP_SQUAT) as i32,
+        WorkModule::is_enable_transition_term(boma, *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_ATTACK_AIR) as i32,
+        input.lstick_x,
+        input.lstick_y,
+        input.buttons.bits(),
+    ));
+}
+
+/// What the partner is doing as P1's hit lands, until the mod takes it. Frames are counted from the start of a cycle.
+#[derive(Clone, Copy)]
+enum PreRoll {
+    /// Walking in world direction `stick`'s sign, ramped up to it, from frame `from`.
+    Walk { stick: i32, from: u32 },
+    Crouch { from: u32 },
+    /// The stick at `stick` for three frames from `at`: a turn.
+    Turn { at: u32, stick: i32 },
+    /// A jump on `at`, held for a full hop unless `short`, drifting at `drift` from 8 frames on, and a double jump `double_after` later.
+    Jump { at: u32, short: bool, drift: i32, double_after: Option<u32> },
+}
+
+// In a cycle, the scripted P1's launch is final 18 frames after its input (Switch: the fixed setup). The partner lets go this
+// long after, if it wasn't taken.
+const LAUNCH_AT: u32 = WATCH_TILT_AT + 18;
+const PRE_ROLL_FROM: u32 = 40;
+const PRE_ROLL_TO: u32 = LAUNCH_AT + 45;
+
+/// A step of the starts sweep at cycle `phase` of it: what the partner does, the slot, and how many cycles the step is.
+/// Slot 1 has Zelda facing you; slot 2 facing away, for her to turn around.
+fn start_case(step: u32, phase: u32) -> Option<(PreRoll, SaveStateSlot, u32)> {
+    use SaveStateSlot as Slot;
+    let toward = -STICK; // the slots have you to her left
+    let p = phase % 10;
+    Some(match step {
+        0 => (PreRoll::Walk { stick: toward, from: LAUNCH_AT - 15 - p * 3 }, Slot::S1, 20),
+        1 => (PreRoll::Walk { stick: -70, from: LAUNCH_AT - 15 - p * 3 }, Slot::S1, 20),
+        2 => (PreRoll::Walk { stick: STICK, from: LAUNCH_AT - 30 }, Slot::S1, 5),
+        3 => (PreRoll::Crouch { from: LAUNCH_AT - 12 - p }, Slot::S1, 10),
+        4 => (PreRoll::Turn { at: LAUNCH_AT - 10 + p, stick: -60 }, Slot::S2, 20),
+        5 => (PreRoll::Jump { at: LAUNCH_AT - 55 + p * 5, short: false, drift: 0, double_after: None }, Slot::S1, 20),
+        6 => (PreRoll::Jump { at: LAUNCH_AT - 40 + p * 3, short: true, drift: 0, double_after: None }, Slot::S1, 20),
+        7 => (PreRoll::Jump { at: LAUNCH_AT - 45 + p * 3, short: false, drift: 0, double_after: Some(18) }, Slot::S1, 20),
+        8 => (PreRoll::Jump { at: LAUNCH_AT - 50 + p * 4, short: false, drift: toward, double_after: None }, Slot::S1, 20),
+        9 => (PreRoll::Jump { at: LAUNCH_AT - 50 + p * 4, short: false, drift: STICK, double_after: None }, Slot::S1, 20),
+        _ => return None,
+    })
+}
+
+fn current_start() -> Option<(PreRoll, SaveStateSlot, u32)> {
+    let mut done = WATCH_CYCLES.load(Relaxed);
+    let mut step = 0;
+    while let Some((.., cycles)) = start_case(step, 0) {
+        if done < cycles {
+            return start_case(step, done);
+        }
+        done -= cycles;
+        step += 1;
+    }
+    None
+}
+
+fn pre_roll_input(case: PreRoll, t: u32) -> MappedInputs {
+    match case {
+        PreRoll::Walk { stick, from } if t >= from => {
+            inputs(NEUTRAL, stick.signum() * stick.abs().min(((t - from) as i32 + 1) * CALIB_RAMP))
+        }
+        PreRoll::Crouch { from } if t >= from => inputs_xy(NEUTRAL, 0, -STICK),
+        PreRoll::Turn { at, stick } if t >= at && t < at + 3 => inputs(NEUTRAL, stick),
+        PreRoll::Jump { at, short, drift, double_after } => {
+            let since = t.wrapping_sub(at);
+            let mut buttons = if t >= at && since < (if short { 1 } else { JUMP_HOLD_FRAMES }) { JUMP } else { NEUTRAL };
+            if t >= at && double_after == Some(since) {
+                buttons = JUMP;
+            }
+            inputs(buttons, if t >= at && since >= 8 { drift } else { 0 })
+        }
+        _ => inputs(NEUTRAL, 0),
+    }
+}
+
+/// Once a frame, from the partner's fighter hook, during the starts sweep. The return takes over when it takes the partner.
+fn pre_roll() {
+    if returns::is_taken() {
+        return;
+    }
+    let t = WATCH_FRAME.load(Relaxed);
+    let Some((case, ..)) = current_start() else {
+        STARTS_SWEEPING.store(false, Relaxed);
+        partner::set_owner(None);
+        return;
+    };
+    if !(PRE_ROLL_FROM..PRE_ROLL_TO).contains(&t) {
+        if partner::owns(ENTRY) {
+            partner::set_owner(None);
+        }
+        return;
+    }
+    if !partner::owns(ENTRY) {
+        partner::set_owner(Some(ENTRY));
+    }
+    partner::publish(pre_roll_input(case, t), None);
+}
+
 /// A step of the At The Hit sweep: the rows and slot, for this many cycles.
 fn watch_step(step: u32) -> Option<(PartnerStimulus, Delay, SaveStateSlot, u32)> {
     use PartnerStimulus as Stim;
     use SaveStateSlot as Slot;
+    if STARTS_SWEEPING.load(Relaxed) {
+        return start_case(step, 0).map(|(_, slot, cycles)| (Stim::MOVE_START, Delay::D15, slot, cycles));
+    }
     Some(match step {
         0 => (Stim::MOVE_START, Delay::D15, Slot::S1, 100),
         1 => (Stim::CONTACT, Delay::D0, Slot::S1, 20),
@@ -359,7 +640,7 @@ fn watch_sweep() {
                     (PartnerStimulus::MOVE_START, Delay::D15, SaveStateSlot::S1)
                 }
             };
-            rep::set_tag(step + 41);
+            rep::set_tag(step + if STARTS_SWEEPING.load(Relaxed) { 51 } else { 41 });
             let mut menu = lock_write(&MENU);
             menu.partner_stimulus = stimulus;
             menu.partner_reaction = reaction;
@@ -451,7 +732,8 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         let on = !P1_SCRIPTED.load(Relaxed);
         P1_SCRIPTED.store(on, Relaxed);
         keep_line(format!("K f={} scripted_p1={}", frame, on as i32));
-    } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == WATCH_SWEEP {
+    } else if p1.just_down.dpad_right() && [WATCH_SWEEP, STARTS_SWEEP].contains(&SCENARIO.load(Relaxed)) {
+        STARTS_SWEEPING.store(SCENARIO.load(Relaxed) == STARTS_SWEEP, Relaxed);
         P1_SCRIPTED.store(true, Relaxed);
         QUIET.store(false, Relaxed);
         SWEEP_STEP.store(u32::MAX, Relaxed);
@@ -483,6 +765,11 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         PLANNING_ON.store(on, Relaxed);
         returns::set_planning(on);
         keep_line(format!("K f={} planning={}", frame, on as i32));
+    } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == START_CALIBRATION {
+        partner::set_owner(Some(ENTRY));
+        CALIB_FRAME.store(0, Relaxed);
+        CALIBRATING.store(true, Relaxed);
+        keep_line(format!("K f={} calibration=1", frame));
     } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == FEEDER_SWEEP {
         SWEEP_BASE.store(feeder::reps_finished(), Relaxed);
         SWEEP_STEP.store(u32::MAX, Relaxed);
@@ -603,6 +890,16 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     let (x, y) = (PostureModule::pos_x(module_accessor), PostureModule::pos_y(module_accessor));
     if entry == 0 {
         P1_LR.store(if PostureModule::lr(module_accessor) < 0.0 { -1 } else { 1 }, Relaxed);
+    }
+    if entry == ENTRY && STARTS_SWEEPING.load(Relaxed) {
+        pre_roll();
+    }
+    if entry == ENTRY && CALIBRATING.load(Relaxed) {
+        if CALIB_FRAME.load(Relaxed) == 0 {
+            let params = calib_params(module_accessor);
+            keep_line(params);
+        }
+        calibrate(module_accessor, frame, x, y, status, motion);
     }
 
     // Save state loads: when one began and ended, and every fighter per frame around it.

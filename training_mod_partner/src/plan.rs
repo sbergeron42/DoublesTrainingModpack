@@ -120,6 +120,10 @@ pub struct Kit<'a> {
     pub fall_cap: f32,
     /// The earliest airborne frame an attack may show on.
     pub first_attack: u32,
+    /// On the ground with the stick let go, speed falls by this much a frame.
+    pub ground_brake: f32,
+    /// How much of its speed along the ground a jump with the stick neutral keeps as it leaves the ground.
+    pub jump_keeps: f32,
 }
 
 /// Where the partner is when the plan is made.
@@ -127,6 +131,9 @@ pub struct Kit<'a> {
 pub enum Partner {
     /// On the ground and not jumping yet.
     Standing { x: f32, y: f32 },
+    /// The same, moving along the ground at `vx`: walking, turning, or sliding to a stop. The stick goes neutral with the first
+    /// input, so it slows down from then on.
+    Moving { x: f32, y: f32, vx: f32 },
     /// In the jump: `airborne` is the airborne frame shown now, `x` and `vx` as of it, `base_y` where it left the ground.
     /// `stick_now` is the stick already applied for the next frame. `attacking_since` is the airborne frame its attack
     /// started on, if it has.
@@ -221,6 +228,23 @@ fn arc(kit: &Kit, x: f32, vx: f32, from: u32, base_y: f32, before: i8, stick: i8
         x += vx;
         out.push((x, base_y + kit.hop[n as usize - 1]));
     }
+}
+
+/// Where a partner moving along the ground at `vx` is on the last frame of its jump squat, and the speed it takes into the air,
+/// if the jump is applied on offset `jump_on`. The input published now reaches the stick on offset 1, so speed holds through
+/// that frame and falls from the next.
+///
+/// Switch, 13.0.5: walking at 0.909, a jump published on frame P shows speeds 0.794, 0.678 and 0.562 in the squat on P + 2 to
+/// P + 4, and 0.3875 on the first airborne frame, which is 0.562 x 0.7 less the air brake.
+pub fn takeoff(kit: &Kit, x: f32, vx: f32, jump_on: u32) -> (f32, f32) {
+    let (mut x, mut speed, way) = (x, vx.abs(), vx.signum());
+    for offset in 1..=jump_on + kit.jump_squat {
+        if offset >= 2 {
+            speed = (speed - kit.ground_brake).max(0.0);
+        }
+        x += way * speed;
+    }
+    (x, way * speed * kit.jump_keeps)
 }
 
 /// How far a hitbox is from the target's capsule: negative when they overlap.
@@ -433,6 +457,7 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
     let mut path = Vec::with_capacity(kit.hop.len());
     let (jumps, from, x, vx, base_y, attack_from, before, stick_from) = match partner {
         Partner::Standing { x, y } => (earliest..=earliest + MAX_WAIT, 1, x, 0.0, y, 1, 0, STICK_FROM),
+        Partner::Moving { x, y, vx } => (earliest..=earliest + MAX_WAIT, 1, x, vx, y, 1, 0, STICK_FROM),
         Partner::Airborne { x, vx, airborne, base_y, stick_now, attacking_since } => {
             if attacking_since.is_some() || airborne + 1 >= last_attack {
                 return None; // committed: nothing left to choose
@@ -462,8 +487,13 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
                 }
             }
         }
+        // From the ground, the arc starts wherever the walk has carried it by the time it leaves.
+        let (arc_x, arc_vx) = match partner {
+            Partner::Moving { .. } => takeoff(kit, x, vx, jump_on),
+            _ => (x, vx),
+        };
         for &stick in STICKS.iter() {
-            arc(kit, x, vx, from, base_y, before, stick, stick_from, &mut path);
+            arc(kit, arc_x, arc_vx, from, base_y, before, stick, stick_from, &mut path);
             for attack_on in attack_from.max(from).max(kit.first_attack)..=last_attack {
                 if first_box_on(attack_on) > horizon && earliest_window != u32::MAX {
                     break; // this attack and every later one come out after the target has landed
@@ -528,6 +558,16 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
         Miss::OutOfReach(by)
     };
     Some(Planned { plan, miss: Some(miss) })
+}
+
+/// A fighter's vertical speed on the next frame of free fall. At or past the cap it's fast falling, or at its fall speed, and
+/// keeps that speed.
+pub fn fall_step(vy: f32, gravity: f32, fall_cap: f32) -> f32 {
+    if vy <= -fall_cap {
+        vy
+    } else {
+        (vy - gravity).max(-fall_cap)
+    }
 }
 
 /// Where a partner already in the air goes on each airborne frame from `from`, holding `stick` (for the mod to steer by and
@@ -608,6 +648,78 @@ mod tests {
         let target = Target { stun: &stun, ..at(&path, None) };
         let p = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &target, 1).unwrap();
         assert!(matches!(p.miss, Some(Miss::WrongWay)), "{p:?}");
+    }
+
+    #[test]
+    fn a_walking_start_takes_off_as_on_the_switch() {
+        // Zelda walking left at 0.909 from 44.528, the jump published now. Switch, 13.0.5.
+        let zelda = kit();
+        let (x, vx) = takeoff(&zelda, 44.528, -0.9093, 1);
+        assert!((x - 41.583).abs() < 0.01, "{x}");
+        let first = arc_first(&zelda, x, vx);
+        assert!((first - -0.3875).abs() < 0.002, "{first}");
+        // A frame's wait first.
+        let (x, vx) = takeoff(&zelda, 44.528, -0.9093, 2);
+        assert!((x - 41.137).abs() < 0.01, "{x}");
+        assert!((arc_first(&zelda, x, vx) - -0.3063).abs() < 0.002);
+        // A slow walk has stopped by the time it leaves.
+        let (x, vx) = takeoff(&zelda, 0.0, -0.2879, 1);
+        assert!((x - -0.5157).abs() < 0.01, "{x}");
+        assert_eq!(vx.abs(), 0.0);
+    }
+
+    fn arc_first(kit: &Kit, x: f32, vx: f32) -> f32 {
+        let mut out = Vec::new();
+        arc(kit, x, vx, 1, 0.0, 0, 0, STICK_FROM, &mut out);
+        out[0].0 - x
+    }
+
+    #[test]
+    fn standing_still_and_moving_at_no_speed_plan_alike() {
+        let target = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+        let a = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&target, None), 1).unwrap();
+        let b = plan(&kit(), Partner::Moving { x: 0.0, y: 0.0, vx: 0.0 }, -1.0, &at(&target, None), 1).unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_walking_start_finds_a_good_hit() {
+        let target = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+        let moving = plan(&kit(), Partner::Moving { x: 0.0, y: 0.0, vx: -0.9 }, -1.0, &at(&target, None), 1).unwrap();
+        assert!(moving.miss.is_none(), "{moving:?}");
+    }
+
+    #[test]
+    fn free_fall_matches_the_logged_hop() {
+        // From airborne frame 6 on, her hop is plain free fall: gravity 0.071 a frame, capped at 1.35.
+        let mut vy = ZELDA_FULL_HOP[5] - ZELDA_FULL_HOP[4];
+        let mut y = ZELDA_FULL_HOP[5];
+        for (n, logged) in ZELDA_FULL_HOP.iter().enumerate().skip(6) {
+            vy = fall_step(vy, 0.071, 1.35);
+            y += vy;
+            assert!((y - logged).abs() < 0.04, "airborne {}: {y} against {logged}", n + 1);
+        }
+        // Fast falling keeps its speed.
+        assert_eq!(fall_step(-2.2, 0.071, 1.35), -2.2);
+    }
+
+    #[test]
+    fn a_partner_already_falling_plans_from_its_own_fall() {
+        // Falling from 30 up, with room for 40 frames: a target ahead of her and a bit below is reachable.
+        let mut hop = vec![0.0f32];
+        let (mut vy, mut y) = (-0.2f32, 0.0f32);
+        for _ in 0..40 {
+            vy = fall_step(vy, 0.071, 1.35);
+            y += vy;
+            hop.push(y);
+        }
+        let zelda = Kit { hop: &hop, cut_rise: &[], first_attack: 1, ..kit() };
+        let partner = Partner::Airborne { x: 0.0, vx: 0.0, airborne: 1, base_y: 30.0, stick_now: 0, attacking_since: None };
+        let target = vec![(-14.0, 20.0); 80];
+        let p = plan(&zelda, partner, -1.0, &at(&target, None), 1).unwrap();
+        assert!(p.miss.is_none(), "{p:?}");
+        assert_eq!(p.plan.jump_on, 0);
+        assert!(p.plan.attack_on >= 3, "an attack can't show before the frame after next: {p:?}");
     }
 
     #[test]

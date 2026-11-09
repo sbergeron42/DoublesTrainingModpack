@@ -6,9 +6,9 @@ use crate::plan::{Drift, Hitbox, Kit};
 /// Jump squat frames before a jump leaves the ground.
 pub const ZELDA_JUMP_SQUAT: u32 = 3;
 
-/// Her air drift at full stick: speed builds 0.065 a frame up to 1.092. With the stick let go it falls by `brake`, which wasn't
-/// measured; the mod reads `air_brake_x`.
-pub const ZELDA_DRIFT: Drift = Drift { accel: 0.065, max: 1.092, brake: 0.005 };
+/// Her air drift at full stick: speed builds 0.065 a frame up to 1.092. With the stick let go it falls by 0.006 a frame (her
+/// `air_brake_x`; Switch, jumps from a walk).
+pub const ZELDA_DRIFT: Drift = Drift { accel: 0.065, max: 1.092, brake: 0.006 };
 
 /// Zelda's full hop: height above where she left the ground on each airborne frame (1 to 56), measured on 13.0.5.
 pub const ZELDA_FULL_HOP: [f32; 56] = [
@@ -54,4 +54,6 @@ pub const ZELDA_KIT: Kit<'static> = Kit {
     gravity: 0.0725,
     fall_cap: 1.35,
     first_attack: 2,
+    ground_brake: 0.116,
+    jump_keeps: 0.7,
 };
