@@ -328,17 +328,47 @@ pub const ALL_CHAR_ITEMS: [CharItem; 45] = [
     },
 ];
 
-unsafe fn apply_single_item(player_fighter_kind: i32, item: &CharItem) {
-    let player_module_accessor = try_get_module_accessor(FighterId::Player)
-        .expect("Could not get player module accessor in apply_single_item");
-    let cpu_module_accessor = try_get_module_accessor(FighterId::CPU)
-        .expect("Could not get CPU module accessor in apply_single_item");
+/// The battle object ids of every item in the match.
+unsafe fn active_item_ids() -> Vec<u32> {
+    let item_mgr = *(read(&ITEM_MANAGER_ADDR) as *mut *mut app::ItemManager);
+    (0..ItemManager::get_num_of_active_item_all(item_mgr))
+        .map(|index| ItemManager::get_active_item(item_mgr, index))
+        .filter(|item| *item != 0)
+        .map(|item| app::lua_bind::Item::get_battle_object_id(item as *mut Item) as u32)
+        .collect()
+}
+
+/// The item that wasn't in the match when `before` was read. With doubles, more than one fighter can be holding one, and the game's
+/// list of active items doesn't tell the newest apart by its place in it.
+unsafe fn item_made_since(before: &[u32]) -> Option<*mut Item> {
+    let item_mgr = *(read(&ITEM_MANAGER_ADDR) as *mut *mut app::ItemManager);
+    (0..ItemManager::get_num_of_active_item_all(item_mgr))
+        .map(|index| ItemManager::get_active_item(item_mgr, index))
+        .filter(|item| *item != 0)
+        .map(|item| item as *mut Item)
+        .find(|item| !before.contains(&(app::lua_bind::Item::get_battle_object_id(*item) as u32)))
+}
+
+unsafe fn hold_new_item(module_accessor: *mut app::BattleObjectModuleAccessor, before: &[u32]) {
+    if let Some(item) = item_made_since(before) {
+        ItemModule::have_item_instance(module_accessor, item, 0, false, false, false, false);
+    }
+}
+
+/// Gives `player_module_accessor`'s fighter `item`, made by that fighter if it's one of its own and by `cpu_module_accessor`'s otherwise.
+unsafe fn give_item(
+    player_module_accessor: *mut app::BattleObjectModuleAccessor,
+    cpu_module_accessor: *mut app::BattleObjectModuleAccessor,
+    player_fighter_kind: i32,
+    item: &CharItem,
+) {
     // Now we make sure the module_accessor we use to generate the item/article is the correct character
     let generator_module_accessor = if item.fighter_kind == player_fighter_kind {
         player_module_accessor
     } else {
         cpu_module_accessor
     };
+    let before = active_item_ids();
     let variation = item.variation.as_ref().map(|v| **v).unwrap_or(0);
     if let Some(item_kind) = item.item_kind.as_ref() {
         let item_kind = **item_kind;
@@ -353,17 +383,7 @@ unsafe fn apply_single_item(player_fighter_kind: i32, item: &CharItem) {
             if player_fighter_kind != *FIGHTER_KIND_LINK {
                 ItemModule::drop_item(cpu_module_accessor, 0.0, 0.0, 0);
                 //ItemModule::eject_have_item(cpu_module_accessor, 0, false, false);
-                let item_mgr = *(read(&ITEM_MANAGER_ADDR) as *mut *mut app::ItemManager);
-                let item_ptr = ItemManager::get_active_item(item_mgr, 0);
-                ItemModule::have_item_instance(
-                    player_module_accessor,
-                    item_ptr as *mut Item,
-                    0,
-                    false,
-                    false,
-                    false,
-                    false,
-                );
+                hold_new_item(player_module_accessor, &before);
             }
         } else {
             ItemModule::have_item(
@@ -420,20 +440,28 @@ unsafe fn apply_single_item(player_fighter_kind: i32, item: &CharItem) {
         } else {
             ArticleModule::generate_article(generator_module_accessor, article_kind, false, 0);
         }
-        // Transfer the item to the player
-        ItemModule::drop_item(cpu_module_accessor, 0.0, 0.0, 0);
-        let item_mgr = *(read(&ITEM_MANAGER_ADDR) as *mut *mut app::ItemManager);
-        let item = ItemManager::get_active_item(item_mgr, 0);
-        ItemModule::have_item_instance(
-            player_module_accessor,
-            item as *mut Item,
-            0,
-            false,
-            false,
-            false,
-            false,
-        );
+        // Transfer the item to the player. A fighter making its own item has nothing to drop.
+        if cpu_module_accessor != player_module_accessor {
+            ItemModule::drop_item(cpu_module_accessor, 0.0, 0.0, 0);
+        }
+        hold_new_item(player_module_accessor, &before);
         assign(&TURNIP_CHOSEN, None);
+    }
+}
+
+unsafe fn apply_single_item(player_fighter_kind: i32, item: &CharItem) {
+    let player_module_accessor = try_get_module_accessor(FighterId::Player)
+        .expect("Could not get player module accessor in apply_single_item");
+    let cpu_module_accessor = try_get_module_accessor(FighterId::CPU)
+        .expect("Could not get CPU module accessor in apply_single_item");
+    give_item(player_module_accessor, cpu_module_accessor, player_fighter_kind, item);
+}
+
+/// Gives a fighter its own `variation`th item, if it has that many: the Held Item row, for P2 to P4.
+pub unsafe fn give_own_item(module_accessor: *mut app::BattleObjectModuleAccessor, variation: usize) {
+    let fighter_kind = app::utility::get_kind(&mut *module_accessor);
+    if let Some(item) = ALL_CHAR_ITEMS.iter().filter(|item| fighter_kind == item.fighter_kind).nth(variation) {
+        give_item(module_accessor, module_accessor, fighter_kind, item);
     }
 }
 

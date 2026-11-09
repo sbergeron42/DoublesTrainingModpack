@@ -15,10 +15,11 @@
 //! you're hitting.
 //!
 //! The Takeover row's At The Hit plays the same return in the middle of normal play. The partner stays a normal CPU, with no
-//! resets, until your hit's launch is final and the reaction time has passed. Then, if it's standing, walking, turning,
-//! crouching or falling freely, it's facing you (on the ground it can turn around first) and the plan lands, the mod takes it for
-//! the return and gives it back after.
-//! Otherwise it carries on as a CPU. An exchange's log starts at the hit.
+//! resets, until your hit connects. From then its AI is stopped and it gets no input, so what it's doing runs out and nothing
+//! new starts. Once the launch is final and the reaction time has passed, if it's standing, walking, turning, crouching or
+//! falling freely, it's facing you (on the ground it can turn around first) and the plan lands, the mod takes it for the return
+//! and gives it back after. If it's in something that won't end in time, or the plan says no, its AI gets it back straight away.
+//! An exchange's log starts at the hit.
 //!
 //! The feeder (`feeder.rs`) runs the rep around this: the partner, resets, the notice and auto reset. Its hooks call these in
 //! frame order: P1's first, then the CPUs'. With their AI on, the CPUs' order changes from frame to frame, so the partner can
@@ -73,6 +74,10 @@ const MAX_FALL_FRAMES: usize = 120;
 // A change in its vertical speed this close to gravity is free fall. Switch, 13.0.5: a jump's first five airborne frames are
 // 1.15 off, and a double jump's first 2.05 off.
 const FREE_FALL_TOLERANCE: f32 = 0.01;
+// How long after a hit its AI stays stopped waiting for a launch, for hits that never launch: longer than the hitlag of a hit that does.
+const HOLD_FOR_LAUNCH_FRAMES: u32 = 20;
+// With fewer frames than this left to hit the target in, there's no return to wait for. The fastest return on the Switch took 11.
+const MIN_RETURN_FRAMES: u32 = 11;
 // The game's record of who last hit a fighter: P1 is 0 and a CPU 8. On the Switch it told 104 of P1's hits from 34 of the
 // partner's AI, every one right.
 const P1_ATTACKER_COLOR: i32 = 0;
@@ -100,6 +105,13 @@ struct Rep {
     watch: bool,
     partner: i32,
     taken: Option<u32>,
+    // At The Hit: whether its AI is stopped, waiting for the return; the frames that started and ended; whether it's over for this
+    // exchange; and its status when the hit connected.
+    held: bool,
+    held_at: Option<u32>,
+    let_go_at: Option<u32>,
+    hold_over: bool,
+    status_at_hit: i32,
     // Frames it couldn't be taken after the launch was final, why, and its status when last checked.
     busy_frames: u32,
     busy_why: &'static str,
@@ -181,6 +193,11 @@ impl Rep {
             watch: false,
             partner: -1,
             taken: None,
+            held: false,
+            held_at: None,
+            let_go_at: None,
+            hold_over: false,
+            status_at_hit: -1,
             busy_frames: 0,
             busy_why: "",
             status_decided: -1,
@@ -252,6 +269,14 @@ impl Rep {
         } else {
             KIT
         }
+    }
+
+    /// How many frames are left to hit the target in: until its hitstun ends or it lands.
+    fn frames_left(&self, now: u32) -> u32 {
+        let shift = self.launch_final.map_or(0, |f| now.saturating_sub(f) as usize);
+        let in_stun = self.stun.iter().skip(shift).take_while(|left| **left > 0.0).count();
+        let until_landing = self.lands.map_or(usize::MAX, |l| l.saturating_sub(shift));
+        in_stun.min(until_landing) as u32
     }
 
     /// The predicted flight from `now` on: `target[i]` on now + 1 + i, and the index it lands on.
@@ -349,6 +374,12 @@ pub fn watch(partner: i32) {
 #[cfg(feature = "partner_test")]
 pub fn is_taken() -> bool {
     REP.lock().map_or(false, |r| r.taken.is_some())
+}
+
+/// Whether the mod has stopped the partner's AI for this exchange, waiting for the return.
+#[cfg(feature = "partner_test")]
+pub fn is_held() -> bool {
+    REP.lock().map_or(false, |r| r.held)
 }
 
 /// The opponent the pass hit, or -1.
@@ -550,9 +581,19 @@ fn no_return(miss: Option<Miss>) -> String {
 /// At The Hit, while the partner is still a CPU: whether this is the moment to take it for the return.
 unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, vy: f32, vy_was: f32) -> Watched {
     let Some(contact) = r.contact else { return Watched::Wait };
+    let status = StatusModule::status_kind(boma);
+    if r.status_at_hit < 0 {
+        r.status_at_hit = status;
+    }
+    let away = (r.p1_x - x) * lr <= 0.0;
     let Some(launched) = r.launch_final else {
         // A hit that doesn't launch gives nothing to plan on.
-        return if now.wrapping_sub(contact) > NO_LAUNCH_FRAMES { Watched::Over("no_launch", String::new()) } else { Watched::Wait };
+        let waited = now.wrapping_sub(contact);
+        if waited > NO_LAUNCH_FRAMES {
+            return Watched::Over("no_launch", String::new());
+        }
+        hold(r, boma, now, status, away, waited <= HOLD_FOR_LAUNCH_FRAMES);
+        return Watched::Wait;
     };
     // Once hitstun is over the target can do anything, so the flight stops being worth planning on.
     let stun_left = r.stun.get(now.saturating_sub(launched) as usize).copied().unwrap_or(0.0);
@@ -565,22 +606,26 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         };
         return Watched::Over(result, message);
     }
-    if r.gate().map_or(false, |gate| now + 1 < gate) {
+    let until_gate = r.gate().map_or(0, |gate| gate.saturating_sub(now + 1));
+    let in_time = r.frames_left(now) >= MIN_RETURN_FRAMES + until_gate;
+    if until_gate > 0 {
+        hold(r, boma, now, status, away, in_time);
         return Watched::Wait;
     }
-    let status = StatusModule::status_kind(boma);
     r.status_decided = status;
     let Some(start) = can_start(boma, status, vy, vy_was) else {
         r.busy_frames += 1;
         r.busy_why = "status";
+        hold(r, boma, now, status, away, in_time);
         return Watched::Wait;
     };
     // The hit goes the way it's facing, which has to be toward you. On the ground, it can turn around first.
-    let away = (r.p1_x - x) * lr <= 0.0;
     let turn = if away { frames_to_turn(start, status) } else { 0 };
     if away && turn == 0 {
         r.busy_frames += 1;
         r.busy_why = "facing";
+        // On the ground, what stops it turning ends soon, and then it can.
+        hold(r, boma, now, status, away, in_time);
         return Watched::Wait;
     }
     if app::utility::get_kind(boma) != *FIGHTER_KIND_ZELDA {
@@ -614,8 +659,11 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             r.plan = Some(p.plan);
             r.plan_frame = now;
         }
-        // Its AI may yet move it into reach.
+        // Falling, it may land in time to jump again. Otherwise its AI may yet move it into reach.
         not_yet => {
+            if start != Start::Air || r.air_hop.len() as u32 + MIN_RETURN_FRAMES > r.frames_left(now) {
+                let_go(r, now);
+            }
             r.from_air = false;
             r.refused = not_yet.and_then(|p| p.miss);
             r.first = not_yet.map(|p| (p.plan, p.miss));
@@ -641,38 +689,98 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     Watched::Take
 }
 
+/// Stops its AI while the return waits, if that can help, so what it's doing runs out and nothing new starts. Once it's been let go,
+/// it's a CPU for the rest of the exchange.
+unsafe fn hold(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, status: i32, away: bool, in_time: bool) {
+    if r.hold_over {
+        return;
+    }
+    let airborne = StatusModule::situation_kind(boma) != *SITUATION_KIND_GROUND;
+    // In the air it can't turn around, so facing away there won't change.
+    if !in_time || is_in_hitstun(boma) || (airborne && away) || !(free_on_ground(status) || free_in_air(status) || ends_soon(status)) {
+        let_go(r, now);
+        return;
+    }
+    if !r.held {
+        partner::set_owner(Some(r.partner));
+        r.held = true;
+        r.held_at = Some(now);
+    }
+    partner::publish(pad(NEUTRAL, 0), None);
+}
+
+/// Gives its AI back, for the rest of the exchange.
+fn let_go(r: &mut Rep, now: u32) {
+    if r.held {
+        partner::set_owner(None);
+        r.held = false;
+        r.let_go_at = Some(now);
+    }
+    r.hold_over = true;
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Start {
     Ground,
     Air,
 }
 
-/// Where a return can start from right now, if it can. Measured on 13.0.5: a jump comes straight out of all these ground statuses
-/// and keeps the facing it shows, and a forward air doesn't change a free fall.
-unsafe fn can_start(boma: &mut BattleObjectModuleAccessor, status: i32, vy: f32, vy_was: f32) -> Option<Start> {
-    if is_in_hitstun(boma) {
-        return None;
-    }
-    if StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND {
-        let free = [
-            *FIGHTER_STATUS_KIND_WAIT,
-            *FIGHTER_STATUS_KIND_WALK,
-            *FIGHTER_STATUS_KIND_TURN,
-            *FIGHTER_STATUS_KIND_SQUAT,
-            *FIGHTER_STATUS_KIND_SQUAT_WAIT,
-            *FIGHTER_STATUS_KIND_SQUAT_RV,
-        ]
-        .contains(&status);
-        let can_jump = WorkModule::is_enable_transition_term(boma, *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_JUMP_SQUAT);
-        return (free && can_jump).then_some(Start::Ground);
-    }
-    let free = [
+fn free_on_ground(status: i32) -> bool {
+    [
+        *FIGHTER_STATUS_KIND_WAIT,
+        *FIGHTER_STATUS_KIND_WALK,
+        *FIGHTER_STATUS_KIND_TURN,
+        *FIGHTER_STATUS_KIND_SQUAT,
+        *FIGHTER_STATUS_KIND_SQUAT_WAIT,
+        *FIGHTER_STATUS_KIND_SQUAT_RV,
+    ]
+    .contains(&status)
+}
+
+fn free_in_air(status: i32) -> bool {
+    [
         *FIGHTER_STATUS_KIND_JUMP,
         *FIGHTER_STATUS_KIND_JUMP_AERIAL,
         *FIGHTER_STATUS_KIND_FALL,
         *FIGHTER_STATUS_KIND_FALL_AERIAL,
     ]
-    .contains(&status);
+    .contains(&status)
+}
+
+/// Whether a status ends by itself soon enough to wait out: normal attacks, landings, dodges, shield and a jump's squat. Not specials,
+/// which can run long and change with what it holds, and not grabs, where stopping its AI would leave it holding someone.
+fn ends_soon(status: i32) -> bool {
+    (*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_AIR).contains(&status)
+        || [
+            *FIGHTER_STATUS_KIND_WALK_BRAKE,
+            *FIGHTER_STATUS_KIND_JUMP_SQUAT,
+            *FIGHTER_STATUS_KIND_LANDING,
+            *FIGHTER_STATUS_KIND_LANDING_LIGHT,
+            *FIGHTER_STATUS_KIND_LANDING_ATTACK_AIR,
+            *FIGHTER_STATUS_KIND_GUARD_ON,
+            *FIGHTER_STATUS_KIND_GUARD,
+            *FIGHTER_STATUS_KIND_GUARD_OFF,
+            *FIGHTER_STATUS_KIND_ESCAPE,
+            *FIGHTER_STATUS_KIND_ESCAPE_F,
+            *FIGHTER_STATUS_KIND_ESCAPE_B,
+            *FIGHTER_STATUS_KIND_ESCAPE_AIR,
+        ]
+        .contains(&status)
+}
+
+/// Where a return can start from right now, if it can. Measured on 13.0.5: a jump comes straight out of all the free ground statuses
+/// and keeps the facing it shows, and a forward air doesn't change a free fall. Something that ends by itself counts as over once the
+/// game would let it jump or attack, which is usually well before its animation finishes.
+unsafe fn can_start(boma: &mut BattleObjectModuleAccessor, status: i32, vy: f32, vy_was: f32) -> Option<Start> {
+    if is_in_hitstun(boma) {
+        return None;
+    }
+    if StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND {
+        let free = free_on_ground(status) || ends_soon(status);
+        let can_jump = WorkModule::is_enable_transition_term(boma, *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_JUMP_SQUAT);
+        return (free && can_jump).then_some(Start::Ground);
+    }
+    let free = free_in_air(status) || ends_soon(status);
     let can_attack = WorkModule::is_enable_transition_term(boma, *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_ATTACK_AIR);
     // A jump's first frames rise by the animation, which the fall ahead doesn't know.
     let gravity = WorkModule::get_param_float(boma, hash40("air_accel_y"), 0);
@@ -908,7 +1016,7 @@ pub fn detail() -> String {
          last_miss={} last_stick={} last_attack_on={} replans={} blind={} hit={} dealt={:.2} sent_x={:.4} p1_x={:.3} \
          target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} motion={:#x} shapes={}/{} hit_shape={} \
          remembered={} predict_us={} plan_us={} replan_us={} watch={} target_entry={} taken={} busy={} why={} decided_status={} \
-         attacker_color={} from_air={} start_vx={:.4} tries={} turn={} result={}",
+         attacker_color={} from_air={} start_vx={:.4} tries={} turn={} held_at={} let_go_at={} status_at_hit={} result={}",
         r.planning as i32,
         r.start_x,
         match r.stimulus {
@@ -973,6 +1081,9 @@ pub fn detail() -> String {
         r.start_vx,
         r.tries,
         r.turn_frames,
+        opt(r.held_at),
+        opt(r.let_go_at),
+        r.status_at_hit,
         r.result,
     )
 }

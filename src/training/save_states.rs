@@ -8,7 +8,7 @@ use smash::cpp::l2c_value::LuaConst;
 use smash::hash40;
 use smash::lib::lua_const::*;
 use smash::phx::{Hash40, Vector3f};
-use training_mod_consts::{CharacterItem, SaveDamage, SaveStateSlot};
+use training_mod_consts::{current_profile_with, CharacterItem, SaveDamage, SaveStateSlot};
 
 use SaveState::*;
 
@@ -30,7 +30,7 @@ use crate::training::frame_counter;
 use crate::training::character_specific::{ptrainer, steve};
 use crate::training::charge::{self, ChargeState};
 use crate::training::input_record;
-use crate::training::items::apply_item;
+use crate::training::items::{apply_item, give_own_item};
 use crate::training::reset;
 use crate::training::ui::notifications;
 use crate::{is_ptrainer, ITEM_MANAGER_ADDR};
@@ -291,6 +291,13 @@ pub fn request_load() {
     LOAD_REQUESTED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+static ITEM_PENDING: [std::sync::atomic::AtomicBool; 4] = [
+    std::sync::atomic::AtomicBool::new(false),
+    std::sync::atomic::AtomicBool::new(false),
+    std::sync::atomic::AtomicBool::new(false),
+    std::sync::atomic::AtomicBool::new(false),
+];
+
 static LOAD_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// How many saves have been made since the game started.
@@ -531,6 +538,21 @@ pub unsafe fn on_death(fighter_kind: i32, module_accessor: &mut app::BattleObjec
     }
 }
 
+/// Gives this fighter the item its load set up, once every fighter has finished loading. Each fighter's return removes every
+/// item in the match (on_death), so one given while another fighter is still coming back doesn't last. P1 often comes back last.
+unsafe fn give_pending_item(module_accessor: &mut app::BattleObjectModuleAccessor, entry_id: i32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !(0..4).contains(&entry_id) || !ITEM_PENDING[entry_id as usize].load(Relaxed) || is_loading() {
+        return;
+    }
+    ITEM_PENDING[entry_id as usize].store(false, Relaxed);
+    if entry_id == 0 {
+        apply_item(read_with(&MENU, |m| m.character_item));
+    } else if let Some(variation) = current_profile_with(|p| p.held_item).variation() {
+        give_own_item(module_accessor, variation);
+    }
+}
+
 pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor) {
     if read_with(&MENU, |m| m.save_state_enable) == OnOff::OFF {
         return;
@@ -548,6 +570,8 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
 
     let fighter_kind = app::utility::get_kind(module_accessor);
     let fighter_is_nana = fighter_kind == *FIGHTER_KIND_NANA;
+
+    give_pending_item(module_accessor, entry_id);
 
     // Reset state
     let autoload_reset = read_with(&MENU, |m| m.save_state_autoload) == OnOff::ON
@@ -742,8 +766,15 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
             }
 
             // Set to held item
-            if !is_cpu && !fighter_is_nana && read_with(&MENU, |m| m.character_item) != CharacterItem::NONE {
-                apply_item(read_with(&MENU, |m| m.character_item));
+            // Its item, once everyone has finished loading (give_pending_item). The Character Item row is P1's: it used to
+            // run once per human, giving P1 the item twice with a human P2. P2 to P4 hold what their own profile says.
+            let has_item = if entry_id == 0 {
+                read_with(&MENU, |m| m.character_item) != CharacterItem::NONE
+            } else {
+                current_profile_with(|p| p.held_item).variation().is_some()
+            };
+            if has_item && !fighter_is_nana && (0..4).contains(&entry_id) {
+                ITEM_PENDING[entry_id as usize].store(true, std::sync::atomic::Ordering::Relaxed);
             }
 
             // Set the charge of special moves if the fighter matches the kind in the save state

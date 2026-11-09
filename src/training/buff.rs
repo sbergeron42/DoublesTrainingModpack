@@ -4,63 +4,50 @@ use smash::lib::lua_const::*;
 use smash::phx::{Hash40, Vector3f};
 
 use crate::common::consts::*;
-use crate::is_operation_cpu;
 use crate::training::frame_counter;
 use crate::training::handle_add_limit;
 
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use training_mod_sync::*;
 
-static BUFF_REMAINING_PLAYER: RwLock<usize> = RwLock::new(0);
-static BUFF_REMAINING_CPU: RwLock<usize> = RwLock::new(0);
+// All per fighter: with doubles, several players can be buffing on the same frames.
+static BUFF_REMAINING: [AtomicUsize; 4] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
+static IS_BUFFING: [AtomicBool; 4] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
 
-static IS_BUFFING_PLAYER: RwLock<bool> = RwLock::new(false);
-static IS_BUFFING_CPU: RwLock<bool> = RwLock::new(false);
+static BUFF_DELAY_COUNTERS: LazyLock<[usize; 4]> =
+    LazyLock::new(|| core::array::from_fn(|_| frame_counter::register_counter(frame_counter::FrameCounterType::InGame)));
 
-static BUFF_DELAY_COUNTER: LazyLock<usize> =
-    LazyLock::new(|| frame_counter::register_counter(frame_counter::FrameCounterType::InGame));
+fn slot(module_accessor: &mut app::BattleObjectModuleAccessor) -> usize {
+    let entry = unsafe { WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID) };
+    (entry.max(0) as usize).min(3)
+}
+
+fn delay_counter(module_accessor: &mut app::BattleObjectModuleAccessor) -> usize {
+    BUFF_DELAY_COUNTERS[slot(module_accessor)]
+}
 
 pub fn restart_buff(module_accessor: &mut app::BattleObjectModuleAccessor) {
-    if is_operation_cpu(module_accessor) {
-        assign(&IS_BUFFING_CPU, false);
-    } else {
-        assign(&IS_BUFFING_PLAYER, false);
-    }
+    IS_BUFFING[slot(module_accessor)].store(false, Relaxed);
 }
 
 pub fn start_buff(module_accessor: &mut app::BattleObjectModuleAccessor) {
-    if is_operation_cpu(module_accessor) {
-        assign(&IS_BUFFING_CPU, true);
-    } else {
-        assign(&IS_BUFFING_PLAYER, true);
-    }
+    IS_BUFFING[slot(module_accessor)].store(true, Relaxed);
 }
 
 pub fn is_buffing(module_accessor: &mut app::BattleObjectModuleAccessor) -> bool {
-    if is_operation_cpu(module_accessor) {
-        read(&IS_BUFFING_CPU)
-    } else {
-        read(&IS_BUFFING_PLAYER)
-    }
+    IS_BUFFING[slot(module_accessor)].load(Relaxed)
 }
 
 pub fn is_buffing_any() -> bool {
-    read(&IS_BUFFING_CPU) || read(&IS_BUFFING_PLAYER)
+    IS_BUFFING.iter().any(|buffing| buffing.load(Relaxed))
 }
 
 pub fn set_buff_rem(module_accessor: &mut app::BattleObjectModuleAccessor, new_value: usize) {
-    if is_operation_cpu(module_accessor) {
-        assign(&BUFF_REMAINING_CPU, new_value);
-    } else {
-        assign(&BUFF_REMAINING_PLAYER, new_value);
-    }
+    BUFF_REMAINING[slot(module_accessor)].store(new_value, Relaxed);
 }
 
 pub fn get_buff_rem(module_accessor: &mut app::BattleObjectModuleAccessor) -> usize {
-    if is_operation_cpu(module_accessor) {
-        read(&BUFF_REMAINING_CPU)
-    } else {
-        read(&BUFF_REMAINING_PLAYER)
-    }
+    BUFF_REMAINING[slot(module_accessor)].load(Relaxed)
 }
 
 pub unsafe fn handle_buffs(
@@ -112,7 +99,7 @@ unsafe fn buff_hero(module_accessor: &mut app::BattleObjectModuleAccessor, statu
     }
     if get_buff_rem(module_accessor) == 0 {
         // If there are no buffs selected/left, we're done
-        if frame_counter::should_delay(3_u32, *BUFF_DELAY_COUNTER) {
+        if frame_counter::should_delay(3_u32, delay_counter(module_accessor)) {
             // Need to wait 3 frames to make sure we stop the spell SFX, since it's a bit delayed
             return false;
         }
@@ -164,7 +151,7 @@ unsafe fn buff_cloud(module_accessor: &mut app::BattleObjectModuleAccessor) -> b
         start_buff(module_accessor);
         handle_add_limit(100.0, module_accessor, 0);
     }
-    if frame_counter::should_delay(2_u32, *BUFF_DELAY_COUNTER) {
+    if frame_counter::should_delay(2_u32, delay_counter(module_accessor)) {
         // Need to wait 2 frames to make sure we stop the limit SFX, since it's a bit delayed
         return false;
     }
@@ -179,7 +166,7 @@ unsafe fn buff_joker(module_accessor: &mut app::BattleObjectModuleAccessor) -> b
         // Strangely, this doesn't actually matter and works for both fighters
         app::FighterSpecializer_Jack::add_rebel_gauge(module_accessor, entry_id, 120.0);
     }
-    if frame_counter::should_delay(2_u32, *BUFF_DELAY_COUNTER) {
+    if frame_counter::should_delay(2_u32, delay_counter(module_accessor)) {
         // Need to wait 2 frames to make sure we stop the voice call, since it's a bit delayed
         return false;
     }
@@ -196,7 +183,7 @@ unsafe fn buff_mac(module_accessor: &mut app::BattleObjectModuleAccessor) -> boo
             *FIGHTER_LITTLEMAC_INSTANCE_WORK_ID_FLOAT_KO_GAGE,
         );
     }
-    if frame_counter::should_delay(2_u32, *BUFF_DELAY_COUNTER) {
+    if frame_counter::should_delay(2_u32, delay_counter(module_accessor)) {
         // Need to wait 2 frames to make sure we stop the KO sound, since it's a bit delayed
         return false;
     }
@@ -285,7 +272,7 @@ unsafe fn buff_shulk(module_accessor: &mut app::BattleObjectModuleAccessor, stat
     start_buff(module_accessor);
     let prev_status_kind = StatusModule::prev_status_kind(module_accessor, 0);
     if prev_status_kind == FIGHTER_SHULK_STATUS_KIND_SPECIAL_N_ACTION {
-        if frame_counter::should_delay(3_u32, *BUFF_DELAY_COUNTER) {
+        if frame_counter::should_delay(3_u32, delay_counter(module_accessor)) {
             // Need to continue to be buffing to make sure we stop "JUMP!" voice line
             return false;
         }

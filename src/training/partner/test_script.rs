@@ -54,6 +54,9 @@ const ATTACK: Buttons =
 const SPECIAL: Buttons =
     Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::SPECIAL.bits() | Buttons::SPECIAL_RAW.bits());
 
+const SHIELD: Buttons =
+    Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::GUARD.bits() | Buttons::GUARD_HOLD.bits());
+
 const STICK: i32 = 127;
 const JUMP_HOLD_FRAMES: u32 = 6; // through Zelda's jump squat: a full hop
 const ATTACK_FRAME: u32 = 10;
@@ -67,7 +70,7 @@ const TILT_STICK: i32 = 70;
 const FTILT_RUN_FRAMES: u32 = 200;
 
 /// In order, as Down selects them.
-const SCENARIOS: u32 = 23;
+const SCENARIOS: u32 = 24;
 const PRESS: u32 = 0; // one-frame jump presses, for the input delay
 const FAIR: u32 = 1; // full hop, forward air, drift forward
 const DRIFT_BACK_KIND: u32 = 2; // full hop, stick held back, forward air chosen by air_kind
@@ -91,6 +94,7 @@ const TAKEOVER: u32 = 19; // Right switches the Takeover row
 const TWO_OPPONENT_SWEEP: u32 = 20; // Right: the return sweep's second table, for a match with two opponents
 const START_CALIBRATION: u32 = 21; // Right: the walking, crouching, turning and in-air starts, each from a load (A lines)
 const STARTS_SWEEP: u32 = 22; // Right: At The Hit, the scripted P1, and the partner driven into each start until it's taken
+const BEHAVIOR_PROBE: u32 = 23; // Right turns on B lines: each CPU's status and AI mode, whenever they change
 
 // At The Hit has no reps to time the scripted P1 by: each cycle loads the save state, and P1 tilts this far in.
 const WATCH_CYCLE_FRAMES: u32 = 270;
@@ -149,6 +153,8 @@ static WATCH_FRAME: AtomicU32 = AtomicU32::new(0);
 static WATCH_CYCLES: AtomicU32 = AtomicU32::new(0);
 static CALIBRATING: AtomicBool = AtomicBool::new(false);
 static STARTS_SWEEPING: AtomicBool = AtomicBool::new(false);
+static PROBING: AtomicBool = AtomicBool::new(false);
+static LAST_PROBE: [AtomicU32; 4] = [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)];
 static CALIB_FRAME: AtomicU32 = AtomicU32::new(0);
 
 fn line(text: String) {
@@ -583,6 +589,14 @@ enum PreRoll {
     Turn { at: u32, stick: i32 },
     /// A jump on `at`, held for a full hop unless `short`, drifting at `drift` from 8 frames on, and a double jump `double_after` later.
     Jump { at: u32, short: bool, drift: i32, double_after: Option<u32> },
+    /// One frame of `buttons` and the stick at (`x`, `y`) on `at`: a jab or a tilt.
+    Press { at: u32, buttons: Buttons, x: i32, y: i32 },
+    /// Shield from `from` on.
+    Shield { from: u32 },
+    /// Shield for two frames from `at`, then the stick flicked to (`x`, `y`): a spot dodge or a roll.
+    Dodge { at: u32, x: i32, y: i32 },
+    /// A jump on `at`, held for a full hop unless `short`, and a neutral air `after` frames later.
+    JumpAttack { at: u32, short: bool, after: u32 },
 }
 
 // In a cycle, the scripted P1's launch is final 18 frames after its input (Switch: the fixed setup). The partner lets go this
@@ -590,8 +604,8 @@ enum PreRoll {
 const LAUNCH_AT: u32 = WATCH_TILT_AT + 18;
 const PRE_ROLL_FROM: u32 = 40;
 const PRE_ROLL_TO: u32 = LAUNCH_AT + 45;
-// The steps before this were run by s1.
-const STARTS_FROM: u32 = 10;
+// The first step to run: the earlier ones were run by an earlier sweep, when this is above 0.
+const STARTS_FROM: u32 = 0;
 
 /// A step of the starts sweep at cycle `phase` of it: what the partner does, the slot, and how many cycles the step is.
 /// Slot 1 has Zelda facing you; slot 2 facing away, for her to turn around.
@@ -615,6 +629,18 @@ fn start_case(step: u32, phase: u32) -> Option<(PreRoll, SaveStateSlot, u32)> {
         11 => (PreRoll::Walk { stick: STICK, from: LAUNCH_AT - 15 - p * 3 }, Slot::S2, 20),
         12 => (PreRoll::Walk { stick: 70, from: LAUNCH_AT - 15 - p * 3 }, Slot::S2, 20),
         13 => (PreRoll::Crouch { from: LAUNCH_AT - 12 - p }, Slot::S2, 10),
+        // Busy when the hit connects, ten frames before the launch is final. Each ends at a spread of times around it.
+        14 => (PreRoll::Press { at: LAUNCH_AT - 30 + p * 2, buttons: ATTACK, x: 0, y: 0 }, Slot::S1, 10),
+        15 => (PreRoll::Press { at: LAUNCH_AT - 50 + p * 3, buttons: ATTACK, x: -TILT_STICK, y: 0 }, Slot::S1, 10),
+        16 => (PreRoll::Press { at: LAUNCH_AT - 50 + p * 3, buttons: ATTACK, x: 0, y: TILT_STICK }, Slot::S1, 10),
+        17 => (PreRoll::Press { at: LAUNCH_AT - 36 + p * 3, buttons: ATTACK, x: 0, y: -TILT_STICK }, Slot::S1, 10),
+        18 => (PreRoll::Shield { from: LAUNCH_AT - 20 - p * 2 }, Slot::S1, 10),
+        19 => (PreRoll::Dodge { at: LAUNCH_AT - 30 + p * 2, x: 0, y: -STICK }, Slot::S1, 10),
+        20 => (PreRoll::Dodge { at: LAUNCH_AT - 36 + p * 3, x: STICK, y: 0 }, Slot::S1, 10),
+        21 => (PreRoll::Jump { at: LAUNCH_AT - 44 + p * 2, short: true, drift: 0, double_after: None }, Slot::S1, 10),
+        22 => (PreRoll::JumpAttack { at: LAUNCH_AT - 50 + p * 2, short: true, after: 8 }, Slot::S1, 10),
+        23 => (PreRoll::JumpAttack { at: LAUNCH_AT - 50 + p * 2, short: false, after: 20 }, Slot::S1, 10),
+        24 => (PreRoll::Dodge { at: LAUNCH_AT - 36 + p * 3, x: toward, y: 0 }, Slot::S1, 10),
         _ => return None,
     })
 }
@@ -647,13 +673,27 @@ fn pre_roll_input(case: PreRoll, t: u32) -> MappedInputs {
             }
             inputs(buttons, if t >= at && since >= 8 { drift } else { 0 })
         }
+        PreRoll::Press { at, buttons, x, y } if t == at => inputs_xy(buttons, x, y),
+        PreRoll::Shield { from } if t >= from => inputs(SHIELD, 0),
+        PreRoll::Dodge { at, .. } if t >= at && t < at + 2 => inputs(SHIELD, 0),
+        PreRoll::Dodge { at, x, y } if t >= at + 2 && t < at + 5 => inputs_xy(SHIELD, x, y),
+        PreRoll::JumpAttack { at, short, after } if t >= at => {
+            let since = t - at;
+            if since == after {
+                inputs(ATTACK, 0)
+            } else if since < (if short { 1 } else { JUMP_HOLD_FRAMES }) {
+                inputs(JUMP, 0)
+            } else {
+                inputs(NEUTRAL, 0)
+            }
+        }
         _ => inputs(NEUTRAL, 0),
     }
 }
 
-/// Once a frame, from the partner's fighter hook, during the starts sweep. The return takes over when it takes the partner.
+/// Once a frame, from the partner's fighter hook, during the starts sweep. The return takes over when it stops or takes the partner.
 fn pre_roll() {
-    if returns::is_taken() {
+    if returns::is_taken() || returns::is_held() {
         return;
     }
     let t = WATCH_FRAME.load(Relaxed);
@@ -841,6 +881,9 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         PLANNING_ON.store(on, Relaxed);
         returns::set_planning(on);
         keep_line(format!("K f={} planning={}", frame, on as i32));
+    } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == BEHAVIOR_PROBE {
+        PROBING.store(true, Relaxed);
+        keep_line(format!("K f={} probe=1", frame));
     } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == START_CALIBRATION {
         partner::set_owner(Some(ENTRY));
         CALIB_FRAME.store(0, Relaxed);
@@ -966,6 +1009,14 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     let (x, y) = (PostureModule::pos_x(module_accessor), PostureModule::pos_y(module_accessor));
     if entry == 0 {
         P1_LR.store(if PostureModule::lr(module_accessor) < 0.0 { -1 } else { 1 }, Relaxed);
+    }
+    if entry > 0 && PROBING.load(Relaxed) {
+        if let Some((mode, stored)) = crate::training::doubles::ai_mode_of(entry) {
+            let key = ((status as u32 & 0xffff) << 16) | ((mode as u32) << 8) | stored as u32;
+            if LAST_PROBE[entry as usize].swap(key, Relaxed) != key {
+                keep_line(format!("B f={} e={} s={} mode={} stored={} x={:.2} y={:.2}", frame, entry, status, mode, stored, x, y));
+            }
+        }
     }
     if entry == ENTRY && STARTS_SWEEPING.load(Relaxed) {
         pre_roll();

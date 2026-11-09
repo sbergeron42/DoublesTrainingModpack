@@ -264,7 +264,9 @@ pub static MENU: RwLock<TrainingModpackMenu> = RwLock::new(BASE_MENU);
 // --- Per-CPU Profile System ---
 
 #[repr(C)]
+// `default`: a saved profile from before a field existed still loads, and only that field takes its default.
 #[derive(Clone, Copy, Serialize, Deserialize, Debug)]
+#[serde(default)]
 pub struct CpuProfile {
     // --- Mash Settings ---
     pub mash_state: Action,
@@ -311,6 +313,7 @@ pub struct CpuProfile {
     pub stale_dodges: OnOff,
     pub tech_hide: OnOff,
     pub buff_state: BuffOption,
+    pub held_item: HeldItem,
     pub playback_mash: OnOff,
     // --- Save State (per-CPU) ---
     pub save_damage_cpu: SaveDamage,
@@ -360,6 +363,7 @@ pub static BASE_PROFILE: CpuProfile = CpuProfile {
     stale_dodges: OnOff::ON,
     tech_hide: OnOff::OFF,
     buff_state: BuffOption::empty(),
+    held_item: HeldItem::NONE,
     playback_mash: OnOff::ON,
     save_damage_cpu: SaveDamage::DEFAULT,
     save_damage_limits_cpu: DamagePercent::default(),
@@ -432,6 +436,14 @@ pub fn current_profile_with<R>(f: impl FnOnce(&CpuProfile) -> R) -> R {
     f(&get_cpu_profile(entry_id))
 }
 
+/// Part of one entry's profile, from the per-entry cache: for the hooks that know which fighter they're on.
+pub fn profile_of_with<R>(entry_id: i32, f: impl FnOnce(&CpuProfile) -> R) -> R {
+    if (0..4).contains(&entry_id) {
+        return read_with(&PROFILE_CACHE[entry_id as usize], f);
+    }
+    f(&get_cpu_profile(entry_id))
+}
+
 /// Construct a CpuProfile from MENU fields (used for migration from old format).
 pub fn profile_from_menu() -> CpuProfile {
     let m = read(&MENU);
@@ -478,6 +490,7 @@ pub fn profile_from_menu() -> CpuProfile {
         stale_dodges: m.stale_dodges,
         tech_hide: m.tech_hide,
         buff_state: m.buff_state,
+        held_item: HeldItem::NONE,
         playback_mash: m.playback_mash,
         save_damage_cpu: m.save_damage_cpu,
         save_damage_limits_cpu: m.save_damage_limits_cpu,
@@ -791,8 +804,15 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     defensive_tab_submenus.push(BuffOption::to_submenu(
         "Buff Options",
         "buff_state",
-        "Buff(s) to be applied when loading a save state",
+        "Buff(s) to be applied when loading a save state. Each player has their own: this works for a human P2 too.",
         ToggleMultiple,
+        false,
+    ));
+    defensive_tab_submenus.push(HeldItem::to_submenu(
+        "Held Item",
+        "held_item",
+        "One of the fighter's own items to hold when loading a save state, such as a banana, bomb or turnip. Works for a human P2 too. A CPU keeps holding it instead of throwing it, until it's knocked out of its hands.",
+        ToggleSingle,
         false,
     ));
     defensive_tab_submenus.push(OnOff::to_submenu(
@@ -1126,7 +1146,7 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     partner_tab_submenus.push(PartnerTakeover::to_submenu(
         "Takeover",
         "partner_takeover",
-        "Takeover (Return): Whole Drill: the mod plays the partner all the time, and resets the scene each rep.\nAt The Hit: she plays as a normal CPU, with no resets. The mod takes her when your hit's launch is final, if she's standing, walking, turning, crouching or in the air, and can face you.",
+        "Takeover (Return): Whole Drill: the mod plays the partner all the time, and resets the scene each rep.\nAt The Hit: she plays as a normal CPU, with no resets. When your hit connects she stops starting new moves, and if she's free in time and can face you, the mod takes her for the return. Otherwise she goes back to being a CPU.",
         ToggleSingle,
         false,
     ));

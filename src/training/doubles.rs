@@ -514,12 +514,31 @@ unsafe fn resolve_tread_target(target_id: i32) -> Option<usize> {
     None
 }
 
+/// Whether this is a CPU with a Held Item, still holding one. Its AI throws one within a few frames otherwise, even on Stop (Switch: CPU
+/// Peach's turnip, ITEM_THROW 9 frames after it was given).
+unsafe fn keeps_held_item(boma: *mut BattleObjectModuleAccessor) -> bool {
+    if !crate::common::is_training_mode() || !crate::common::is_fighter(&*boma) {
+        return false;
+    }
+    let entry_id = WorkModule::get_int(&mut *boma, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+    entry_id > 0
+        && !is_human_entry(entry_id)
+        && training_mod_consts::profile_of_with(entry_id, |p| p.held_item.variation()).is_some()
+        && ItemModule::is_have_item(&mut *boma, 0)
+}
+
 #[skyline::hook(offset = OFFSET_CHANGE_STATUS_REQ_SCRIPT)]
 unsafe fn change_status_req_script_hook(
     boma: *mut BattleObjectModuleAccessor,
     status_kind: i32,
     unk: bool,
 ) -> u64 {
+    if (status_kind == *FIGHTER_STATUS_KIND_ITEM_THROW || status_kind == *FIGHTER_STATUS_KIND_ITEM_THROW_DASH)
+        && keeps_held_item(boma)
+    {
+        return 0;
+    }
+
     // Only intercept TREAD_JUMP (attacker) in team mode.
     if !is_team_mode() || status_kind != *FIGHTER_STATUS_KIND_TREAD_JUMP {
         return call_original!(boma, status_kind, unk);
@@ -2230,6 +2249,34 @@ pub unsafe fn cpu_level_setup_hook(ctx: &mut skyline::hooks::InlineCtx) {
     }
 }
 
+/// An entry's AI mode as its AI uses it, and as the fighter's entry records it, for the test script.
+#[cfg(feature = "partner_test")]
+pub unsafe fn ai_mode_of(entry: i32) -> Option<(u8, u8)> {
+    let fm_singleton_ptr = read(&FIGHTER_MANAGER_ADDR);
+    if fm_singleton_ptr == 0 {
+        return None;
+    }
+    let fm = *(fm_singleton_ptr as *const usize);
+    if fm == 0 {
+        return None;
+    }
+    let inner = *(fm as *const usize);
+    if inner == 0 {
+        return None;
+    }
+    let fighter = *((inner + entry as usize * 8 + 0x20) as *const usize);
+    if fighter == 0 {
+        return None;
+    }
+    let stored = *((fighter + 53) as *const u8);
+    let holder = *((fighter + 16760) as *const usize);
+    if holder == 0 {
+        return Some((255, stored));
+    }
+    let ai = *((holder + 88) as *const usize);
+    Some((*((ai + 3080) as *const u8), stored))
+}
+
 /// Entries 1-3 that have a fighter in the match, in entry order.
 unsafe fn entries_present() -> Vec<i32> {
     let fm_singleton_ptr = read(&FIGHTER_MANAGER_ADDR);
@@ -3577,7 +3624,7 @@ pub unsafe fn css_medal_color_hook(
         SAVED_MEDAL_DISPLAY[idx].store(display_data, Ordering::Relaxed);
     }
 
-    if is_team_mode() && idx < 4 {
+    if TRAINING_CSS.load(Ordering::Relaxed) && is_team_mode() && idx < 4 {
         let color = TEAM_COLORS[idx].load(Ordering::Relaxed) as i32;
         call_original!(medal_mgr, medal_idx, player_idx, player_type, color, display_data);
     } else {
@@ -3600,7 +3647,7 @@ pub unsafe fn css_hand_color_hook(
         SAVED_HAND_PLAYER_TYPE[idx].store(player_type, Ordering::Relaxed);
     }
 
-    if is_team_mode() && idx < 4 {
+    if TRAINING_CSS.load(Ordering::Relaxed) && is_team_mode() && idx < 4 {
         let color = TEAM_COLORS[idx].load(Ordering::Relaxed) as i32;
         call_original!(hand_struct, player_idx, player_type, color);
     } else {
@@ -3819,10 +3866,12 @@ pub unsafe fn css_setup_hook(parent: *const u8, mode_params: *mut u8, data_buf: 
     // scene's address, which would leave the cached panes pointing into the
     // destroyed layout.
     FLAG_CACHE_SCENE.store(0, Ordering::Relaxed);
+    TRAINING_CSS.store(false, Ordering::Relaxed);
 
     if !mode_params.is_null() {
         let mode = core::ptr::read_volatile(mode_params.add(0x0) as *const u32);
-        if mode == 0xB {
+        if mode == CSS_MODE_TRAINING {
+            TRAINING_CSS.store(true, Ordering::Relaxed);
             // Always allocate for 4 players so the toggle can expand mid-CSS.
             // The visible layout (mode + slot_count) is controlled separately
             // by css_panel_layout_hook and the toggle handler.
@@ -3847,6 +3896,10 @@ pub unsafe fn css_setup_hook(parent: *const u8, mode_params: *mut u8, data_buf: 
 /// CSS_TRAINING_SCENE_PTR tracks the scene address across the two css_panel_layout
 /// calls per CSS session (the second call sees mode=0x6 from our first override).
 static CSS_TRAINING_SCENE_PTR: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether the latest character select is Training's. Set in css_setup, before its panels are made, and it holds through the
+/// match it starts.
+static TRAINING_CSS: AtomicBool = AtomicBool::new(false);
 
 /// Cached panel object pointers, read from scene+0x250 vector during CSS setup.
 /// The panel objects outlive the vector (which gets .clear()'d during transition),
@@ -3955,6 +4008,21 @@ pub unsafe fn css_panel_layout_hook(scene: *mut u8, slot_count: u32, arg2: u32) 
     call_original!(scene, slot_count, arg2)
 }
 
+/// Mode of Training's character select: scene+0x16C, and the first field of css_setup's mode params.
+const CSS_MODE_TRAINING: u32 = 0xB;
+/// In the function that launches the character select (FUN_710183be60, the only caller of css_setup): `this` is kept at sp+168, and this+216 is the mode it passes to css_setup. The restoration loop is in
+/// the same function, before that call. 13.0.5.
+const CSS_LAUNCHER_STACK_SLOT: u64 = 168;
+const CSS_LAUNCHER_MODE: usize = 216;
+
+/// Whether the restoration loop is running for Training's character select. Every character select runs this loop, and
+/// the state it restores is Training's: without this, a Solo Battle after a Training match took Training's fighters and
+/// its P3 and P4 (four fighters in a match set up as a 1v1; Switch, 13.0.5).
+unsafe fn is_training_css_launch(ctx: &skyline::hooks::InlineCtx) -> bool {
+    let launcher = core::ptr::read_volatile((ctx.sp.x() + CSS_LAUNCHER_STACK_SLOT) as *const usize);
+    launcher != 0 && core::ptr::read_volatile((launcher + CSS_LAUNCHER_MODE) as *const u32) == CSS_MODE_TRAINING
+}
+
 /// Inline hook on the CSS restoration loop's `ldr w19, [x20]` instruction.
 /// The game's CSS init resets the second BSS array to -1 for all entries,
 /// which causes the restoration loop to skip human panel restoration.
@@ -3971,6 +4039,9 @@ pub unsafe fn css_panel_layout_hook(scene: *mut u8, slot_count: u32, arg2: u32) 
 ///            X28 = main BSS entry ptr (current entry).
 #[skyline::hook(offset = OFFSET_CSS_RESTORE_LOOP, inline)]
 pub unsafe fn css_restore_loop_hook(ctx: &mut skyline::hooks::InlineCtx) {
+    if !is_training_css_launch(ctx) {
+        return;
+    }
     let entry_idx = ctx.registers[21].x() as usize;
     let second_bss_ptr = ctx.registers[20].x() as *mut i32;
     let main_bss_ptr = ctx.registers[28].x() as usize;
@@ -4085,6 +4156,9 @@ pub unsafe fn css_restore_loop_hook(ctx: &mut skyline::hooks::InlineCtx) {
 /// hook fires right before the `cmp`, after the restore, so our value sticks.
 #[skyline::hook(offset = OFFSET_CSS_RESTORE_LOOP_BOUND, inline)]
 pub unsafe fn css_restore_loop_bound_hook(ctx: &mut skyline::hooks::InlineCtx) {
+    if !is_training_css_launch(ctx) {
+        return;
+    }
     let saved_count = SAVED_CSS_SLOT_COUNT.load(Ordering::Relaxed);
     if saved_count > 2 {
         ctx.registers[23].set_x(saved_count.min(4) as u64);
@@ -4109,7 +4183,7 @@ pub unsafe fn css_confirm_hook(param_1: *mut u8, param_2: *mut u8) {
     // the random character (storing kind in RANDOM_PICKED_KIND + writing hash to .bss).
     // Here we just read the pre-picked kind and override param_1+8 so
     // process_player_infos loads the correct character's resources.
-    if player_index < 4 {
+    if player_index < 4 && TRAINING_CSS.load(Ordering::Relaxed) {
         let picked = RANDOM_PICKED_KIND[player_index].load(Ordering::Relaxed);
         if picked >= 0 {
             debug_log(&format!(
@@ -4144,7 +4218,7 @@ pub unsafe fn css_confirm_hook(param_1: *mut u8, param_2: *mut u8) {
 ///   3. No override — keep the cloned kind from CPU1.
 #[skyline::hook(offset = OFFSET_CREATE_FIGHTER_ENTRY)]
 pub unsafe fn create_fighter_entry_hook(inner: *mut u8, entry_id: u32, init_data: *mut u8) {
-    if !init_data.is_null() && (entry_id == 2 || entry_id == 3) {
+    if TRAINING_CSS.load(Ordering::Relaxed) && !init_data.is_null() && (entry_id == 2 || entry_id == 3) {
         let original_kind = core::ptr::read_volatile(init_data.add(0x18) as *const i32);
 
         // Prefer clone_write's derivation (from panel hash) for special characters.

@@ -984,6 +984,39 @@ impl CharacterItem {
 }
 
 byteflags! {
+    pub struct HeldItem {
+        pub NONE = "None",
+        pub VARIATION_1 = "1st Var.",
+        pub VARIATION_2 = "2nd Var.",
+        pub VARIATION_3 = "3rd Var.",
+        pub VARIATION_4 = "4th Var.",
+        pub VARIATION_5 = "5th Var.",
+        pub VARIATION_6 = "6th Var.",
+        pub VARIATION_7 = "7th Var.",
+        pub VARIATION_8 = "8th Var.",
+    }
+}
+
+impl_submenutrait!(HeldItem);
+
+impl HeldItem {
+    /// Which of the fighter's own items this is, counting from 0.
+    pub fn variation(&self) -> Option<usize> {
+        match *self {
+            HeldItem::VARIATION_1 => Some(0),
+            HeldItem::VARIATION_2 => Some(1),
+            HeldItem::VARIATION_3 => Some(2),
+            HeldItem::VARIATION_4 => Some(3),
+            HeldItem::VARIATION_5 => Some(4),
+            HeldItem::VARIATION_6 => Some(5),
+            HeldItem::VARIATION_7 => Some(6),
+            HeldItem::VARIATION_8 => Some(7),
+            _ => None,
+        }
+    }
+}
+
+byteflags! {
     pub struct MashTrigger {
         pub HIT = "Hitstun",
         pub SHIELDSTUN = "Shieldstun",
