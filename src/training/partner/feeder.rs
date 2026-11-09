@@ -2,7 +2,8 @@
 //! followup. Then the scene resets and it goes again. The Partner menu tab sets it up.
 //!
 //! The Mode row's other drill, Return (`returns.rs`), runs in the same reps: you hit the opponent and the partner hits it
-//! back to you. This file handles the reps for both.
+//! back to you. This file handles the reps for both. Return's At The Hit has no reps: the partner plays as a CPU, nothing
+//! resets, and each exchange starts at your hit.
 //!
 //! A rep's throw and pummels are rolled once, when it begins. Inputs go through the partner's channel like any other: published
 //! in a fighter hook on frame N, written by the control call on frame N + 1.
@@ -74,6 +75,7 @@ enum Phase {
     Throw = 6,
     Followup = 7,
     Return = 8, // the Return mode's rep, played by `returns`
+    Watch = 9,  // At The Hit: the partner is a CPU until `returns` takes it, and is given back after
 }
 
 static PHASE: AtomicU8 = AtomicU8::new(Phase::Off as u8);
@@ -81,6 +83,9 @@ static PHASE_START: AtomicU32 = AtomicU32::new(0);
 static PAUSE_UNTIL: AtomicU32 = AtomicU32::new(0);
 static PARTNER: AtomicI32 = AtomicI32::new(NONE);
 static TARGET: AtomicI32 = AtomicI32::new(NONE);
+static WATCHING: AtomicBool = AtomicBool::new(false);
+static LAST_OPPONENT_FRAME: [AtomicU32; 4] =
+    [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)];
 static THROW: RwLock<PartnerThrow> = RwLock::new(PartnerThrow::FORWARD);
 static SMART_USED: AtomicBool = AtomicBool::new(false);
 static P1_X: AtomicU32 = AtomicU32::new(0);
@@ -126,6 +131,7 @@ fn phase() -> Phase {
         6 => Phase::Throw,
         7 => Phase::Followup,
         8 => Phase::Return,
+        9 => Phase::Watch,
         _ => Phase::Off,
     }
 }
@@ -174,6 +180,11 @@ unsafe fn slot_fits_match() -> bool {
     })
 }
 
+/// Whether Return's At The Hit is on. It needs no save states: nothing resets.
+fn at_the_hit() -> bool {
+    read_with(&MENU, |m| m.partner_mode == PartnerMode::RETURN && m.partner_takeover == PartnerTakeover::AT_THE_HIT)
+}
+
 fn usable_partner(entry: i32) -> bool {
     save_states::entry_is_active(entry) && !doubles::is_human_entry(entry) && doubles::are_teammates(0, entry)
 }
@@ -189,7 +200,7 @@ unsafe fn wanted_partner() -> i32 {
         UNUSABLE_FRAMES.store(0, Relaxed);
         return NONE;
     }
-    let states_on = read_with(&MENU, |m| m.save_state_enable) == OnOff::ON;
+    let states_on = read_with(&MENU, |m| m.save_state_enable) == OnOff::ON || at_the_hit();
     // A partner that's already playing only stops if it's left the match: No. of CPUs was lowered, say.
     if states_on && PARTNER.load(Relaxed) == entry {
         if save_states::entry_is_active(entry) {
@@ -233,7 +244,9 @@ fn wait_for_layout() {
 
 /// Ends the rep that's running, if one is, because something outside it needs the fighters.
 fn stop_rep(reason: &'static str) {
-    if matches!(phase(), Phase::Reset | Phase::Grab | Phase::Hold | Phase::Throw | Phase::Followup | Phase::Return) {
+    if matches!(phase(), Phase::Reset | Phase::Grab | Phase::Hold | Phase::Throw | Phase::Followup | Phase::Return)
+        || (phase() == Phase::Watch && rep::state() != rep::RepState::Idle)
+    {
         log_detail();
         rep::end(reason);
         REPS_FINISHED.fetch_add(1, Relaxed);
@@ -241,16 +254,30 @@ fn stop_rep(reason: &'static str) {
     }
 }
 
-unsafe fn hand_over(next: i32) {
+/// At The Hit: the partner is a CPU again, and the next pass is watched for.
+fn start_watching() {
+    RETURNING.store(true, Relaxed);
+    TARGET.store(NONE, Relaxed);
+    returns::begin();
+    returns::watch(PARTNER.load(Relaxed));
+    set_phase(Phase::Watch);
+}
+
+unsafe fn hand_over(next: i32, watching: bool) {
     let previous = PARTNER.load(Relaxed);
     if previous != NONE {
         stop_rep("partner_changed");
         partner::set_owner(None);
     }
     PARTNER.store(next, Relaxed);
+    WATCHING.store(watching, Relaxed);
     ARRANGING.store(false, Relaxed);
     if next == NONE {
         set_phase(Phase::Off);
+        return;
+    }
+    if watching {
+        start_watching();
         return;
     }
     partner::set_owner(Some(next));
@@ -377,7 +404,7 @@ fn log_detail() {
         rep::set_detail(format!(
             "partner={} target={} pos={} {}",
             PARTNER.load(Relaxed),
-            TARGET.load(Relaxed),
+            returns::target_entry(),
             match read_with(&MENU, |m| m.partner_positioning) {
                 PartnerPositioning::FREE_RANDOM => "free",
                 PartnerPositioning::THROW_SIDE => "side",
@@ -419,16 +446,43 @@ fn finish(result: &'static str, message: Option<&str>) {
     }
 }
 
+/// At The Hit: an exchange is over. The partner goes back to being a CPU.
+fn finish_watch(result: &'static str, message: &str) {
+    log_detail();
+    rep::end(result);
+    REPS_FINISHED.fetch_add(1, Relaxed);
+    partner::set_owner(None);
+    if !message.is_empty() {
+        notice(message, NOTICE_FRAMES);
+    }
+    start_watching();
+}
+
 /// Once per frame, from P1's fighter hook, which comes first.
 unsafe fn on_frame(boma: *mut BattleObjectModuleAccessor) {
     let next = wanted_partner();
-    if next != PARTNER.load(Relaxed) {
-        hand_over(next);
+    let watching = next != NONE && at_the_hit();
+    if next != PARTNER.load(Relaxed) || watching != WATCHING.load(Relaxed) {
+        hand_over(next, watching);
     }
     if next == NONE {
         return;
     }
+    #[cfg(feature = "partner_log")]
+    if !rep::logging() {
+        rep::set_logging(true);
+    }
     P1_X.store(PostureModule::pos_x(boma).to_bits(), Relaxed);
+    if watching {
+        if arrange::active() || read(&VANILLA_MENU_ACTIVE) || read(&QUICK_MENU_ACTIVE) || save_states::is_loading() {
+            stop_rep("paused");
+            partner::set_owner(None);
+            start_watching();
+        } else {
+            returns::on_p1_frame(boma);
+        }
+        return;
+    }
     if arrange::active() {
         if !ARRANGING.swap(true, Relaxed) {
             SAVES_SEEN.store(save_states::saves(), Relaxed);
@@ -608,6 +662,11 @@ unsafe fn on_partner_frame(module_accessor: &mut BattleObjectModuleAccessor, sta
                 finish(result, Some(&message));
             }
         }
+        Phase::Watch => {
+            if let Some((result, message)) = returns::on_partner_frame(module_accessor) {
+                finish_watch(result, &message);
+            }
+        }
         Phase::Followup => {
             if TARGET_DEAD.load(Relaxed) {
                 finish("ko", None);
@@ -655,7 +714,6 @@ unsafe fn on_target_frame(module_accessor: &mut BattleObjectModuleAccessor, stat
                 ControlModule::set_clatter_time(module_accessor, CLATTER_KEEP, 0);
             }
         }
-        Phase::Return => returns::on_target_frame(module_accessor),
         Phase::Followup => {
             TARGET_DEAD.store(is_dead(module_accessor), Relaxed);
             if target_is_busy(module_accessor, status) {
@@ -685,6 +743,16 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
         }
         if LAST_PARTNER_FRAME.swap(frame, Relaxed) != frame {
             on_partner_frame(module_accessor, status);
+        }
+    } else if matches!(phase(), Phase::Return | Phase::Watch) {
+        // The return's target is whichever opponent gets hit.
+        let partner_entry = PARTNER.load(Relaxed);
+        if (1..4).contains(&entry)
+            && !doubles::are_teammates(entry, partner_entry)
+            && LAST_OPPONENT_FRAME[entry as usize].swap(frame, Relaxed) != frame
+        {
+            let partner_hit = accessor(partner_entry).map_or(false, |boma| AttackModule::is_infliction_status(boma, *COLLISION_KIND_MASK_HIT));
+            returns::on_opponent_frame(module_accessor, entry, partner_hit);
         }
     } else if entry == TARGET.load(Relaxed) && LAST_TARGET_FRAME.swap(frame, Relaxed) != frame {
         on_target_frame(module_accessor, status);

@@ -110,6 +110,7 @@ pub struct TrainingModpackMenu {
     pub partner_target_escape: TargetEscape,
     pub partner_auto_reset: OnOff,
     pub partner_mode: PartnerMode,
+    pub partner_takeover: PartnerTakeover,
     pub partner_stimulus: PartnerStimulus,
     pub partner_reaction: Delay,
     #[serde(default)]
@@ -251,6 +252,7 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_target_escape: TargetEscape::NEVER,
     partner_auto_reset: OnOff::ON,
     partner_mode: PartnerMode::THROW_FEEDER,
+    partner_takeover: PartnerTakeover::WHOLE_DRILL,
     partner_stimulus: PartnerStimulus::MOVE_START,
     partner_reaction: Delay::D15,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
@@ -1118,6 +1120,13 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         "Mode",
         "partner_mode",
         "Mode: Throw Feeder: the partner grabs and throws the opponent for your followup.\nReturn: you hit the opponent, and the partner (Zelda) hits it back to you with forward air's late hit.",
+        ToggleSingle,
+        false,
+    ));
+    partner_tab_submenus.push(PartnerTakeover::to_submenu(
+        "Takeover",
+        "partner_takeover",
+        "Takeover (Return): Whole Drill: the mod plays the partner all the time, and resets the scene each rep.\nAt The Hit: she plays as a normal CPU, with no resets. The mod takes her when your hit's launch is final, if she's standing and facing you.",
         ToggleSingle,
         false,
     ));

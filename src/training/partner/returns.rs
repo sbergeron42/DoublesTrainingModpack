@@ -11,8 +11,16 @@
 //!    predicted flight, until the attack starts.
 //! 4. Report which hit landed, told by the damage it did (under 10% is the late hit), and which way the opponent went.
 //!
-//! The feeder (`feeder.rs`) runs the rep around this: the partner and target, resets, the notice and auto reset. Its hooks
-//! call these in frame order: P1's first, then the CPUs' in entry order.
+//! The target is whichever opponent the pass hits, found when it's hit: with two opponents, the nearest needn't be the one
+//! you're hitting.
+//!
+//! The Takeover row's At The Hit plays the same return in the middle of normal play. The partner stays a normal CPU, with no
+//! resets, until your hit's launch is final and the reaction time has passed. Then, if it's standing still and facing you and
+//! the plan lands, the mod takes it for the return and gives it back after. Otherwise it carries on as a CPU. An exchange's
+//! log starts at the hit.
+//!
+//! The feeder (`feeder.rs`) runs the rep around this: the partner, resets, the notice and auto reset. Its hooks call these in
+//! frame order: P1's first, then the CPUs' in entry order.
 
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -30,7 +38,7 @@ use crate::common::consts::*;
 use crate::common::input::{Buttons, MappedInputs};
 use crate::common::{is_in_hitstun, MENU};
 use crate::training::frame_counter;
-use crate::training::partner::{self, hurt, predict as flight};
+use crate::training::partner::{self, hurt, predict as flight, rep};
 
 const NEUTRAL: Buttons = Buttons::FLICK_JUMP;
 const JUMP: Buttons = Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::JUMP.bits());
@@ -54,6 +62,11 @@ const SENT_WAIT_FRAMES: u32 = 30;
 // The attack's last active frame is its 10th: this leaves room for the hit to show.
 const ATTACK_DONE_FRAMES: u32 = 13;
 const MAX_FRAMES: u32 = 420;
+// A CPU in its wait status that's moving less than this, in units a frame, is standing still.
+const STILL_SPEED: f32 = 0.05;
+// The game's record of who last hit a fighter: P1 is 0 and a CPU 8. On the Switch it told 104 of P1's hits from 34 of the
+// partner's AI, every one right.
+const P1_ATTACKER_COLOR: i32 = 0;
 
 const KIT: Kit<'static> = ZELDA_KIT;
 
@@ -70,8 +83,22 @@ struct Rep {
     target_grounded: bool,
     // The first frame the target was on the ground after the pass launched it.
     target_landed_at: Option<u32>,
-    target_damage: Option<f32>,
+    // Who the pass hit, and each fighter's damage on the last frame.
+    target: Option<i32>,
+    damage: [Option<f32>; 4],
     target_was_launched: bool,
+    // At The Hit: the partner is a CPU until `taken`, the frame the mod took it.
+    watch: bool,
+    partner: i32,
+    taken: Option<u32>,
+    // Frames it couldn't be taken after the launch was final, why, and its status when last checked.
+    busy_frames: u32,
+    busy_why: &'static str,
+    status_decided: i32,
+    // Whether P1 is throwing, as of this frame.
+    p1_throwing: bool,
+    // Who the game says last hit the target, when the pass connected.
+    attacker_color: i32,
     // The pass's launch was final on this frame; `path[i]` is where the flight puts the target on that frame + 1 + i.
     launch_final: Option<u32>,
     path: Vec<(f32, f32)>,
@@ -124,8 +151,17 @@ impl Rep {
             target_x: 0.0,
             target_grounded: true,
             target_landed_at: None,
-            target_damage: None,
+            target: None,
+            damage: [None; 4],
             target_was_launched: false,
+            watch: false,
+            partner: -1,
+            taken: None,
+            busy_frames: 0,
+            busy_why: "",
+            status_decided: -1,
+            p1_throwing: false,
+            attacker_color: -1,
             launch_final: None,
             path: Vec::new(),
             stun: Vec::new(),
@@ -255,7 +291,21 @@ pub fn on_running() {
     }
 }
 
-/// From P1's fighter hook, once a frame: Move Start and First Hitbox.
+/// At The Hit: from a new `begin`, the partner `partner` plays as a CPU and the next pass of yours is watched for.
+pub fn watch(partner: i32) {
+    if let Ok(mut r) = REP.lock() {
+        r.watch = true;
+        r.partner = partner;
+        r.began = Some(frame_counter::ingame_frames());
+    }
+}
+
+/// The opponent the pass hit, or -1.
+pub fn target_entry() -> i32 {
+    REP.lock().map_or(-1, |r| r.target.unwrap_or(-1))
+}
+
+/// From P1's fighter hook, once a frame: Move Start, First Hitbox, and whether P1 is throwing.
 pub unsafe fn on_p1_frame(boma: *mut BattleObjectModuleAccessor) {
     let now = frame_counter::ingame_frames();
     let Ok(mut r) = REP.lock() else { return };
@@ -263,7 +313,15 @@ pub unsafe fn on_p1_frame(boma: *mut BattleObjectModuleAccessor) {
         return;
     }
     r.p1_x = PostureModule::pos_x(boma);
-    if r.move_start.is_none() && is_attack_status(StatusModule::status_kind(boma)) {
+    let status = StatusModule::status_kind(boma);
+    let attacking = is_attack_status(status);
+    r.p1_throwing = status == *FIGHTER_STATUS_KIND_THROW;
+    if r.watch && r.contact.is_none() && !attacking {
+        // An attack that whiffed isn't a pass: the next one starts over.
+        r.move_start = None;
+        r.first_hitbox = None;
+    }
+    if r.move_start.is_none() && attacking {
         r.move_start = Some(now);
     }
     if r.first_hitbox.is_none() && (0..8).any(|id| AttackModule::is_attack(boma, id, false)) {
@@ -271,15 +329,36 @@ pub unsafe fn on_p1_frame(boma: *mut BattleObjectModuleAccessor) {
     }
 }
 
-/// From the target's fighter hook, once a frame: contact, the launch to plan on, and what the return did.
-pub unsafe fn on_target_frame(boma: &mut BattleObjectModuleAccessor) {
+/// From each opponent's fighter hook, once a frame: which of them the pass hit, then for that one the launch to plan on and
+/// what the return did. `partner_hit` is whether the partner's current move has connected.
+pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i32, partner_hit: bool) {
     let now = frame_counter::ingame_frames();
     let Ok(mut r) = REP.lock() else { return };
     if r.began.is_none() {
         return;
     }
     let damage = DamageModule::damage(boma, 0);
-    let before = r.target_damage.replace(damage);
+    let rose_by = r.damage[entry as usize].replace(damage).map_or(0.0, |before| damage - before);
+    let rose = rose_by > 0.01;
+    // A hit before the return's attack is the pass. In Whole Drill only you can hit them, and the first hit counts. At The
+    // Hit, the partner's AI can hit them too, so it has to be your move, and the latest hit counts until it's taken over.
+    let open = r.contact.is_none() || (r.watch && r.taken.is_none());
+    let color = WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_ATTACKER_COLOR);
+    if rose && r.attack_frame.is_none() && open && (!r.watch || color == P1_ATTACKER_COLOR || r.p1_throwing) {
+        r.target = Some(entry);
+        r.contact = Some(now);
+        r.launch_final = None;
+        r.target_was_launched = false;
+        r.target_landed_at = None;
+        r.busy_frames = 0;
+        r.attacker_color = color;
+        if r.watch && rep::state() == rep::RepState::Idle {
+            rep::begin_watched();
+        }
+    }
+    if r.target != Some(entry) {
+        return;
+    }
     r.target_x = PostureModule::pos_x(boma);
     r.target_grounded = StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND;
     if r.target_grounded && r.launch_final.is_some() && r.target_landed_at.is_none() {
@@ -291,14 +370,8 @@ pub unsafe fn on_target_frame(boma: &mut BattleObjectModuleAccessor) {
     let launched = (launch_x != 0.0 || launch_y != 0.0) && !stopped;
     let was_launched = core::mem::replace(&mut r.target_was_launched, launched);
 
-    if let Some(before) = before {
-        if damage > before + 0.01 {
-            if r.attack_frame.is_some() && r.hit.is_none() {
-                r.hit = Some((now, damage - before));
-            } else if r.contact.is_none() && r.attack_frame.is_none() {
-                r.contact = Some(now);
-            }
-        }
+    if rose && r.attack_frame.is_some() && r.hit.is_none() && (!r.watch || partner_hit) {
+        r.hit = Some((now, rose_by));
     }
     // Its hurtboxes for each animation frame of its flight, to plan against next time it's in this animation.
     let in_hitstun = WorkModule::get_float(boma, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME) > 0.0;
@@ -406,23 +479,106 @@ fn end(r: &mut Rep, result: &'static str, message: &str) -> Option<(&'static str
     Some((result, message.to_string()))
 }
 
+enum Watched {
+    Wait,
+    Over(&'static str, String),
+    Take,
+}
+
+fn no_return(miss: Option<Miss>) -> String {
+    match miss {
+        Some(Miss::TooLate(_)) => "No return: too late",
+        Some(Miss::OutOfReach(_)) => "No return: out of reach",
+        Some(Miss::WrongHitbox) => "No return: only the sweet spot reached",
+        Some(Miss::WrongWay) => "No return: it wouldn't have gone your way",
+        None => "No return",
+    }
+    .to_string()
+}
+
+/// At The Hit, while the partner is still a CPU: whether this is the moment to take it for the return.
+unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32) -> Watched {
+    let Some(contact) = r.contact else { return Watched::Wait };
+    let Some(launched) = r.launch_final else {
+        // A hit that doesn't launch gives nothing to plan on.
+        return if now.wrapping_sub(contact) > NO_LAUNCH_FRAMES { Watched::Over("no_launch", String::new()) } else { Watched::Wait };
+    };
+    // Once hitstun is over the target can do anything, so the flight stops being worth planning on.
+    let stun_left = r.stun.get(now.saturating_sub(launched) as usize).copied().unwrap_or(0.0);
+    if stun_left <= 0.0 || r.target_landed_at.is_some() {
+        let (result, message) = match r.busy_why {
+            "facing" => ("facing_away", "No return: facing away"),
+            "status" => ("busy", "No return: busy"),
+            _ => ("no_window", "No return: too late"),
+        };
+        return Watched::Over(result, message.to_string());
+    }
+    if r.gate().map_or(false, |gate| now + 1 < gate) {
+        return Watched::Wait;
+    }
+    let status = StatusModule::status_kind(boma);
+    r.status_decided = status;
+    let standing = status == *FIGHTER_STATUS_KIND_WAIT
+        && StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND
+        && vx.abs() < STILL_SPEED
+        && !is_in_hitstun(boma);
+    if !standing {
+        r.busy_frames += 1;
+        r.busy_why = "status";
+        return Watched::Wait;
+    }
+    // The hit goes the way it's facing, which has to be toward you.
+    if (r.p1_x - x) * lr <= 0.0 {
+        r.busy_frames += 1;
+        r.busy_why = "facing";
+        return Watched::Wait;
+    }
+    if app::utility::get_kind(boma) != *FIGHTER_KIND_ZELDA {
+        return Watched::Over("not_zelda", "Return needs Zelda as the partner".to_string());
+    }
+    // One plan: if she can't reach it now, waiting won't help.
+    let start = Instant::now();
+    let planned = plan(&KIT, Partner::Standing { x, y: PostureModule::pos_y(boma) }, lr, &r.target_from(now), 1);
+    r.plan_us = us_since(start);
+    let Some(p) = planned else { return Watched::Over("no_plan", no_return(None)) };
+    r.first = Some((p.plan, p.miss));
+    r.plan_miss = p.miss;
+    if p.miss.is_some() {
+        return Watched::Over("no_plan", no_return(p.miss));
+    }
+    r.plan = Some(p.plan);
+    r.plan_frame = now;
+    r.taken = Some(now);
+    partner::set_owner(Some(r.partner));
+    Watched::Take
+}
+
 /// From the partner's fighter hook, once a frame: plans, then plays the return. Returns how the rep ended, once it has.
 pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<(&'static str, String)> {
     let now = frame_counter::ingame_frames();
     let Ok(mut guard) = REP.lock() else { return None };
     let r = &mut *guard;
     let began = r.began?;
-    if app::utility::get_kind(boma) != *FIGHTER_KIND_ZELDA {
-        return end(r, "not_zelda", "Return needs Zelda as the partner");
-    }
-    if now.wrapping_sub(began) > MAX_FRAMES {
-        return end(r, "timeout", "Timed out");
-    }
     let x = PostureModule::pos_x(boma);
     let vx = x - r.last_x;
     r.last_x = x;
     let lr = PostureModule::lr(boma);
     let fair = *FIGHTER_COMMAND_ATTACK_AIR_KIND_F;
+    if r.watch && r.taken.is_none() {
+        match watch_step(r, boma, now, x, vx, lr) {
+            Watched::Wait => return None,
+            Watched::Over(result, message) => {
+                r.result = result;
+                return Some((result, message));
+            }
+            Watched::Take => {}
+        }
+    } else if !r.watch && app::utility::get_kind(boma) != *FIGHTER_KIND_ZELDA {
+        return end(r, "not_zelda", "Return needs Zelda as the partner");
+    }
+    if now.wrapping_sub(r.taken.unwrap_or(began)) > MAX_FRAMES {
+        return end(r, "timeout", "Timed out");
+    }
 
     if let Some((hit_frame, _)) = r.hit {
         partner::publish(MappedInputs::empty(), None);
@@ -566,7 +722,8 @@ pub fn detail() -> String {
          first_input={} jump={} attack={} attack_seen={} jump_on={} stick={} attack_on={} hit_on={} hit_frame={} margin={:.3} robust={} deep={} miss={} \
          last_miss={} last_stick={} last_attack_on={} replans={} blind={} hit={} dealt={:.2} sent_x={:.4} p1_x={:.3} \
          target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} motion={:#x} shapes={}/{} hit_shape={} \
-         remembered={} predict_us={} plan_us={} replan_us={} result={}",
+         remembered={} predict_us={} plan_us={} replan_us={} watch={} target_entry={} taken={} busy={} why={} decided_status={} \
+         attacker_color={} result={}",
         r.planning as i32,
         r.start_x,
         match r.stimulus {
@@ -620,6 +777,13 @@ pub fn detail() -> String {
         r.predict_us,
         r.plan_us,
         r.replan_us,
+        r.watch as i32,
+        r.target.unwrap_or(-1),
+        opt(r.taken),
+        r.busy_frames,
+        if r.busy_why.is_empty() { "none" } else { r.busy_why },
+        r.status_decided,
+        r.attacker_color,
         r.result,
     )
 }

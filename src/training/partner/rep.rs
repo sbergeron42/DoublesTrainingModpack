@@ -186,6 +186,13 @@ pub fn begin_from_load() {
     LOAD_SEEN.store(true, Relaxed);
 }
 
+/// Starts a rep with no reset: At The Hit logs an exchange from the hit on, in the middle of play.
+pub fn begin_watched() {
+    start();
+    READY_FRAME.store(frame_counter::ingame_frames(), Relaxed);
+    set_state(RepState::Running);
+}
+
 fn start() {
     partner::publish(MappedInputs::empty(), None);
     REP.fetch_add(1, Relaxed);

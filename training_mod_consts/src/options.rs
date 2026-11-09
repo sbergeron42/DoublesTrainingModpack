@@ -854,6 +854,15 @@ byteflags! {
 impl_submenutrait!(PartnerMode);
 
 byteflags! {
+    pub struct PartnerTakeover {
+        pub WHOLE_DRILL = "Whole Drill",
+        pub AT_THE_HIT = "At The Hit",
+    }
+}
+
+impl_submenutrait!(PartnerTakeover);
+
+byteflags! {
     pub struct PartnerStimulus {
         pub MOVE_START = "Move Start",
         pub FIRST_HITBOX = "First Hitbox",
