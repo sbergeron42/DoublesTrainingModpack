@@ -126,6 +126,12 @@ pub struct Kit<'a> {
     pub jump_keeps: f32,
     /// How much more speed the first frame of a turn around loses.
     pub turn_brake: f32,
+    /// A dash: the speed it starts at and how many frames it keeps it, then it falls by `ground_brake` a frame to `run_speed`.
+    pub dash_speed: f32,
+    pub dash_holds: u32,
+    pub run_speed: f32,
+    /// How many frames later a dash the other way gets moving: it turns the partner around, from the same frame.
+    pub turn_dash_lag: u32,
 }
 
 /// Where the partner is when the plan is made.
@@ -135,7 +141,9 @@ pub enum Partner {
     Standing { x: f32, y: f32 },
     /// The same, moving along the ground at `vx`: walking, turning, or sliding to a stop. The stick goes neutral with the first
     /// input, so it slows down from then on. `turning` is that it turns around first, which the plan's facing already allows for.
-    Moving { x: f32, y: f32, vx: f32, turning: bool },
+    /// `run_room` is how far along its facing it can run from here (see `run_takeoff`): 0 if it can't dash, and short of any fighter
+    /// on the ground in the way.
+    Moving { x: f32, y: f32, vx: f32, turning: bool, run_room: f32 },
     /// In the jump: `airborne` is the airborne frame shown now, `x` and `vx` as of it, `base_y` where it left the ground.
     /// `stick_now` is the stick already applied for the next frame. `attacking_since` is the airborne frame its attack
     /// started on, if it has.
@@ -146,6 +154,8 @@ pub enum Partner {
 pub struct Plan {
     /// Offset the jump's input is applied on (0 when already airborne).
     pub jump_on: u32,
+    /// Frames of full stick along the facing just before the jump, or 0 to jump from where it is.
+    pub run: u32,
     /// Stick held through the jump, in world x: -1, 0 or 1. Standing, it's neutral until airborne frame `STICK_FROM`.
     pub stick: i8,
     /// Airborne frame the attack's frame 1 shows on.
@@ -205,6 +215,10 @@ pub const MAX_WAIT: u32 = 45;
 /// stick as it starts, which the hop table doesn't have. Drift starts on this airborne frame.
 pub const STICK_FROM: u32 = 2;
 const STICKS: [i8; 3] = [0, -1, 1];
+/// The most frames of running planned. A run is only looked for when jumping from where it is can't reach.
+pub const MAX_RUN: u32 = 30;
+/// Below this speed along the ground it counts as standing, and can dash.
+const STANDING_SPEED: f32 = 0.05;
 
 fn step_vx(vx: f32, stick: i8, d: &Drift) -> f32 {
     if stick == 0 {
@@ -251,6 +265,46 @@ pub fn takeoff(kit: &Kit, x: f32, vx: f32, jump_on: u32, turning: bool) -> (f32,
         x += way * speed;
     }
     (x, way * speed * kit.jump_keeps)
+}
+
+/// Where a partner standing at `x` is on the last frame of its jump squat, and the speed it takes into the air, after full stick along
+/// `way` for `run` frames with the jump straight after. `back` is a dash the other way, which turns it around. `hold` keeps the stick on
+/// through the jump.
+///
+/// Frame t counts from the first stick input being published, and the jump is published on t = run. Switch, 13.0.5, Zelda:
+/// - a dash shows on t = 2 at 1.958, moves from t = 3, and keeps that speed through t = 7. Then it falls 0.116 a frame, to 1.43 while the
+///   stick is held;
+/// - a dash back is the same from two frames later, and has its new facing from t = 2;
+/// - in the jump squat (t = run + 2 to run + 4) its first frame keeps moving as the dash does, and each later one loses 0.116. With the stick
+///   let go the first frame loses that too, unless the dash is still at its full speed, and only a held stick keeps the 1.43 floor;
+/// - it leaves the ground with 0.7 of its speed, capped at 1.092. With the stick held, at 1.092.
+pub fn run_takeoff(kit: &Kit, x: f32, way: f32, run: u32, back: bool, hold: bool) -> (f32, f32) {
+    let lag = if back { kit.turn_dash_lag as i64 } else { 0 };
+    let (first_squat, last_squat) = (run as i64 + 2, run as i64 + 1 + kit.jump_squat as i64);
+    let (mut x, mut speed) = (x, 0.0f32);
+    for t in 0..=last_squat {
+        let dash = t - lag;
+        if dash < 2 {
+            continue;
+        }
+        if dash == 2 {
+            speed = kit.dash_speed;
+            continue;
+        }
+        let held = t <= run as i64 + 1 || (hold && t == first_squat);
+        speed = if t > first_squat {
+            (speed - kit.ground_brake).max(0.0)
+        } else if dash <= 2 + kit.dash_holds as i64 {
+            speed
+        } else if held {
+            (speed - kit.ground_brake).max(kit.run_speed)
+        } else {
+            (speed - kit.ground_brake).max(0.0)
+        };
+        x += way * speed;
+    }
+    let takes = if hold { kit.drift.max } else { (speed * kit.jump_keeps).min(kit.drift.max) };
+    (x, way * takes)
 }
 
 /// How far a hitbox is from the target's capsule: negative when they overlap.
@@ -476,7 +530,21 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
     let first_hit_frame = kit.boxes.iter().map(|b| b.frame).min().unwrap_or(1);
     // The last offset the target can be hit on: the frame before it lands, or the end of its predicted flight.
     let horizon = lands.unwrap_or(target.path.len()) as u32;
-    for jump_on in jumps {
+    // A run comes after every jump from where it is, so one is only planned when those can't reach. Dashing the other way needs no turn first.
+    let (may_run, back, run_from, run_room) = match partner {
+        Partner::Moving { vx, turning, run_room, .. } => {
+            (run_room > 0.0 && vx.abs() < STANDING_SPEED, turning, if turning { 1 } else { earliest }, run_room)
+        }
+        _ => (false, false, 0, 0.0),
+    };
+    let from_here = jumps.map(|jump_on| (jump_on, 0));
+    let running = (1..=MAX_RUN).map(|run| (run_from + run, run));
+    for pass in 0..2 {
+    if pass == 1 && (best.is_some() || !may_run) {
+        break;
+    }
+    let tries: Vec<(u32, u32)> = if pass == 0 { from_here.clone().collect() } else { running.clone().collect() };
+    for (jump_on, run) in tries {
         // Offset of the first airborne frame on the path.
         let path_offset = if jump_on == 0 { 1 } else { jump_on + kit.jump_squat + 1 };
         // Offset of the first active frame of an attack starting on airborne frame `a`.
@@ -499,6 +567,13 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
             _ => (x, vx),
         };
         for &stick in STICKS.iter() {
+            // With the stick held along the run through the jump, it leaves the ground faster and steers from the first frame.
+            let hold = run > 0 && stick as f32 == lr;
+            let (arc_x, arc_vx) = if run > 0 { run_takeoff(kit, x, lr, run, back, hold) } else { (arc_x, arc_vx) };
+            if run > 0 && (arc_x - x).abs() > run_room {
+                continue;
+            }
+            let (before, stick_from) = if hold { (stick, 1) } else { (before, stick_from) };
             arc(kit, arc_x, arc_vx, from, base_y, before, stick, stick_from, &mut path);
             for attack_on in attack_from.max(from).max(kit.first_attack)..=last_attack {
                 if first_box_on(attack_on) > horizon && earliest_window != u32::MAX {
@@ -506,7 +581,7 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
                 }
                 let t = try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, target, &bounds);
                 let candidate =
-                    |hit_on, hit_frame, margin| Plan { jump_on, stick, attack_on, hit_on, hit_frame, margin, robust: false, deep: false };
+                    |hit_on, hit_frame, margin| Plan { jump_on, run, stick, attack_on, hit_on, hit_frame, margin, robust: false, deep: false };
                 if t.window_on < earliest_window {
                     earliest_window = t.window_on;
                     soonest = Some(candidate(t.window_on, 0, f32::NEG_INFINITY));
@@ -545,6 +620,7 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
                 }
             }
         }
+    }
     }
     if let Some((plan, _)) = best {
         return Some(Planned { plan, miss: None });
@@ -688,7 +764,7 @@ mod tests {
     fn turning_around_waits_for_the_turn() {
         // Facing right with the target to the left: planned facing left, the jump can't be applied before offset 3.
         let target = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
-        let p = plan(&kit(), Partner::Moving { x: 0.0, y: 0.0, vx: 0.0, turning: true }, -1.0, &at(&target, None), 3).unwrap();
+        let p = plan(&kit(), Partner::Moving { x: 0.0, y: 0.0, vx: 0.0, turning: true, run_room: 0.0 }, -1.0, &at(&target, None), 3).unwrap();
         assert!(p.miss.is_none(), "{p:?}");
         assert!(p.plan.jump_on >= 3, "{p:?}");
     }
@@ -703,15 +779,99 @@ mod tests {
     fn standing_still_and_moving_at_no_speed_plan_alike() {
         let target = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let a = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&target, None), 1).unwrap();
-        let b = plan(&kit(), Partner::Moving { x: 0.0, y: 0.0, vx: 0.0, turning: false }, -1.0, &at(&target, None), 1).unwrap();
+        let b = plan(&kit(), Partner::Moving { x: 0.0, y: 0.0, vx: 0.0, turning: false, run_room: 0.0 }, -1.0, &at(&target, None), 1).unwrap();
         assert_eq!(a, b);
     }
 
     #[test]
     fn a_walking_start_finds_a_good_hit() {
         let target = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
-        let moving = plan(&kit(), Partner::Moving { x: 0.0, y: 0.0, vx: -0.9, turning: false }, -1.0, &at(&target, None), 1).unwrap();
+        let moving = plan(&kit(), Partner::Moving { x: 0.0, y: 0.0, vx: -0.9, turning: false, run_room: 0.0 }, -1.0, &at(&target, None), 1).unwrap();
         assert!(moving.miss.is_none(), "{moving:?}");
+    }
+
+    #[test]
+    fn a_run_takes_off_as_on_the_switch() {
+        // Zelda from 70 facing left, full stick for this many frames, then the jump. Distance covered by the last squat frame. Switch, 13.0.5.
+        let zelda = kit();
+        for (run, released, held) in [(1, 5.526, 5.526), (5, 13.358, 13.358), (6, 14.968, 14.968), (8, 17.840, 17.840), (10, 20.248, 20.404),
+                                      (12, 22.916, 23.264), (15, 27.206, 27.554), (20, 34.356, 34.704), (25, 41.506, 41.854)] {
+            let (x, _) = run_takeoff(&zelda, 70.0, -1.0, run, false, false);
+            assert!((70.0 - x - released).abs() < 0.01, "run {run}: {} against {released}", 70.0 - x);
+            let (x, _) = run_takeoff(&zelda, 70.0, -1.0, run, false, true);
+            assert!((70.0 - x - held).abs() < 0.01, "run {run} held: {} against {held}", 70.0 - x);
+        }
+        // Speed on the first airborne frame.
+        for (run, speed) in [(1, 1.086), (5, 1.086), (8, 0.959), (10, 0.796), (15, 0.7514), (25, 0.7514)] {
+            let (x, vx) = run_takeoff(&zelda, 70.0, -1.0, run, false, false);
+            let first = arc_first(&zelda, x, vx);
+            assert!((first + speed).abs() < 0.002, "run {run}: {first} against {speed}");
+        }
+        // With the stick held it leaves at full air speed.
+        assert_eq!(run_takeoff(&zelda, 70.0, -1.0, 15, false, true).1, -zelda.drift.max);
+    }
+
+    #[test]
+    fn a_dash_back_takes_off_as_on_the_switch() {
+        // The same from 70, the stick the other way: she turns around as she dashes. Switch, 13.0.5.
+        let zelda = kit();
+        for (run, released) in [(4, 7.484), (6, 11.400), (8, 14.968), (10, 17.840), (15, 24.346)] {
+            let (x, _) = run_takeoff(&zelda, 70.0, 1.0, run, true, false);
+            assert!((x - 70.0 - released).abs() < 0.01, "run {run}: {} against {released}", x - 70.0);
+        }
+        let (x, _) = run_takeoff(&zelda, 70.0, 1.0, 15, true, true);
+        assert!((x - 70.0 - 24.694).abs() < 0.01, "{x}");
+        let (x, vx) = run_takeoff(&zelda, 70.0, 1.0, 15, true, false);
+        assert!((arc_first(&zelda, x, vx) - 0.7514).abs() < 0.002);
+    }
+
+    #[test]
+    fn it_runs_only_when_jumping_from_where_it_is_cannot_reach() {
+        // Within reach of a jump: no run.
+        let near = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+        let standing = Partner::Moving { x: 0.0, y: 0.0, vx: 0.0, turning: false, run_room: f32::MAX };
+        let p = plan(&kit(), standing, -1.0, &at(&near, None), 1).unwrap();
+        assert!(p.miss.is_none() && p.plan.run == 0, "{p:?}");
+        // Well beyond it, with time to get there.
+        let far = vec![(-55.0, 20.0); 40];
+        let p = plan(&kit(), standing, -1.0, &at(&far, None), 1).unwrap();
+        assert!(p.miss.is_none(), "{p:?}");
+        assert!(p.plan.run > 0 && p.plan.jump_on == 1 + p.plan.run, "{p:?}");
+    }
+
+    #[test]
+    fn a_partner_that_cannot_dash_does_not_run() {
+        let far = vec![(-55.0, 20.0); 40];
+        let partner = Partner::Moving { x: 0.0, y: 0.0, vx: 0.0, turning: false, run_room: 0.0 };
+        let p = plan(&kit(), partner, -1.0, &at(&far, None), 1).unwrap();
+        assert!(p.miss.is_some() && p.plan.run == 0, "{p:?}");
+        // Nor does one planned from a Whole Drill's standing start.
+        let p = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&far, None), 1).unwrap();
+        assert!(p.miss.is_some() && p.plan.run == 0, "{p:?}");
+    }
+
+    #[test]
+    fn it_stops_short_of_a_fighter_in_the_way() {
+        let far = vec![(-55.0, 20.0); 40];
+        let open = plan(&kit(), Partner::Moving { x: 0.0, y: 0.0, vx: 0.0, turning: false, run_room: f32::MAX }, -1.0, &at(&far, None), 1).unwrap();
+        let (x, _) = run_takeoff(&kit(), 0.0, -1.0, open.plan.run, false, open.plan.stick == -1);
+        assert!(open.miss.is_none() && x < -5.0, "{open:?}");
+        // With less room than that run needs, it can't get there.
+        let partner = Partner::Moving { x: 0.0, y: 0.0, vx: 0.0, turning: false, run_room: x.abs() - 2.0 };
+        let p = plan(&kit(), partner, -1.0, &at(&far, None), 1).unwrap();
+        if p.miss.is_none() {
+            assert!(run_takeoff(&kit(), 0.0, -1.0, p.plan.run, false, p.plan.stick == -1).0.abs() <= x.abs() - 2.0, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_dash_back_needs_no_turn_first() {
+        // Facing away and needing to face left: the run starts on the first frame, though a plain jump would have to wait for the turn.
+        let far = vec![(-55.0, 20.0); 40];
+        let partner = Partner::Moving { x: 0.0, y: 0.0, vx: 0.0, turning: true, run_room: f32::MAX };
+        let p = plan(&kit(), partner, -1.0, &at(&far, None), 3).unwrap();
+        assert!(p.miss.is_none(), "{p:?}");
+        assert_eq!(p.plan.jump_on, 1 + p.plan.run, "{p:?}");
     }
 
     #[test]

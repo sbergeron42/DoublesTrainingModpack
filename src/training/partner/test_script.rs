@@ -352,6 +352,8 @@ enum Start {
     CrouchTurn { back: i32, frames: u32 },
     /// Turn around (the stick back for 3 frames), `after` frames later the stick forward at 60 for 2 frames, then full hop.
     TurnBack { after: u32 },
+    /// From standing, the stick at full for `run` frames, forward or `back`, then full hop, with the stick held on from then if `hold`.
+    RunJump { back: bool, run: u32, hold: bool },
 }
 
 const CALIB_WALK_FRAMES: u32 = 45;
@@ -359,7 +361,7 @@ const CALIB_CASE_FRAMES: u32 = 190;
 const CALIB_SETTLE: u32 = 40;
 const CALIB_REPEATS: u32 = 3;
 const CALIB_RAMP: i32 = 5;
-const CALIB_CASES: [Start; 57] = [
+const CALIB_CASES: [Start; 93] = [
     Start::Walk { stick: 40, wait: 0 },
     Start::Walk { stick: 70, wait: 0 },
     Start::Walk { stick: 100, wait: 0 },
@@ -417,9 +419,45 @@ const CALIB_CASES: [Start; 57] = [
     Start::TurnBack { after: 4 },
     Start::TurnBack { after: 8 },
     Start::TurnBack { after: 12 },
+    Start::RunJump { back: false, run: 1, hold: false },
+    Start::RunJump { back: false, run: 2, hold: false },
+    Start::RunJump { back: false, run: 3, hold: false },
+    Start::RunJump { back: false, run: 4, hold: false },
+    Start::RunJump { back: false, run: 5, hold: false },
+    Start::RunJump { back: false, run: 6, hold: false },
+    Start::RunJump { back: false, run: 8, hold: false },
+    Start::RunJump { back: false, run: 10, hold: false },
+    Start::RunJump { back: false, run: 12, hold: false },
+    Start::RunJump { back: false, run: 15, hold: false },
+    Start::RunJump { back: false, run: 20, hold: false },
+    Start::RunJump { back: false, run: 25, hold: false },
+    Start::RunJump { back: false, run: 1, hold: true },
+    Start::RunJump { back: false, run: 2, hold: true },
+    Start::RunJump { back: false, run: 3, hold: true },
+    Start::RunJump { back: false, run: 4, hold: true },
+    Start::RunJump { back: false, run: 5, hold: true },
+    Start::RunJump { back: false, run: 6, hold: true },
+    Start::RunJump { back: false, run: 8, hold: true },
+    Start::RunJump { back: false, run: 10, hold: true },
+    Start::RunJump { back: false, run: 12, hold: true },
+    Start::RunJump { back: false, run: 15, hold: true },
+    Start::RunJump { back: false, run: 20, hold: true },
+    Start::RunJump { back: false, run: 25, hold: true },
+    Start::RunJump { back: true, run: 2, hold: false },
+    Start::RunJump { back: true, run: 4, hold: false },
+    Start::RunJump { back: true, run: 6, hold: false },
+    Start::RunJump { back: true, run: 8, hold: false },
+    Start::RunJump { back: true, run: 10, hold: false },
+    Start::RunJump { back: true, run: 15, hold: false },
+    Start::RunJump { back: true, run: 2, hold: true },
+    Start::RunJump { back: true, run: 4, hold: true },
+    Start::RunJump { back: true, run: 6, hold: true },
+    Start::RunJump { back: true, run: 8, hold: true },
+    Start::RunJump { back: true, run: 10, hold: true },
+    Start::RunJump { back: true, run: 15, hold: true },
 ];
-// The cases run: the ones before this were measured by run c1.
-const CALIB_FROM: u32 = 36;
+// The cases run: the ones before this were measured by runs c1 and c2.
+const CALIB_FROM: u32 = 57;
 
 /// A case's input `t` frames after it settled, with the facing it started with.
 fn calib_input(case: Start, t: u32, lr: i32) -> (MappedInputs, Option<i32>) {
@@ -483,6 +521,14 @@ fn calib_input(case: Start, t: u32, lr: i32) -> (MappedInputs, Option<i32>) {
                 (inputs(hold(5 + after), 0), None)
             }
         }
+        Start::RunJump { back, run, hold: keep } => {
+            let way = if back { -lr * STICK } else { lr * STICK };
+            if t < run {
+                (inputs(NEUTRAL, way), None)
+            } else {
+                (inputs(hold(run), if keep { way } else { 0 }), None)
+            }
+        }
         Start::Air { short, drift_until, double_at, fair_at } => {
             let stick = if t >= 8 && t < drift_until { lr * STICK } else { 0 };
             let mut buttons = if short {
@@ -522,6 +568,10 @@ unsafe fn calib_params(boma: &mut BattleObjectModuleAccessor) -> String {
         ("air_accel_y", hash40("air_accel_y")),
         ("air_speed_y_stable", hash40("air_speed_y_stable")),
         ("dive_speed_y", hash40("dive_speed_y")),
+        ("dash_speed", hash40("dash_speed")),
+        ("run_speed_max", hash40("run_speed_max")),
+        ("run_accel_mul", hash40("run_accel_mul")),
+        ("run_accel_add", hash40("run_accel_add")),
     ] {
         text.push_str(&format!(" {}={:.5}", name, WorkModule::get_param_float(boma, hash, 0)));
     }
@@ -597,6 +647,8 @@ enum PreRoll {
     Dodge { at: u32, x: i32, y: i32 },
     /// A jump on `at`, held for a full hop unless `short`, and a neutral air `after` frames later.
     JumpAttack { at: u32, short: bool, after: u32 },
+    /// Walking at `stick` for `frames` from `from`, then standing still.
+    WalkFor { stick: i32, from: u32, frames: u32 },
 }
 
 // In a cycle, the scripted P1's launch is final 18 frames after its input (Switch: the fixed setup). The partner lets go this
@@ -641,6 +693,11 @@ fn start_case(step: u32, phase: u32) -> Option<(PreRoll, SaveStateSlot, u32)> {
         22 => (PreRoll::JumpAttack { at: LAUNCH_AT - 50 + p * 2, short: true, after: 8 }, Slot::S1, 10),
         23 => (PreRoll::JumpAttack { at: LAUNCH_AT - 50 + p * 2, short: false, after: 20 }, Slot::S1, 10),
         24 => (PreRoll::Dodge { at: LAUNCH_AT - 36 + p * 3, x: toward, y: 0 }, Slot::S1, 10),
+        // Too far to reach with a jump from where she is. Slots 3 and 5 have her 30 and 50 further from you than slot 1, facing you.
+        25 => (PreRoll::Idle, Slot::S3, 3),
+        26 => (PreRoll::Idle, Slot::S5, 3),
+        27 => (PreRoll::WalkFor { stick: -70, from: PRE_ROLL_FROM, frames: 4 + p * 3 }, Slot::S5, 10),
+        28 => (PreRoll::WalkFor { stick: 70, from: PRE_ROLL_FROM, frames: 4 + p * 2 }, Slot::S3, 10),
         _ => return None,
     })
 }
@@ -673,6 +730,7 @@ fn pre_roll_input(case: PreRoll, t: u32) -> MappedInputs {
             }
             inputs(buttons, if t >= at && since >= 8 { drift } else { 0 })
         }
+        PreRoll::WalkFor { stick, from, frames } if t >= from && t < from + frames => inputs(NEUTRAL, stick),
         PreRoll::Press { at, buttons, x, y } if t == at => inputs_xy(buttons, x, y),
         PreRoll::Shield { from } if t >= from => inputs(SHIELD, 0),
         PreRoll::Dodge { at, .. } if t >= at && t < at + 2 => inputs(SHIELD, 0),

@@ -57,4 +57,8 @@ pub const ZELDA_KIT: Kit<'static> = Kit {
     ground_brake: 0.116,
     jump_keeps: 0.7,
     turn_brake: 0.088,
+    dash_speed: 1.958,
+    dash_holds: 5,
+    run_speed: 1.43,
+    turn_dash_lag: 2,
 };
