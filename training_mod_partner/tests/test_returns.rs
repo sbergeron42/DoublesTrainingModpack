@@ -137,6 +137,37 @@ fn where_to_stand() {
     }
 }
 
+/// What the short hop and double jump add: every flight from several distances, planned with full hops only (as before they
+/// were added) and with Auto, which tries them only when no full hop reaches. Run with --ignored --nocapture.
+#[test]
+#[ignore]
+fn cost_of_short_hops_and_double_jumps() {
+    use training_mod_partner::plan::{Jumps, Kit};
+    let flights = load();
+    for (name, allow) in [("full hops only", Jumps::Full), ("auto", Jumps::Auto), ("double jumps only", Jumps::Double)] {
+        let kit = Kit { allow, ..ZELDA_KIT };
+        let (mut total, mut slowest, mut n, mut ok, mut short, mut double) = (0f64, 0f64, 0, 0, 0, 0);
+        for ahead in [20.0, 38.0, 58.0, 78.0] {
+            for fl in &flights {
+                let earliest = (fl.move_start + 15).saturating_sub(fl.final_frame).max(1);
+                let start = Instant::now();
+                let p = plan(&kit, Partner::Standing { x: fl.falcon_x + ahead, y: 0.01 }, -1.0, &fl.target(), earliest);
+                let t = start.elapsed().as_secs_f64();
+                total += t;
+                slowest = slowest.max(t);
+                n += 1;
+                if let Some(p) = p.filter(|p| p.miss.is_none()) {
+                    ok += 1;
+                    short += p.plan.short as u32;
+                    double += (p.plan.double_on > 0) as u32;
+                }
+            }
+        }
+        println!("{name}: {ok} of {n} reach ({short} short hops, {double} double jumps); mean {:.3} ms, slowest {:.3} ms on this PC",
+                 total * 1000.0 / n as f64, slowest * 1000.0);
+    }
+}
+
 /// What planning against real hurtboxes costs: every flight with Mario's 10 tumbling capsules (Switch, 13.0.5, one frame of
 /// his roll) on every frame. Run with --ignored --nocapture.
 #[test]

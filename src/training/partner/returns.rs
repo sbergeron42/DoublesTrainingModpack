@@ -32,7 +32,9 @@ use std::time::Instant;
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
-use training_mod_partner::plan::{fall_step, plan, Capsule, Kit, Miss, Partner, Plan, Target, DEFAULT_HURT, STICK_FROM};
+use training_mod_partner::plan::{
+    fall_step, plan, with_double, Capsule, Jumps, Kit, Miss, Partner, Plan, Target, DEFAULT_HURT, STICK_FROM,
+};
 use training_mod_partner::predict::{predict, Contact, Point};
 use training_mod_partner::zelda::*;
 use training_mod_sync::*;
@@ -82,6 +84,9 @@ const MIN_RETURN_FRAMES: u32 = 11;
 // Another fighter on the ground this close ahead stops a run: the two shove each other. Switch, 13.0.5: Zelda's dash fell from 1.958 to
 // under 1 a frame within about 7.5 of Mario, and missed twice in 5 runs. A wider fighter reaches further, so this has room to spare.
 const RUN_CLEARANCE: f32 = 10.0;
+// Taken already in the air, the earliest airborne frame (counting the frame it's taken as 1) a double jump may show on: its AI
+// may have held the jump button, so the first input is the button let go of, and the press comes after.
+const DOUBLE_FROM_AIR: u32 = 4;
 // The game's record of who last hit a fighter: P1 is 0 and a CPU 8. On the Switch it told 104 of P1's hits from 34 of the
 // partner's AI, every one right.
 const P1_ATTACKER_COLOR: i32 = 0;
@@ -136,6 +141,13 @@ struct Rep {
     // Already in the air when taken: its own fall from there, as heights above where it was, in place of the hop.
     from_air: bool,
     air_hop: Vec<f32>,
+    // The jumps the Return Jump row allows. Once the jump is under way: whether it's a short hop, the airborne frame its double
+    // jump shows on (0 for none yet) and the stick it had, and the heights it's following when they aren't the full hop's.
+    jumps: Jumps,
+    short: bool,
+    double_on: u32,
+    double_stick: i8,
+    hop_table: Vec<f32>,
     // Its vertical speed on the last frame, to tell free fall from a jump's rise.
     last_vy: f32,
     // Whether P1 is throwing, as of this frame.
@@ -219,6 +231,11 @@ impl Rep {
             run_hold: false,
             from_air: false,
             air_hop: Vec::new(),
+            jumps: Jumps::Auto,
+            short: false,
+            double_on: 0,
+            double_stick: 0,
+            hop_table: Vec::new(),
             last_vy: 0.0,
             p1_throwing: false,
             attacker_color: -1,
@@ -271,12 +288,33 @@ impl Rep {
         self.stimulus_frame().map(|s| s + self.reaction)
     }
 
-    /// The kit it's returning with: already in the air, its own fall replaces the hop, and nothing cuts that short.
+    /// The kit it's returning with, and the jumps the Return Jump row allows. In a short hop, or once its double jump is under way,
+    /// the heights it's following replace the hop; already in the air when taken, its own fall does. Nothing cuts those short, and
+    /// after a double jump the attack comes after it.
     fn kit(&self) -> Kit<'_> {
-        if self.from_air {
-            Kit { hop: &self.air_hop, cut_rise: &[], first_attack: 1, ..KIT }
+        let allow = self.jumps;
+        if self.short || self.double_on > 0 {
+            let first_attack = if self.from_air { 1 } else if self.short { KIT.short_first_attack } else { KIT.first_attack };
+            Kit { hop: &self.hop_table, cut_rise: &[], first_attack: first_attack.max(self.double_on + 1), allow, ..KIT }
+        } else if self.from_air {
+            Kit { hop: &self.air_hop, cut_rise: &[], first_attack: 1, allow, ..KIT }
         } else {
-            KIT
+            Kit { allow, ..KIT }
+        }
+    }
+
+    /// The earliest airborne frame its double jump could show on, if it has one left (0 if not).
+    unsafe fn double_from(&self, boma: &mut BattleObjectModuleAccessor) -> u32 {
+        let jumps_left = WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_JUMP_COUNT)
+            < WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_JUMP_COUNT_MAX);
+        if self.double_on > 0 || !jumps_left {
+            0
+        } else if self.from_air {
+            DOUBLE_FROM_AIR
+        } else if self.short {
+            KIT.double_after_short
+        } else {
+            KIT.double_after_full
         }
     }
 
@@ -344,10 +382,16 @@ fn is_attack_status(status: i32) -> bool {
 pub fn begin() {
     let stimulus = read_with(&MENU, |m| m.partner_stimulus).get_random();
     let reaction = read_with(&MENU, |m| m.partner_reaction).get_random();
+    let jumps = match read_with(&MENU, |m| m.partner_jump) {
+        PartnerJump::FULL_HOP => Jumps::Full,
+        PartnerJump::SHORT_HOP => Jumps::Short,
+        PartnerJump::DOUBLE_JUMP => Jumps::Double,
+        _ => Jumps::Auto,
+    };
     if let Ok(mut r) = REP.lock() {
         let (mut path, mut stun) = (core::mem::take(&mut r.path), core::mem::take(&mut r.stun));
         let (mut shapes, scratch) = (core::mem::take(&mut r.shapes), core::mem::take(&mut r.scratch));
-        let air_hop = core::mem::take(&mut r.air_hop);
+        let (air_hop, hop_table) = (core::mem::take(&mut r.air_hop), core::mem::take(&mut r.hop_table));
         shapes.clear();
         path.clear();
         stun.clear();
@@ -357,6 +401,8 @@ pub fn begin() {
         r.shapes = shapes;
         r.scratch = scratch;
         r.air_hop = air_hop;
+        r.hop_table = hop_table;
+        r.jumps = jumps;
         r.stimulus = if stimulus == PartnerStimulus::empty() { PartnerStimulus::MOVE_START } else { stimulus };
         r.reaction = reaction.into_delay();
         r.planning = PLANNING.load(Relaxed);
@@ -652,7 +698,8 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         Start::Air => {
             fall_ahead(r, boma, x, y, vx, vy);
             r.from_air = true;
-            Partner::Airborne { x, vx, airborne: 1, base_y: y, stick_now: stick_sign(boma), attacking_since: None }
+            let double_from = r.double_from(boma);
+            Partner::Airborne { x, vx, airborne: 1, base_y: y, stick_now: stick_sign(boma), attacking_since: None, double_from, double_near: 0 }
         }
     };
     let planned = {
@@ -911,7 +958,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
                 let gate = r.gate().unwrap_or(now);
                 let earliest = gate.saturating_sub(now).max(1);
                 let start = Instant::now();
-                let planned = plan(&KIT, Partner::Standing { x, y: PostureModule::pos_y(boma) }, lr, &r.target_from(now), earliest);
+                let planned = plan(&r.kit(), Partner::Standing { x, y: PostureModule::pos_y(boma) }, lr, &r.target_from(now), earliest);
                 r.plan_us = us_since(start);
                 if let Some(p) = planned {
                     r.first = Some((p.plan, p.miss));
@@ -924,7 +971,10 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             let stimulus = r.stimulus_frame();
             let waited = |since: Option<u32>, frames: u32| since.map_or(false, |s| now.wrapping_sub(s) > frames);
             let gate_open = r.gate().map_or(false, |g| now + 1 >= g);
-            let straight_up = Some(Plan { jump_on: 1, run: 0, stick: 0, attack_on: KIT.first_attack, hit_on: 0, hit_frame: 0, margin: 0.0, robust: false, deep: false });
+            let straight_up = Some(Plan {
+                jump_on: 1, run: 0, short: false, double_on: 0, stick: 0, attack_on: KIT.first_attack, hit_on: 0, hit_frame: 0, margin: 0.0,
+                robust: false, deep: false,
+            });
             if r.plan.is_none() && gate_open && (!r.planning || (r.contact.is_none() && waited(stimulus, NO_PASS_FRAMES))) {
                 // The pass missed (or planning is off). The partner goes anyway, straight up, as soon as it may.
                 r.blind = true;
@@ -949,6 +999,12 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
                 r.jump_frame = Some(now + 1);
                 r.base_y = PostureModule::pos_y(boma);
                 r.start_x = x;
+                // A short hop: the jump button for this one frame only, and its own heights from here on.
+                r.short = p.short;
+                if p.short {
+                    r.hop_table.clear();
+                    r.hop_table.extend_from_slice(KIT.short_hop);
+                }
                 r.run_hold = p.run > 0 && p.stick as f32 == r.run_way;
                 let stick = if r.run_hold { p.stick * STICK } else { 0 };
                 r.last_stick = stick.signum();
@@ -973,7 +1029,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     if is_in_hitstun(boma) || (airborne >= 1 && !in_air && r.attack_frame.is_none()) {
         return end(r, "interrupted", "Interrupted");
     }
-    let held = if !r.from_air && now + 1 < jumped + JUMP_HOLD_FRAMES { JUMP } else { NEUTRAL };
+    let held = if !r.from_air && !r.short && now + 1 < jumped + JUMP_HOLD_FRAMES { JUMP } else { NEUTRAL };
 
     if let Some(attacked) = r.attack_frame {
         if r.attack_seen.is_none() && StatusModule::status_kind(boma) == *FIGHTER_STATUS_KIND_ATTACK_AIR {
@@ -989,9 +1045,14 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         return None;
     }
 
-    if airborne >= 1 && !r.blind {
-        // Plan again from where the partner really is, against the same predicted flight.
+    // Between the double jump's press and its first frame the plan stays as it is: planned again from here, the next frame would
+    // be the double jump's, which sets the speed across, and a plan from the air doesn't know of one already pressed.
+    let double_pending = r.double_on > 0 && airborne + 1 == r.double_on as i64;
+    if airborne >= 1 && !r.blind && !double_pending {
+        // Plan again from where the partner really is, against the same predicted flight. On the frame its double jump shows, it
+        // moved with its old speed across, and the double jump has just set the new one: that's what the next frame moves with.
         let start = Instant::now();
+        let vx = if r.double_on > 0 && airborne as u32 == r.double_on { KIT.double_speed * r.double_stick as f32 } else { vx };
         let partner = Partner::Airborne {
             x,
             vx,
@@ -999,6 +1060,9 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             base_y: r.base_y,
             stick_now: r.last_stick,
             attacking_since: None,
+            double_from: r.double_from(boma),
+            // A double jump planned and not pressed yet: planning again only looks near it (the cost of looking at every one).
+            double_near: if r.double_on == 0 { r.plan.map_or(0, |p| p.double_on) } else { 0 },
         };
         let replanned = {
             let kit = r.kit();
@@ -1020,6 +1084,15 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     let shows_on = (airborne + 2).max(0) as u32;
     let stick = if r.run_hold || shows_on >= STICK_FROM { p.stick * STICK } else { 0 };
     r.last_stick = stick.signum();
+    // The double jump: the jump button for one frame, timed to show when planned. From then on the plan follows its heights.
+    if p.double_on > 0 && r.double_on == 0 && shows_on == p.double_on && p.attack_on > p.double_on {
+        let base = r.kit().hop.to_vec();
+        with_double(&KIT, &base, p.double_on, &mut r.hop_table);
+        r.double_on = p.double_on;
+        r.double_stick = stick.signum();
+        publish(pad(JUMP, stick), None, r, now);
+        return None;
+    }
     if shows_on >= p.attack_on {
         r.attack_frame = Some(now + 1);
         let buttons = Buttons::from_bits_truncate(ATTACK.bits() | held.bits());
@@ -1053,7 +1126,8 @@ pub fn detail() -> String {
     };
     format!(
         "mode=return planning={} start_x={:.3} stim={} react={} began={} move_start={} first_hitbox={} contact={} gate={} launch_final={} lands={} \
-         first_input={} jump={} attack={} attack_seen={} jump_on={} run={} run_hold={} stick={} attack_on={} hit_on={} hit_frame={} margin={:.3} robust={} deep={} miss={} \
+         first_input={} jump={} attack={} attack_seen={} jump_on={} run={} run_hold={} short={} double_on={} jumps={} short_done={} double_done={} \
+         stick={} attack_on={} hit_on={} hit_frame={} margin={:.3} robust={} deep={} miss={} \
          last_miss={} last_stick={} last_attack_on={} replans={} blind={} hit={} dealt={:.2} sent_x={:.4} p1_x={:.3} \
          target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} motion={:#x} shapes={}/{} hit_shape={} \
          remembered={} predict_us={} plan_us={} replan_us={} watch={} target_entry={} taken={} busy={} why={} decided_status={} \
@@ -1080,6 +1154,16 @@ pub fn detail() -> String {
         plan.map_or(-1, |p| p.jump_on as i64),
         plan.map_or(0, |p| p.run),
         r.run_hold as i32,
+        plan.map_or(0, |p| p.short as i32),
+        plan.map_or(0, |p| p.double_on),
+        match r.jumps {
+            Jumps::Auto => "auto",
+            Jumps::Full => "full",
+            Jumps::Short => "short",
+            Jumps::Double => "double",
+        },
+        r.short as i32,
+        r.double_on,
         plan.map_or(0, |p| p.stick),
         plan.map_or(-1, |p| p.attack_on as i64),
         plan.map_or(-1, |p| p.hit_on as i64),

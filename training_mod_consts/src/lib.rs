@@ -113,6 +113,8 @@ pub struct TrainingModpackMenu {
     pub partner_takeover: PartnerTakeover,
     pub partner_stimulus: PartnerStimulus,
     pub partner_reaction: Delay,
+    // Added after the beta: a settings file without it loads with the default (the struct's serde(default)).
+    pub partner_jump: PartnerJump,
     #[serde(default)]
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
 }
@@ -255,6 +257,7 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_takeover: PartnerTakeover::WHOLE_DRILL,
     partner_stimulus: PartnerStimulus::MOVE_START,
     partner_reaction: Delay::D15,
+    partner_jump: PartnerJump::AUTO,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
 };
 
@@ -1197,6 +1200,13 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         "partner_reaction",
         "Reaction Frames (Return): How many frames after the stimulus the partner may first move.\nSeveral: one at random each rep.",
         ToggleMultiple,
+        false,
+    ));
+    partner_tab_submenus.push(PartnerJump::to_submenu(
+        "Return Jump",
+        "partner_jump",
+        "Return Jump (Return): How the partner jumps for the return. Auto: a full hop, or if none reaches, a short hop, a run first,\nor a double jump. Full Hop, Short Hop, Double Jump: only that, even when it can't reach.",
+        ToggleSingle,
         false,
     ));
     let partner_tab = Tab {

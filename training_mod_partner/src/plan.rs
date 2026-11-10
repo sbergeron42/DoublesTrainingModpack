@@ -102,12 +102,38 @@ pub const STUN_MARGIN: f32 = 0.5;
 /// and on the Switch 8 of 12 hits planned within that missed, the target down first.
 pub const LAND_MARGIN: usize = 2;
 
+/// Which jumps the return may use (the Return Jump row).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Jumps {
+    /// A full hop from where it is, as before. Only if none reaches: a short hop, then a running start, then a full hop with a
+    /// double jump, each tried only if nothing before it reaches.
+    Auto,
+    /// Full hops only, with a running start if one is needed.
+    Full,
+    Short,
+    /// A full hop with a double jump, always.
+    Double,
+}
+
 /// The move and jump the partner returns with.
 #[derive(Clone, Copy, Debug)]
 pub struct Kit<'a> {
     pub jump_squat: u32,
     /// Height above takeoff on each airborne frame, from frame 1. It lands on the frame after the last.
     pub hop: &'a [f32],
+    /// The same for a short hop.
+    pub short_hop: &'a [f32],
+    /// A double jump: on the frame it shows the partner still moves as before; from the next it rises `double_rise`, then
+    /// `air_gravity` less each frame, falling no faster than `fall_cap`. On its first frame its speed across is set to
+    /// `double_speed` along the stick, and drift goes on from the next.
+    pub double_rise: f32,
+    pub air_gravity: f32,
+    pub double_speed: f32,
+    /// The earliest airborne frame of a full hop, and of a short hop, its double jump may show on: the jump button has to be let
+    /// go of for a frame first.
+    pub double_after_full: u32,
+    pub double_after_short: u32,
+    pub allow: Jumps,
     pub boxes: &'a [Hitbox],
     pub drift: Drift,
     /// Hitboxes doing less damage than this are the ones wanted (the forward air's 4% late hit, not its 20% sweet spot).
@@ -118,8 +144,9 @@ pub struct Kit<'a> {
     pub cut_rise: &'a [(u32, f32)],
     pub gravity: f32,
     pub fall_cap: f32,
-    /// The earliest airborne frame an attack may show on.
+    /// The earliest airborne frame an attack may show on, and in a short hop.
     pub first_attack: u32,
+    pub short_first_attack: u32,
     /// On the ground with the stick let go, speed falls by this much a frame.
     pub ground_brake: f32,
     /// How much of its speed along the ground a jump with the stick neutral keeps as it leaves the ground.
@@ -146,8 +173,9 @@ pub enum Partner {
     Moving { x: f32, y: f32, vx: f32, turning: bool, run_room: f32 },
     /// In the jump: `airborne` is the airborne frame shown now, `x` and `vx` as of it, `base_y` where it left the ground.
     /// `stick_now` is the stick already applied for the next frame. `attacking_since` is the airborne frame its attack
-    /// started on, if it has.
-    Airborne { x: f32, vx: f32, airborne: u32, base_y: f32, stick_now: i8, attacking_since: Option<u32> },
+    /// started on, if it has. `double_from` is the earliest airborne frame a double jump could show on, or 0 if it has none left.
+    /// `double_near` is the one planned before, if any: planning again, only double jumps within `DOUBLE_NEAR` of it are tried.
+    Airborne { x: f32, vx: f32, airborne: u32, base_y: f32, stick_now: i8, attacking_since: Option<u32>, double_from: u32, double_near: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -156,6 +184,10 @@ pub struct Plan {
     pub jump_on: u32,
     /// Frames of full stick along the facing just before the jump, or 0 to jump from where it is.
     pub run: u32,
+    /// A short hop, not a full hop.
+    pub short: bool,
+    /// The airborne frame its double jump shows on, or 0 for none.
+    pub double_on: u32,
     /// Stick held through the jump, in world x: -1, 0 or 1. Standing, it's neutral until airborne frame `STICK_FROM`.
     pub stick: i8,
     /// Airborne frame the attack's frame 1 shows on.
@@ -219,6 +251,37 @@ const STICKS: [i8; 3] = [0, -1, 1];
 pub const MAX_RUN: u32 = 30;
 /// Below this speed along the ground it counts as standing, and can dash.
 const STANDING_SPEED: f32 = 0.05;
+/// A double jump from the ground is only planned with the jump straight away: it can wait in the air instead, and each frame of
+/// waiting on the ground would cost as much again as the rest of the plan.
+const DOUBLE_WAIT: u32 = 0;
+/// Planning again in the air with a double jump already planned, only double jumps this many frames either side of it are tried:
+/// trying every one cost 0.7 to 0.9 ms a frame on the Switch (2026-11-10), over the 0.2 ms a frame the mod may add.
+pub const DOUBLE_NEAR: u32 = 3;
+
+/// The heights of a jump whose double jump shows on airborne frame `d` of it: `base` up to `d`, then the double jump, until it's
+/// below where it left the ground (or, for a fall that began in the air, below the lowest of `base`).
+///
+/// Switch, 13.0.5, Zelda: a double jump published on frame P shows on P + 2 still at the full hop's height for that frame, and
+/// rises 2.0811 on P + 3, then 0.071 less each frame (her `air_accel_y`) down to falling at 1.35.
+pub fn with_double(kit: &Kit, base: &[f32], d: u32, out: &mut Vec<f32>) {
+    out.clear();
+    let d = d as usize;
+    if d == 0 || d > base.len() {
+        out.extend_from_slice(base);
+        return;
+    }
+    out.extend_from_slice(&base[..d]);
+    let floor = base.last().copied().unwrap_or(0.0).min(0.0);
+    let (mut y, mut vy) = (base[d - 1], kit.double_rise + kit.air_gravity);
+    while out.len() < 400 {
+        vy = fall_step(vy, kit.air_gravity, kit.fall_cap);
+        y += vy;
+        if y < floor {
+            break;
+        }
+        out.push(y);
+    }
+}
 
 fn step_vx(vx: f32, stick: i8, d: &Drift) -> f32 {
     if stick == 0 {
@@ -234,16 +297,24 @@ fn step_vx(vx: f32, stick: i8, d: &Drift) -> f32 {
 }
 
 /// The partner's position on each airborne frame from `from` to the end of the hop: moving with `before` until airborne
-/// frame `stick_from`, then with `stick`.
-fn arc(kit: &Kit, x: f32, vx: f32, from: u32, base_y: f32, before: i8, stick: i8, stick_from: u32,
-       out: &mut Vec<(f32, f32)>) {
+/// frame `stick_from`, then with `stick`. A double jump showing on airborne frame `double_on` (0 for none) still moves as
+/// before on that frame, then sets the speed across (Switch: drifting at 1.092, it moved 1.092 on that frame, then 0.965, 1.03 and
+/// 1.092 with the stick held). Returns the speed across it had on that frame.
+fn arc(kit: &Kit, x: f32, vx: f32, from: u32, base_y: f32, before: i8, stick: i8, stick_from: u32, double_on: u32,
+       out: &mut Vec<(f32, f32)>) -> f32 {
     out.clear();
-    let (mut x, mut vx) = (x, vx);
+    let (mut x, mut vx, mut at_double) = (x, vx, 0.0);
     for n in from..=kit.hop.len() as u32 {
-        vx = step_vx(vx, if n >= stick_from { stick } else { before }, &kit.drift);
+        let s = if n >= stick_from { stick } else { before };
+        vx = step_vx(vx, s, &kit.drift);
         x += vx;
         out.push((x, base_y + kit.hop[n as usize - 1]));
+        if n == double_on {
+            at_double = vx;
+            vx = kit.double_speed * s as f32;
+        }
     }
+    at_double
 }
 
 /// Where a partner moving along the ground at `vx` is on the last frame of its jump squat, and the speed it takes into the air,
@@ -408,8 +479,12 @@ impl Boxes {
         Boxes { frames, reach, cut_hops }
     }
 
-    /// The hop's height on each airborne frame with an attack showing on airborne frame `attack_on`.
+    /// The hop's height on each airborne frame with an attack showing on airborne frame `attack_on`. Only the full hop's rise is
+    /// cut short: a kit with no `cut_rise` (a short hop, a double jump, a fall) keeps its heights.
     fn hop<'a>(&'a self, kit: &'a Kit, attack_on: u32) -> &'a [f32] {
+        if kit.cut_rise.is_empty() {
+            return kit.hop;
+        }
         self.cut_hops.iter().find(|(a, _)| *a == attack_on).map_or(kit.hop, |(_, hop)| hop.as_slice())
     }
 }
@@ -515,16 +590,19 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
     // The attempt whose attack comes soonest: what's tried when the target lands before any attack could be measured.
     let mut soonest: Option<Plan> = None;
     let mut path = Vec::with_capacity(kit.hop.len());
-    let (jumps, from, x, vx, base_y, attack_from, before, stick_from) = match partner {
-        Partner::Standing { x, y } => (earliest..=earliest + MAX_WAIT, 1, x, 0.0, y, 1, 0, STICK_FROM),
-        Partner::Moving { x, y, vx, .. } => (earliest..=earliest + MAX_WAIT, 1, x, vx, y, 1, 0, STICK_FROM),
-        Partner::Airborne { x, vx, airborne, base_y, stick_now, attacking_since } => {
+    let (jumps, from, x, vx, base_y, attack_from, before, stick_from, double_from, double_near) = match partner {
+        Partner::Standing { x, y } => (earliest..=earliest + MAX_WAIT, 1, x, 0.0, y, 1, 0, STICK_FROM, 0, 0),
+        Partner::Moving { x, y, vx, .. } => (earliest..=earliest + MAX_WAIT, 1, x, vx, y, 1, 0, STICK_FROM, 0, 0),
+        Partner::Airborne { x, vx, airborne, base_y, stick_now, attacking_since, double_from, double_near } => {
             if attacking_since.is_some() || airborne + 1 >= last_attack {
                 return None; // committed: nothing left to choose
             }
-            // The next frame moves with the stick already applied; an input applied on `earliest` shows a frame later.
+            // The next frame moves with the stick already applied; an input applied on `earliest` shows a frame later. So does a
+            // double jump.
             let next = airborne + 1;
-            (0..=0, next, x, vx, base_y, airborne + 1 + earliest, stick_now, (next + 1).max(STICK_FROM))
+            let attack_from = airborne + 1 + earliest;
+            let double_from = if double_from == 0 { 0 } else { double_from.max(attack_from) };
+            (0..=0, next, x, vx, base_y, attack_from, stick_now, (next + 1).max(STICK_FROM), double_from, double_near)
         }
     };
     let first_hit_frame = kit.boxes.iter().map(|b| b.frame).min().unwrap_or(1);
@@ -537,13 +615,53 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
         }
         _ => (false, false, 0, 0.0),
     };
-    let from_here = jumps.map(|jump_on| (jump_on, 0));
-    let running = (1..=MAX_RUN).map(|run| (run_from + run, run));
-    for pass in 0..2 {
-    if pass == 1 && (best.is_some() || !may_run) {
+    // Each pass after the first is only tried if nothing before it reached. In the air, `Full` carries on with the jump it's in
+    // (the kit's), and `Double` adds a double jump to it.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Pass {
+        Full,
+        Short,
+        Run,
+        Double,
+    }
+    let grounded = !matches!(partner, Partner::Airborne { .. });
+    let passes: &[Pass] = match (grounded, kit.allow) {
+        (true, Jumps::Auto) => &[Pass::Full, Pass::Short, Pass::Run, Pass::Double],
+        (true, Jumps::Full) => &[Pass::Full, Pass::Run],
+        (true, Jumps::Short) => &[Pass::Short],
+        (true, Jumps::Double) => &[Pass::Double],
+        (false, Jumps::Double) if double_from > 0 => &[Pass::Double],
+        (false, Jumps::Auto | Jumps::Double) => &[Pass::Full, Pass::Double],
+        (false, _) => &[Pass::Full],
+    };
+    let mut heights = Vec::new();
+    for (i, &pass) in passes.iter().enumerate() {
+    if i > 0 && best.is_some() {
         break;
     }
-    let tries: Vec<(u32, u32)> = if pass == 0 { from_here.clone().collect() } else { running.clone().collect() };
+    if (pass == Pass::Run && !may_run) || (pass == Pass::Double && !grounded && double_from == 0) {
+        continue;
+    }
+    let tries: Vec<(u32, u32)> = match pass {
+        Pass::Run => (1..=MAX_RUN).map(|run| (run_from + run, run)).collect(),
+        Pass::Double if grounded => (earliest..=earliest + DOUBLE_WAIT).map(|jump_on| (jump_on, 0)).collect(),
+        _ => jumps.clone().map(|jump_on| (jump_on, 0)).collect(),
+    };
+    // The jumps each try is made with: whether a short hop, its heights, and the airborne frames a double jump may show on (0 for
+    // none). From the ground a double jump goes on a full hop or a short hop: a short hop's is low and quick, which a full hop's
+    // can't be (Switch 2, 2026-11-10: forced to full hop double jumps, none of 89 ground starts had a plan).
+    let variants: Vec<(bool, &[f32], core::ops::RangeInclusive<u32>)> = match pass {
+        Pass::Double if grounded => vec![
+            (false, kit.hop, kit.double_after_full..=kit.hop.len() as u32),
+            (true, kit.short_hop, kit.double_after_short..=kit.short_hop.len() as u32),
+        ],
+        Pass::Double if double_near > 0 => {
+            vec![(false, kit.hop, double_from.max(double_near.saturating_sub(DOUBLE_NEAR))..=(double_near + DOUBLE_NEAR).min(kit.hop.len() as u32))]
+        }
+        Pass::Double => vec![(false, kit.hop, double_from..=kit.hop.len() as u32)],
+        Pass::Short => vec![(true, kit.short_hop, 0..=0)],
+        _ => vec![(false, kit.hop, 0..=0)],
+    };
     for (jump_on, run) in tries {
         // Offset of the first airborne frame on the path.
         let path_offset = if jump_on == 0 { 1 } else { jump_on + kit.jump_squat + 1 };
@@ -574,14 +692,49 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
                 continue;
             }
             let (before, stick_from) = if hold { (stick, 1) } else { (before, stick_from) };
-            arc(kit, arc_x, arc_vx, from, base_y, before, stick, stick_from, &mut path);
-            for attack_on in attack_from.max(from).max(kit.first_attack)..=last_attack {
+            for (short, base, doubles) in variants.iter().cloned() {
+            for double_on in doubles {
+            // A later double jump can only attack later: once its first attack would come after the target has landed, or after a
+            // robust, deep plan already hits, no later one can do better.
+            if double_on > 0 {
+                let first = first_box_on(double_on + 1);
+                if first > horizon && earliest_window != u32::MAX {
+                    break;
+                }
+                if let Some((b, true)) = best {
+                    if b.hit_on <= first {
+                        break;
+                    }
+                }
+            }
+            // A double jump's heights, and its attack: only once it's showing, from the frame after its first. Only the full hop's
+            // own rise is cut short by an early attack.
+            if double_on > 0 {
+                with_double(kit, base, double_on, &mut heights);
+            }
+            let first_attack = if double_on > 0 {
+                double_on + 1
+            } else if short {
+                kit.short_first_attack
+            } else {
+                kit.first_attack
+            };
+            let vk = Kit {
+                hop: if double_on > 0 { &heights } else { base },
+                cut_rise: if short || double_on > 0 { &[] } else { kit.cut_rise },
+                first_attack,
+                ..*kit
+            };
+            let kit = &vk;
+            arc(kit, arc_x, arc_vx, from, base_y, before, stick, stick_from, double_on, &mut path);
+            for attack_on in attack_from.max(from).max(kit.first_attack)..=kit.hop.len() as u32 {
                 if first_box_on(attack_on) > horizon && earliest_window != u32::MAX {
                     break; // this attack and every later one come out after the target has landed
                 }
                 let t = try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, target, &bounds);
-                let candidate =
-                    |hit_on, hit_frame, margin| Plan { jump_on, run, stick, attack_on, hit_on, hit_frame, margin, robust: false, deep: false };
+                let candidate = |hit_on, hit_frame, margin| Plan {
+                    jump_on, run, short, double_on, stick, attack_on, hit_on, hit_frame, margin, robust: false, deep: false,
+                };
                 if t.window_on < earliest_window {
                     earliest_window = t.window_on;
                     soonest = Some(candidate(t.window_on, 0, f32::NEG_INFINITY));
@@ -618,6 +771,8 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
                         }
                     }
                 }
+            }
+            }
             }
         }
     }
@@ -656,7 +811,7 @@ pub fn fall_step(vy: f32, gravity: f32, fall_cap: f32) -> f32 {
 /// tests to check).
 pub fn path(kit: &Kit, x: f32, vx: f32, from: u32, base_y: f32, stick: i8) -> Vec<(f32, f32)> {
     let mut out = Vec::new();
-    arc(kit, x, vx, from, base_y, stick, stick, from, &mut out);
+    arc(kit, x, vx, from, base_y, stick, stick, from, 0, &mut out);
     out
 }
 
@@ -771,7 +926,7 @@ mod tests {
 
     fn arc_first(kit: &Kit, x: f32, vx: f32) -> f32 {
         let mut out = Vec::new();
-        arc(kit, x, vx, 1, 0.0, 0, 0, STICK_FROM, &mut out);
+        arc(kit, x, vx, 1, 0.0, 0, 0, STICK_FROM, 0, &mut out);
         out[0].0 - x
     }
 
@@ -899,7 +1054,7 @@ mod tests {
             hop.push(y);
         }
         let zelda = Kit { hop: &hop, cut_rise: &[], first_attack: 1, ..kit() };
-        let partner = Partner::Airborne { x: 0.0, vx: 0.0, airborne: 1, base_y: 30.0, stick_now: 0, attacking_since: None };
+        let partner = Partner::Airborne { x: 0.0, vx: 0.0, airborne: 1, base_y: 30.0, stick_now: 0, attacking_since: None, double_from: 0, double_near: 0 };
         let target = vec![(-14.0, 20.0); 80];
         let p = plan(&zelda, partner, -1.0, &at(&target, None), 1).unwrap();
         assert!(p.miss.is_none(), "{p:?}");
@@ -948,7 +1103,7 @@ mod tests {
     #[test]
     fn airborne_attacks_wait_for_the_reaction_and_the_frame_already_set() {
         let target = vec![(-14.0, 20.0); 120];
-        let partner = Partner::Airborne { x: 0.0, vx: 0.0, airborne: 5, base_y: 0.0, stick_now: 0, attacking_since: None };
+        let partner = Partner::Airborne { x: 0.0, vx: 0.0, airborne: 5, base_y: 0.0, stick_now: 0, attacking_since: None, double_from: 0, double_near: 0 };
         let p = plan(&kit(), partner, -1.0, &at(&target, None), 1).unwrap();
         assert!(p.plan.attack_on >= 7, "{p:?}");
     }
@@ -959,6 +1114,146 @@ mod tests {
         target.extend(vec![(-14.0, 0.0); 40]);
         let p = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&target, Some(6)), 1).unwrap();
         assert!(matches!(p.miss, Some(Miss::TooLate(_))), "{p:?}");
+    }
+
+    #[test]
+    fn the_short_hop_is_free_fall_as_on_the_switch() {
+        // Logged: 1.4356 up on airborne frame 1, then 0.071 less each frame, falling at most 1.35.
+        let (mut y, mut vy) = (0.0f32, 1.4356f32 + 0.071);
+        for (n, logged) in ZELDA_SHORT_HOP.iter().enumerate() {
+            vy = fall_step(vy, 0.071, 1.35);
+            y += vy;
+            assert!((y - logged).abs() < 0.002, "airborne {}: {y} against {logged}", n + 1);
+        }
+    }
+
+    #[test]
+    fn a_double_jump_rises_as_on_the_switch() {
+        // Switch, runs/c1 case 32: a full hop, a double jump published on its airborne frame 21, showing on 23.
+        let mut heights = Vec::new();
+        with_double(&kit(), &ZELDA_FULL_HOP, 23, &mut heights);
+        assert_eq!(&heights[..23], &ZELDA_FULL_HOP[..23]);
+        for (n, logged) in [(24, 33.5958), (25, 35.6059), (26, 37.5450), (40, 57.2378), (53, 63.0634), (72, 49.9938), (73, 48.6438), (80, 39.1938)] {
+            assert!((heights[n - 1] - logged).abs() < 0.003, "airborne {n}: {} against {logged}", heights[n - 1]);
+        }
+        assert!(*heights.last().unwrap() >= 0.0 && heights.last().unwrap() - 1.35 < 0.0, "it lands on the frame after the last");
+    }
+
+    #[test]
+    fn a_double_jump_sets_the_speed_across_as_on_the_switch() {
+        // runs/c1 case 35: from x 70 facing left, drift forward from airborne frame 6, the double jump showing on 23.
+        let zelda = kit();
+        let mut heights = Vec::new();
+        with_double(&zelda, &ZELDA_FULL_HOP, 23, &mut heights);
+        let dj = Kit { hop: &heights, ..zelda };
+        let mut out = Vec::new();
+        let before = arc(&dj, 70.0, 0.0, 1, 0.0, 0, -1, 6, 23, &mut out);
+        assert!((before + 1.092).abs() < 1e-4, "{before}");
+        for (n, logged) in [(15, 66.425), (22, 60.068), (23, 58.976), (24, 58.011), (25, 56.981), (26, 55.889), (27, 54.797)] {
+            assert!((out[n - 1].0 - logged).abs() < 0.002, "airborne {n}: {} against {logged}", out[n - 1].0);
+        }
+    }
+
+    fn landing_low(height: f32, frames: usize) -> Vec<(f32, f32)> {
+        let mut target = vec![(-14.0, height); frames];
+        target.extend(vec![(-14.0, 0.0); 40]);
+        target
+    }
+
+    #[test]
+    fn it_short_hops_only_when_no_full_hop_reaches() {
+        // Low and landing soon: a full hop rises past it, and comes down too late.
+        let target = landing_low(2.0, 25);
+        let full = plan(&Kit { allow: Jumps::Full, ..kit() }, Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&target, Some(25)), 1).unwrap();
+        assert!(full.miss.is_some(), "{full:?}");
+        let p = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&target, Some(25)), 1).unwrap();
+        assert!(p.miss.is_none() && p.plan.short && p.plan.double_on == 0, "{p:?}");
+        // Within a full hop's reach, it full hops as before.
+        let near = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+        let p = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&near, None), 1).unwrap();
+        assert!(p.miss.is_none() && !p.plan.short && p.plan.double_on == 0, "{p:?}");
+    }
+
+    #[test]
+    fn it_double_jumps_to_a_target_too_high_for_a_full_hop() {
+        let high = vec![(-14.0, 45.0); 120];
+        let full = plan(&Kit { allow: Jumps::Full, ..kit() }, Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&high, None), 1).unwrap();
+        assert!(matches!(full.miss, Some(Miss::OutOfReach(_))), "{full:?}");
+        let p = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&high, None), 1).unwrap();
+        assert!(p.miss.is_none() && p.plan.double_on >= ZELDA_KIT.double_after_full && !p.plan.short, "{p:?}");
+        assert!(p.plan.attack_on > p.plan.double_on, "{p:?}");
+        assert_eq!(p.plan.jump_on, 1, "a double jump from the ground jumps straight away: {p:?}");
+    }
+
+    #[test]
+    fn a_double_jump_against_the_stick_turns_its_speed_as_on_the_switch() {
+        // Switch 2, runs h1 case 107: drifting forward at 1.092 facing left, the stick back at the double jump (on 23). That frame
+        // moves 1.027 forward, then 0.965, 1.03 and 1.092 back; she keeps facing left. With the stick neutral (case 106): 1.086, then 0.
+        let zelda = kit();
+        let mut heights = Vec::new();
+        with_double(&zelda, &ZELDA_FULL_HOP, 23, &mut heights);
+        let dj = Kit { hop: &heights, ..zelda };
+        let mut out = Vec::new();
+        // Airborne 22 still forward (left), the stick back (right) from 23.
+        let moved = |out: &Vec<(f32, f32)>| out.windows(2).map(|w| w[1].0 - w[0].0).take(5).collect::<Vec<f32>>();
+        arc(&dj, 70.0, -1.092, 22, 0.0, -1, 1, 23, 23, &mut out);
+        let got = moved(&out);
+        for (got, logged) in got.iter().zip([-1.027, 0.965, 1.03, 1.092, 1.092]) {
+            assert!((got - logged).abs() < 0.002, "back: {got} against {logged}");
+        }
+        arc(&dj, 70.0, -1.092, 22, 0.0, -1, 0, 23, 23, &mut out);
+        let got = moved(&out);
+        for (got, logged) in got.iter().zip([-1.086, 0.0, 0.0, 0.0, 0.0]) {
+            assert!((got - logged).abs() < 0.002, "neutral: {got} against {logged}");
+        }
+    }
+
+    #[test]
+    fn a_forced_double_jump_reaches_a_low_target_from_a_short_hop() {
+        // Low and soon: a full hop's double jump is already far above it, a short hop's isn't.
+        let target = landing_low(8.0, 30);
+        let p = plan(&Kit { allow: Jumps::Double, ..kit() }, Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&target, Some(30)), 1).unwrap();
+        assert!(p.miss.is_none() && p.plan.short && p.plan.double_on >= ZELDA_KIT.double_after_short, "{p:?}");
+    }
+
+    #[test]
+    fn the_jump_row_forces_its_jump() {
+        let near = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+        let short = plan(&Kit { allow: Jumps::Short, ..kit() }, Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&near, None), 1).unwrap();
+        assert!(short.plan.short && short.plan.double_on == 0, "{short:?}");
+        let double = plan(&Kit { allow: Jumps::Double, ..kit() }, Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&near, None), 1).unwrap();
+        assert!(double.miss.is_none() && double.plan.double_on > 0, "{double:?}");
+    }
+
+    #[test]
+    fn in_the_air_it_adds_a_double_jump_only_if_it_has_one() {
+        let high = vec![(-14.0, 45.0); 120];
+        let partner = |double_from| Partner::Airborne { x: 0.0, vx: 0.0, airborne: 6, base_y: 0.0, stick_now: 0, attacking_since: None, double_from, double_near: 0 };
+        let p = plan(&kit(), partner(ZELDA_KIT.double_after_full), -1.0, &at(&high, None), 1).unwrap();
+        assert!(p.miss.is_none() && p.plan.double_on >= 8, "{p:?}");
+        let used = plan(&kit(), partner(0), -1.0, &at(&high, None), 1).unwrap();
+        assert!(used.miss.is_some() && used.plan.double_on == 0, "{used:?}");
+        // Once it's under way, the plan goes on from the double jump's own heights.
+        let mut heights = Vec::new();
+        with_double(&kit(), &ZELDA_FULL_HOP, p.plan.double_on, &mut heights);
+        let dj = Kit { hop: &heights, cut_rise: &[], ..kit() };
+        let after = Partner::Airborne { x: 0.0, vx: 0.0, airborne: p.plan.double_on + 1, base_y: 0.0, stick_now: 0, attacking_since: None, double_from: 0, double_near: 0 };
+        let q = plan(&dj, after, -1.0, &at(&high, None), 1).unwrap();
+        assert!(q.miss.is_none() && q.plan.double_on == 0, "{q:?}");
+    }
+
+    #[test]
+    fn planning_again_keeps_to_the_double_jump_planned() {
+        // The same high target, planned again a frame later with the double jump already planned: only frames near it are tried,
+        // and one is found.
+        let high = vec![(-14.0, 45.0); 120];
+        let at_frame = |airborne, double_near| Partner::Airborne {
+            x: 0.0, vx: 0.0, airborne, base_y: 0.0, stick_now: 0, attacking_since: None, double_from: 5, double_near,
+        };
+        let p = plan(&kit(), at_frame(6, 0), -1.0, &at(&high, None), 1).unwrap();
+        let again = at_frame(7, p.plan.double_on);
+        let q = plan(&kit(), again, -1.0, &at(&high[1..], None), 1).unwrap();
+        assert!(q.miss.is_none() && q.plan.double_on.abs_diff(p.plan.double_on) <= DOUBLE_NEAR, "{p:?} then {q:?}");
     }
 
     #[test]

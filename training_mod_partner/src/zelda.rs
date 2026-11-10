@@ -21,6 +21,17 @@ pub const ZELDA_FULL_HOP: [f32; 56] = [
     10.6321, 9.2821, 7.9321, 6.5821, 5.2321, 3.8821, 2.5321, 1.1821,
 ];
 
+/// Zelda's short hop the same way (1 to 41): the jump button pressed for one frame. Unlike the full hop it's free fall from the
+/// first frame: 1.4356 up, then 0.071 less each frame. Switch, 13.0.5 (`.lab/partner/starts/runs/c1`, case 30, 3 repeats alike).
+pub const ZELDA_SHORT_HOP: [f32; 41] = [
+    1.4356, 2.8002, 4.0937, 5.3163, 6.4679, 7.5485, 8.5581, 9.4967,
+    10.3642, 11.1608, 11.8864, 12.5410, 13.1246, 13.6371, 14.0787, 14.4493,
+    14.7489, 14.9775, 15.1350, 15.2216, 15.2372, 15.1818, 15.0554, 14.8580,
+    14.5895, 14.2501, 13.8397, 13.3583, 12.8059, 12.1824, 11.4880, 10.7226,
+    9.8862, 8.9788, 8.0004, 6.9509, 5.8305, 4.6391, 3.3767, 2.0433,
+    0.6933,
+];
+
 /// Zelda's forward air on 13.0.5: each hitbox by attack frame (the attack's first frame is 1), with its offset from her
 /// position (forward, up), radius, damage, and knockback growth and base. Id 0 is the 20% sweet spot, on frame 6 only.
 pub const ZELDA_FAIR: [Hitbox; 16] = [
@@ -44,9 +55,26 @@ pub const ZELDA_FAIR: [Hitbox; 16] = [
 
 /// Her forward air from a full hop, for the return. An attack showing on airborne frame 2 or 3 cuts the hop's rise short; from
 /// 4 on it doesn't (Switch, 13.0.5: heights to within 0.02). One on frame 1 wasn't measured, so it isn't planned.
+///
+/// The short hop and the double jump (Switch, 13.0.5: `runs/c1` cases 30 to 35 on Switch 1, `runs/h1` cases 93 to 110 on Switch 2,
+/// each three times alike):
+/// - a forward air leaves a short hop's heights as they are from its first airborne frame on, and a double jump's from the frame
+///   after the double jump shows;
+/// - the double jump rises 2.0811 on the frame after it shows, losing her `air_accel_y`, 0.071, each frame, within 0.0013 to
+///   landing. It shows two frames after its press, from airborne frame 5 of a full hop and 2 of a short hop;
+/// - on the frame it shows her speed across is set to 0.9 along the stick (her `jump_aerial_speed_x_mul`), 0 with it neutral and
+///   0.9 the other way with it back, without turning her round; drift goes on from the next;
+/// - a short hop from a walk leaves with the full hop's speed.
 pub const ZELDA_KIT: Kit<'static> = Kit {
     jump_squat: ZELDA_JUMP_SQUAT,
     hop: &ZELDA_FULL_HOP,
+    short_hop: &ZELDA_SHORT_HOP,
+    double_rise: 2.0811,
+    air_gravity: 0.071,
+    double_speed: 0.9,
+    double_after_full: 5,
+    double_after_short: 2,
+    allow: crate::plan::Jumps::Auto,
     boxes: &ZELDA_FAIR,
     drift: ZELDA_DRIFT,
     wanted_below: 10.0,
@@ -54,6 +82,7 @@ pub const ZELDA_KIT: Kit<'static> = Kit {
     gravity: 0.0725,
     fall_cap: 1.35,
     first_attack: 2,
+    short_first_attack: 1,
     ground_brake: 0.116,
     jump_keeps: 0.7,
     turn_brake: 0.088,

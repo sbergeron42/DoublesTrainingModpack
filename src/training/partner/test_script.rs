@@ -31,7 +31,7 @@ use smash::lib::lua_const::*;
 use training_mod_sync::*;
 
 use crate::common::consts::{
-    Delay, PartnerFighter, PartnerPositioning, PartnerPummels, PartnerStimulus, PartnerTakeover, PartnerThrow, SaveStateSlot,
+    Delay, PartnerFighter, PartnerJump, PartnerPositioning, PartnerPummels, PartnerStimulus, PartnerTakeover, PartnerThrow, SaveStateSlot,
 };
 use crate::common::input::{Buttons, Controller, MappedInputs};
 use crate::common::menu::QUICK_MENU_ACTIVE;
@@ -70,7 +70,7 @@ const TILT_STICK: i32 = 70;
 const FTILT_RUN_FRAMES: u32 = 200;
 
 /// In order, as Down selects them.
-const SCENARIOS: u32 = 24;
+const SCENARIOS: u32 = 25;
 const PRESS: u32 = 0; // one-frame jump presses, for the input delay
 const FAIR: u32 = 1; // full hop, forward air, drift forward
 const DRIFT_BACK_KIND: u32 = 2; // full hop, stick held back, forward air chosen by air_kind
@@ -95,6 +95,7 @@ const TWO_OPPONENT_SWEEP: u32 = 20; // Right: the return sweep's second table, f
 const START_CALIBRATION: u32 = 21; // Right: the walking, crouching, turning and in-air starts, each from a load (A lines)
 const STARTS_SWEEP: u32 = 22; // Right: At The Hit, the scripted P1, and the partner driven into each start until it's taken
 const BEHAVIOR_PROBE: u32 = 23; // Right turns on B lines: each CPU's status and AI mode, whenever they change
+const JUMP_ROW: u32 = 24; // Right steps the Return Jump row: Auto, Full Hop, Short Hop, Double Jump, Auto...
 
 // At The Hit has no reps to time the scripted P1 by: each cycle loads the save state, and P1 tilts this far in.
 const WATCH_CYCLE_FRAMES: u32 = 270;
@@ -354,6 +355,11 @@ enum Start {
     TurnBack { after: u32 },
     /// From standing, the stick at full for `run` frames, forward or `back`, then full hop, with the stick held on from then if `hold`.
     RunJump { back: bool, run: u32, hold: bool },
+    /// A full hop (or a short hop), drifting forward from frame 8 until `drift_until`, then a double jump pressed on `double_at` with the
+    /// stick from then on at `stick` along the facing (1 forward, 0 neutral, -1 back), and an optional forward air.
+    Double { short: bool, drift_until: u32, double_at: u32, stick: i32, fair_at: Option<u32> },
+    /// Walk forward as `Walk` does, then a short hop.
+    WalkShort { stick: i32 },
 }
 
 const CALIB_WALK_FRAMES: u32 = 45;
@@ -361,7 +367,7 @@ const CALIB_CASE_FRAMES: u32 = 190;
 const CALIB_SETTLE: u32 = 40;
 const CALIB_REPEATS: u32 = 3;
 const CALIB_RAMP: i32 = 5;
-const CALIB_CASES: [Start; 93] = [
+const CALIB_CASES: [Start; 111] = [
     Start::Walk { stick: 40, wait: 0 },
     Start::Walk { stick: 70, wait: 0 },
     Start::Walk { stick: 100, wait: 0 },
@@ -455,9 +461,35 @@ const CALIB_CASES: [Start; 93] = [
     Start::RunJump { back: true, run: 8, hold: true },
     Start::RunJump { back: true, run: 10, hold: true },
     Start::RunJump { back: true, run: 15, hold: true },
+    // For the return's short hop and double jump: what runs/c1 left unmeasured. A press on t shows on t + 2, airborne frame t - 2.
+    // How early a double jump can come: after a full hop (its jump held through t = 5), showing on airborne 5, 7, 10.
+    Start::Double { short: false, drift_until: 0, double_at: 7, stick: 0, fair_at: None },
+    Start::Double { short: false, drift_until: 0, double_at: 9, stick: 0, fair_at: None },
+    Start::Double { short: false, drift_until: 0, double_at: 12, stick: 0, fair_at: None },
+    // After a short hop, showing on airborne 2, 4, 8.
+    Start::Double { short: true, drift_until: 0, double_at: 4, stick: 0, fair_at: None },
+    Start::Double { short: true, drift_until: 0, double_at: 6, stick: 0, fair_at: None },
+    Start::Double { short: true, drift_until: 0, double_at: 10, stick: 0, fair_at: None },
+    // A forward air 1, 2 and 4 frames after the double jump shows (on 23): does it change the rise?
+    Start::Double { short: false, drift_until: 0, double_at: 25, stick: 0, fair_at: Some(26) },
+    Start::Double { short: false, drift_until: 0, double_at: 25, stick: 0, fair_at: Some(27) },
+    Start::Double { short: false, drift_until: 0, double_at: 25, stick: 0, fair_at: Some(29) },
+    // A forward air showing on a short hop's airborne frames 1 to 4.
+    Start::Air { short: true, drift_until: 0, double_at: None, fair_at: Some(3) },
+    Start::Air { short: true, drift_until: 0, double_at: None, fair_at: Some(4) },
+    Start::Air { short: true, drift_until: 0, double_at: None, fair_at: Some(5) },
+    Start::Air { short: true, drift_until: 0, double_at: None, fair_at: Some(6) },
+    // The double jump's speed across: neutral while drifting forward, back while drifting forward (and the facing after), forward
+    // and back from still.
+    Start::Double { short: false, drift_until: 25, double_at: 25, stick: 0, fair_at: None },
+    Start::Double { short: false, drift_until: 25, double_at: 25, stick: -1, fair_at: None },
+    Start::Double { short: false, drift_until: 0, double_at: 25, stick: 1, fair_at: None },
+    Start::Double { short: false, drift_until: 0, double_at: 25, stick: -1, fair_at: None },
+    // A short hop's takeoff from a walk: does it keep the speed a full hop does?
+    Start::WalkShort { stick: 127 },
 ];
-// The cases run: the ones before this were measured by runs c1 and c2.
-const CALIB_FROM: u32 = 57;
+// The cases run: the ones before this were measured by runs c1 to c3.
+const CALIB_FROM: u32 = 93;
 
 /// A case's input `t` frames after it settled, with the facing it started with.
 fn calib_input(case: Start, t: u32, lr: i32) -> (MappedInputs, Option<i32>) {
@@ -547,6 +579,34 @@ fn calib_input(case: Start, t: u32, lr: i32) -> (MappedInputs, Option<i32>) {
                 buttons = Buttons::from_bits_truncate(ATTACK.bits() | buttons.bits());
             }
             (inputs(buttons, stick), fair_at.map(|_| fair))
+        }
+        Start::Double { short, drift_until, double_at, stick, fair_at } => {
+            let x = if t >= double_at { lr * STICK * stick } else if t >= 8 && t < drift_until { lr * STICK } else { 0 };
+            let mut buttons = if short {
+                if t == 0 {
+                    JUMP
+                } else {
+                    NEUTRAL
+                }
+            } else {
+                hold(0)
+            };
+            if t == double_at {
+                buttons = JUMP;
+            }
+            if fair_at == Some(t) {
+                buttons = Buttons::from_bits_truncate(ATTACK.bits() | buttons.bits());
+            }
+            (inputs(buttons, x), fair_at.map(|_| fair))
+        }
+        Start::WalkShort { stick } => {
+            if t < CALIB_WALK_FRAMES {
+                (inputs(NEUTRAL, lr * stick.min((t as i32 + 1) * CALIB_RAMP)), None)
+            } else if t == CALIB_WALK_FRAMES {
+                (inputs(JUMP, 0), None)
+            } else {
+                (inputs(NEUTRAL, 0), None)
+            }
         }
     }
 }
@@ -658,6 +718,18 @@ const PRE_ROLL_FROM: u32 = 40;
 const PRE_ROLL_TO: u32 = LAUNCH_AT + 45;
 // The first step to run: the earlier ones were run by an earlier sweep, when this is above 0.
 const STARTS_FROM: u32 = 0;
+// Or only these steps, in this order (their numbers in `start_case`, which their reps are tagged by), when not empty.
+// For the short hop and double jump: walking, crouching, turning, in the air (after a full hop, a short hop and a double jump), and
+// too far for a jump from where she stands. 146 cycles.
+const STARTS_PICK: &[u32] = &[0, 3, 4, 10, 5, 6, 7, 25, 26, 27, 28];
+
+fn start_id(step: u32) -> Option<u32> {
+    if STARTS_PICK.is_empty() {
+        Some(step + STARTS_FROM)
+    } else {
+        STARTS_PICK.get(step as usize).copied()
+    }
+}
 
 /// A step of the starts sweep at cycle `phase` of it: what the partner does, the slot, and how many cycles the step is.
 /// Slot 1 has Zelda facing you; slot 2 facing away, for her to turn around.
@@ -665,7 +737,7 @@ fn start_case(step: u32, phase: u32) -> Option<(PreRoll, SaveStateSlot, u32)> {
     use SaveStateSlot as Slot;
     let toward = -STICK; // the slots have you to her left
     let p = phase % 10;
-    Some(match step + STARTS_FROM {
+    Some(match start_id(step)? {
         0 => (PreRoll::Walk { stick: toward, from: LAUNCH_AT - 15 - p * 3 }, Slot::S1, 20),
         1 => (PreRoll::Walk { stick: -70, from: LAUNCH_AT - 15 - p * 3 }, Slot::S1, 20),
         2 => (PreRoll::Walk { stick: STICK, from: LAUNCH_AT - 30 }, Slot::S1, 5),
@@ -814,7 +886,7 @@ fn watch_sweep() {
                     (PartnerStimulus::MOVE_START, Delay::D15, SaveStateSlot::S1)
                 }
             };
-            rep::set_tag(step + if STARTS_SWEEPING.load(Relaxed) { 51 + STARTS_FROM } else { 41 });
+            rep::set_tag(if STARTS_SWEEPING.load(Relaxed) { start_id(step).map_or(51, |id| id + 51) } else { step + 41 });
             let mut menu = lock_write(&MENU);
             menu.partner_stimulus = stimulus;
             menu.partner_reaction = reaction;
@@ -925,6 +997,15 @@ fn handle_dpad(p1: &Controller, frame: u32) {
             PartnerTakeover::AT_THE_HIT
         };
         keep_line(format!("K f={} takeover={}", frame, menu.partner_takeover));
+    } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == JUMP_ROW {
+        let mut menu = lock_write(&MENU);
+        menu.partner_jump = match menu.partner_jump {
+            PartnerJump::AUTO => PartnerJump::FULL_HOP,
+            PartnerJump::FULL_HOP => PartnerJump::SHORT_HOP,
+            PartnerJump::SHORT_HOP => PartnerJump::DOUBLE_JUMP,
+            _ => PartnerJump::AUTO,
+        };
+        keep_line(format!("K f={} jump={}", frame, menu.partner_jump));
     } else if p1.just_down.dpad_right() && [RETURN_SWEEP, TWO_OPPONENT_SWEEP].contains(&SCENARIO.load(Relaxed)) {
         SWEEP_TABLE.store((SCENARIO.load(Relaxed) == TWO_OPPONENT_SWEEP) as u32, Relaxed);
         P1_SCRIPTED.store(true, Relaxed);

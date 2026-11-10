@@ -872,6 +872,17 @@ byteflags! {
 
 impl_submenutrait!(PartnerStimulus);
 
+byteflags! {
+    pub struct PartnerJump {
+        pub AUTO = "Auto",
+        pub FULL_HOP = "Full Hop",
+        pub SHORT_HOP = "Short Hop",
+        pub DOUBLE_JUMP = "Double Jump",
+    }
+}
+
+impl_submenutrait!(PartnerJump);
+
 // TODO!() Is this redundant with OnOff?
 byteflags! {
     pub struct BoolFlag {
