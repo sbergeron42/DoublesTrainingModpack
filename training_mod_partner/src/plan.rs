@@ -1,6 +1,6 @@
 //! The return's plan: when the partner jumps, which way it drifts and when it attacks, so a wanted hitbox meets a launched
-//! target before anything stronger does, and sends it the way the partner faces (step 6 of SSBU Reversing Agent
-//! docs/DOUBLES_PRACTICE_PARTNER.md).
+//! target before any other box can, and sends it the way the move sends: ahead for a forward air, behind for a back air (step 6
+//! of SSBU Reversing Agent docs/DOUBLES_PRACTICE_PARTNER.md).
 //!
 //! Frames are counted from now, the frame the plan is made on, as the fighter hook sees them: offset d is frame now + d.
 //! An input published now is applied (by the control call) on now + 1, and what it changes shows from the frame after
@@ -14,8 +14,8 @@
 //!
 //! The target is a vertical capsule over its position (`Hurt`); a hitbox meets it when they overlap. The first attack frame
 //! that meets the target decides the hit, and of the boxes meeting it then, the lowest id wins (the game's rule). The plan
-//! is good if that box is a wanted one, the target is ahead of its centre along the partner's facing, and the hit replaces
-//! the target's launch.
+//! is good if that box is a wanted one, the target is past its centre the way the move sends (ahead of it along the partner's
+//! facing for a forward air, behind it for a back air), and the hit replaces the target's launch.
 //!
 //! A hit during hitstun replaces the launch only if the hitstun it gives is more than what's left; otherwise the old launch
 //! keeps its speed and is only bent a little (Switch, 13.0.5: 100 late hits with 21 frames of hitstun left, against 17 given,
@@ -115,6 +115,24 @@ pub enum Jumps {
     Double,
 }
 
+/// The attack the partner returns with: its hitboxes, which of them are wanted, and which way a hit sends the target.
+#[derive(Clone, Copy, Debug)]
+pub struct Move<'a> {
+    pub boxes: &'a [Hitbox],
+    /// The wanted boxes do at least `wanted_from` and less than `wanted_below`: the 4% late hit (0 to 10), or the 20% sweet spot
+    /// (10 and up).
+    pub wanted_from: f32,
+    pub wanted_below: f32,
+    /// 1 if a hit sends the target the way the partner faces (a forward air), -1 if behind it (a back air).
+    pub sends: f32,
+}
+
+impl Move<'_> {
+    pub fn wants(&self, b: &Hitbox) -> bool {
+        b.damage >= self.wanted_from && b.damage < self.wanted_below
+    }
+}
+
 /// The move and jump the partner returns with.
 #[derive(Clone, Copy, Debug)]
 pub struct Kit<'a> {
@@ -134,10 +152,8 @@ pub struct Kit<'a> {
     pub double_after_full: u32,
     pub double_after_short: u32,
     pub allow: Jumps,
-    pub boxes: &'a [Hitbox],
+    pub attack: Move<'a>,
     pub drift: Drift,
-    /// Hitboxes doing less damage than this are the ones wanted (the forward air's 4% late hit, not its 20% sweet spot).
-    pub wanted_below: f32,
     /// An attack starting early in the jump cuts its rise short: `(a, v)` means an attack showing on airborne frame a
     /// rises v on the next frame, then `gravity` less each frame, falling no faster than `fall_cap`. An attack starting
     /// after every `a` here leaves `hop` as it is.
@@ -457,12 +473,12 @@ struct Boxes {
 
 impl Boxes {
     fn new(kit: &Kit) -> Boxes {
-        let last = kit.boxes.iter().map(|b| b.frame).max().unwrap_or(0) as usize;
+        let last = kit.attack.boxes.iter().map(|b| b.frame).max().unwrap_or(0) as usize;
         let mut frames = vec![Vec::new(); last + 1];
-        for b in kit.boxes {
+        for b in kit.attack.boxes {
             frames[b.frame as usize].push(*b);
         }
-        let reach = kit.boxes.iter().map(|b| (b.forward * b.forward + b.up * b.up).sqrt() + b.radius).fold(0.0, f32::max);
+        let reach = kit.attack.boxes.iter().map(|b| (b.forward * b.forward + b.up * b.up).sqrt() + b.radius).fold(0.0, f32::max);
         let cut_hops = kit
             .cut_rise
             .iter()
@@ -575,9 +591,12 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
             }
         }
         let mut any = false;
-        // The lowest-id box meeting the target, and how far the stronger boxes stay clear.
-        let mut first: Option<(&Hitbox, f32, f32, usize)> = None; // the box, gap, how far the target is ahead of it, index
+        // The lowest-id box meeting the target, and how far the boxes that would win over every wanted one stay clear: an unwanted
+        // box with a lower id than they have (the forward air's sweet spot, against its late hit). For the sweet spot, the late
+        // boxes have higher ids and can't take the hit from it.
+        let mut first: Option<(&Hitbox, f32, f32, usize)> = None; // the box, gap, how far the target is past it the way it sends, index
         let mut unwanted_gap = f32::MAX;
+        let first_wanted = on_frame.iter().filter(|w| kit.attack.wants(w)).map(|w| w.id).min();
         for b in on_frame.iter() {
             any = true;
             window_on = window_on.min(offset);
@@ -589,13 +608,12 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
             let (tx, _) = target.path[ti];
             let hx = px + lr * b.forward;
             let g = target.gap(ti, hx, py + b.up, b.radius, bounds);
-            let wanted = b.damage < kit.wanted_below;
-            if !wanted {
+            if !kit.attack.wants(b) && first_wanted.map_or(true, |w| b.id < w) {
                 unwanted_gap = unwanted_gap.min(g);
             }
             closest = closest.min(g);
             if g <= 0.0 && first.map_or(true, |f| b.id < f.0.id) {
-                first = Some((b, g, (tx - hx) * lr, ti));
+                first = Some((b, g, (tx - hx) * lr * kit.attack.sends, ti));
             }
         }
         if !any {
@@ -605,11 +623,11 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
             let stun_left = target.stun.get(ti).copied().unwrap_or(0.0);
             let weakest = on_frame
                 .iter()
-                .filter(|w| w.damage < kit.wanted_below)
+                .filter(|w| kit.attack.wants(w))
                 .map(|w| hitstun(w, target.percent, target.weight))
                 .fold(hitstun(b, target.percent, target.weight), f32::min);
             let keeps_launch = !target.stun.is_empty() && weakest < stun_left + STUN_MARGIN;
-            let (kind, margin) = if b.damage >= kit.wanted_below {
+            let (kind, margin) = if !kit.attack.wants(b) {
                 (Hit::WrongHitbox, -unwanted_gap)
             } else if ahead <= 0.0 || keeps_launch {
                 (Hit::WrongWay, ahead.min(0.0))
@@ -744,7 +762,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
             (0..=0, next, x, vx, base_y, attack_from, stick_now, (next + 1).max(STICK_FROM), double_from, double_near)
         }
     };
-    let first_hit_frame = kit.boxes.iter().map(|b| b.frame).min().unwrap_or(1);
+    let first_hit_frame = kit.attack.boxes.iter().map(|b| b.frame).min().unwrap_or(1);
     // The last offset the target can be hit on: the frame before it lands, or the end of its predicted flight.
     let horizon = lands.unwrap_or(target.path.len()) as u32;
     // A run comes after every jump from where it is, so one is only planned when those can't reach. Dashing the other way needs no turn first.
@@ -1407,5 +1425,57 @@ mod tests {
         let target = vec![(-14.0, 120.0); 120];
         let p = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&target, None), 1).unwrap();
         assert!(matches!(p.miss, Some(Miss::OutOfReach(_))), "{p:?}");
+    }
+    fn with(attack: Move<'static>) -> Kit<'static> {
+        Kit { attack, ..kit() }
+    }
+
+    #[test]
+    fn a_back_air_hits_a_target_behind_her_and_sends_it_further_back() {
+        // Facing right, the target hangs 14 behind her at the height of airborne frame 13: the forward air's case, mirrored.
+        let target = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+        let p = plan(&with(BAIR_LATE), Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&target, None), 1).unwrap();
+        assert!(p.miss.is_none() && (6..=10).contains(&p.plan.hit_frame) && p.plan.margin > 0.0, "{p:?}");
+    }
+
+    #[test]
+    fn a_back_air_facing_the_target_does_not_return_it() {
+        let target = vec![(14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+        let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(BAIR_LATE) };
+        let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&target, None), 1).unwrap();
+        assert!(p.miss.is_some(), "{p:?}");
+    }
+
+    #[test]
+    fn the_sweet_spot_is_planned_on_its_one_frame() {
+        // Targets hanging in front at a few heights and distances: every sweet spot plan hits on frame 6, and its margin isn't held
+        // down by the late boxes around it, which can't take the hit from it.
+        let mut planned = 0;
+        for n in [10usize, 13, 16, 20] {
+            for ahead in [10.0f32, 12.0, 14.0, 16.0] {
+                let target = vec![(-ahead, ZELDA_FULL_HOP[n - 1] + 2.0); 80];
+                for attack in [FAIR_SWEET, FAIR_LATE] {
+                    let lr = -1.0;
+                    let Some(p) = plan(&with(attack), Partner::Standing { x: 0.0, y: 0.0 }, lr, &at(&target, None), 1) else { continue };
+                    if p.miss.is_none() && attack.wanted_from > 0.0 {
+                        planned += 1;
+                        assert_eq!(p.plan.hit_frame, 6, "{p:?}");
+                        assert!(p.plan.margin > 0.0, "{p:?}");
+                    }
+                }
+            }
+        }
+        assert!(planned > 0);
+    }
+
+    #[test]
+    fn the_late_hit_still_keeps_clear_of_the_sweet_spot() {
+        // The sweet spot has the lowest id: a late hit planned on frame 6 has to keep it clear.
+        let target = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+        let p = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&target, None), 1).unwrap();
+        assert!(p.miss.is_none() && p.plan.hit_frame >= 6, "{p:?}");
+        let b0 = ZELDA_FAIR.iter().find(|b| b.id == 0).unwrap();
+        assert!(!FAIR_LATE.wants(b0) && FAIR_SWEET.wants(b0));
+        assert!(ZELDA_FAIR.iter().filter(|b| b.id != 0).all(|b| FAIR_LATE.wants(b) && !FAIR_SWEET.wants(b)));
     }
 }

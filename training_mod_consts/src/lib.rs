@@ -115,6 +115,8 @@ pub struct TrainingModpackMenu {
     pub partner_reaction: Delay,
     // Added after the beta: a settings file without it loads with the default (the struct's serde(default)).
     pub partner_jump: PartnerJump,
+    // Added after the Return Jump row, under its own key: a settings file without it loads with Auto.
+    pub partner_move: PartnerMove,
     #[serde(default)]
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
 }
@@ -258,6 +260,7 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_stimulus: PartnerStimulus::MOVE_START,
     partner_reaction: Delay::D15,
     partner_jump: PartnerJump::AUTO,
+    partner_move: PartnerMove::AUTO,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
 };
 
@@ -1206,6 +1209,13 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         "Return Jump",
         "partner_jump",
         "Return Jump (Return): How the partner jumps for the return. Auto: a full hop, or if none reaches, a short hop, a run first,\nor a double jump. Full Hop, Short Hop, Double Jump: only that, even when it can't reach.",
+        ToggleSingle,
+        false,
+    ));
+    partner_tab_submenus.push(PartnerMove::to_submenu(
+        "Return Move",
+        "partner_move",
+        "Return Move (Return): What the partner hits with. Auto: the late forward air facing you, the late back air facing away.\nForward Air, Back Air: the late hit only, turning first if needed. Sweet Spot: the 20% kick, on its first frame.",
         ToggleSingle,
         false,
     ));

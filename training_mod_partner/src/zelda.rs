@@ -1,7 +1,8 @@
-//! Zelda's measured kit for the return: her full hop, her forward air's hitboxes and her air drift. All of it is from 13.0.5
-//! hardware (SSBU Reversing Agent docs/PARTNER_CAPTURE.md); the mod reads her drift from her fighter params instead.
+//! Zelda's measured kit for the return: her full hop, her forward and back airs' hitboxes and her air drift. All of it is from
+//! 13.0.5 hardware (SSBU Reversing Agent docs/PARTNER_CAPTURE.md and docs/PARTNER_MOVE.md); the mod reads her drift from her
+//! fighter params instead.
 
-use crate::plan::{Drift, Hitbox, Kit};
+use crate::plan::{Drift, Hitbox, Kit, Move};
 
 /// Jump squat frames before a jump leaves the ground.
 pub const ZELDA_JUMP_SQUAT: u32 = 3;
@@ -53,6 +54,41 @@ pub const ZELDA_FAIR: [Hitbox; 16] = [
     Hitbox { frame: 10, id: 3, forward: 11.735, up: 4.196, radius: 5.00, damage: 4.0, kbg: 96.0, bkb: 5.0 },
 ];
 
+/// Zelda's back air on 13.0.5, the same way: frames from the attack's first (its motion's frame 5 is attack frame 6), offsets
+/// with + toward where she faces, so its boxes are behind her. Id 0 is the 20% sweet spot, on frame 6 only. Switch 1, 2026-11-11:
+/// 62 of 62 reps alike (SSBU Reversing Agent docs/PARTNER_MOVE.md).
+pub const ZELDA_BAIR: [Hitbox; 16] = [
+    Hitbox { frame: 6, id: 0, forward: -10.767, up: 4.268, radius: 2.20, damage: 20.0, kbg: 96.0, bkb: 30.0 },
+    Hitbox { frame: 6, id: 1, forward: -4.523, up: 4.989, radius: 4.00, damage: 4.0, kbg: 80.0, bkb: 5.0 },
+    Hitbox { frame: 6, id: 2, forward: -0.282, up: 4.706, radius: 4.50, damage: 4.0, kbg: 80.0, bkb: 5.0 },
+    Hitbox { frame: 6, id: 3, forward: -10.544, up: 4.442, radius: 5.00, damage: 4.0, kbg: 96.0, bkb: 5.0 },
+    Hitbox { frame: 7, id: 1, forward: -4.616, up: 4.920, radius: 4.00, damage: 4.0, kbg: 80.0, bkb: 5.0 },
+    Hitbox { frame: 7, id: 2, forward: -0.430, up: 4.720, radius: 4.50, damage: 4.0, kbg: 80.0, bkb: 5.0 },
+    Hitbox { frame: 7, id: 3, forward: -10.642, up: 4.583, radius: 5.00, damage: 4.0, kbg: 96.0, bkb: 5.0 },
+    Hitbox { frame: 8, id: 1, forward: -4.646, up: 4.860, radius: 4.00, damage: 4.0, kbg: 80.0, bkb: 5.0 },
+    Hitbox { frame: 8, id: 2, forward: -0.555, up: 4.733, radius: 4.50, damage: 4.0, kbg: 80.0, bkb: 5.0 },
+    Hitbox { frame: 8, id: 3, forward: -10.640, up: 4.697, radius: 5.00, damage: 4.0, kbg: 96.0, bkb: 5.0 },
+    Hitbox { frame: 9, id: 1, forward: -4.670, up: 4.844, radius: 4.00, damage: 4.0, kbg: 80.0, bkb: 5.0 },
+    Hitbox { frame: 9, id: 2, forward: -0.640, up: 4.745, radius: 4.50, damage: 4.0, kbg: 80.0, bkb: 5.0 },
+    Hitbox { frame: 9, id: 3, forward: -10.639, up: 4.779, radius: 5.00, damage: 4.0, kbg: 96.0, bkb: 5.0 },
+    Hitbox { frame: 10, id: 1, forward: -4.678, up: 4.855, radius: 4.00, damage: 4.0, kbg: 80.0, bkb: 5.0 },
+    Hitbox { frame: 10, id: 2, forward: -0.669, up: 4.756, radius: 4.50, damage: 4.0, kbg: 80.0, bkb: 5.0 },
+    Hitbox { frame: 10, id: 3, forward: -10.638, up: 4.834, radius: 5.00, damage: 4.0, kbg: 96.0, bkb: 5.0 },
+];
+
+/// A sweet spot does this much or more; the late hits do less.
+pub const SWEET_DAMAGE: f32 = 10.0;
+
+/// The forward air's late hit: the 4% boxes, on frames 7 to 10, and on 6 where the sweet spot doesn't meet the target. It sends the
+/// way she faces.
+pub const FAIR_LATE: Move<'static> = Move { boxes: &ZELDA_FAIR, wanted_from: 0.0, wanted_below: SWEET_DAMAGE, sends: 1.0 };
+/// The forward air's 20% sweet spot, frame 6 only.
+pub const FAIR_SWEET: Move<'static> = Move { boxes: &ZELDA_FAIR, wanted_from: SWEET_DAMAGE, wanted_below: f32::MAX, sends: 1.0 };
+/// The back air's late hit. It sends behind her.
+pub const BAIR_LATE: Move<'static> = Move { boxes: &ZELDA_BAIR, wanted_from: 0.0, wanted_below: SWEET_DAMAGE, sends: -1.0 };
+/// The back air's sweet spot.
+pub const BAIR_SWEET: Move<'static> = Move { boxes: &ZELDA_BAIR, wanted_from: SWEET_DAMAGE, wanted_below: f32::MAX, sends: -1.0 };
+
 /// Her forward air from a full hop, for the return. An attack showing on airborne frame 2 or 3 cuts the hop's rise short; from
 /// 4 on it doesn't (Switch, 13.0.5: heights to within 0.02). One on frame 1 wasn't measured, so it isn't planned.
 ///
@@ -75,9 +111,8 @@ pub const ZELDA_KIT: Kit<'static> = Kit {
     double_after_full: 5,
     double_after_short: 2,
     allow: crate::plan::Jumps::Auto,
-    boxes: &ZELDA_FAIR,
+    attack: FAIR_LATE,
     drift: ZELDA_DRIFT,
-    wanted_below: 10.0,
     cut_rise: &[(2, 1.68), (3, 1.51)],
     gravity: 0.0725,
     fall_cap: 1.35,

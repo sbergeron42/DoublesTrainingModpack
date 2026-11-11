@@ -31,7 +31,7 @@ use smash::lib::lua_const::*;
 use training_mod_sync::*;
 
 use crate::common::consts::{
-    Delay, PartnerFighter, PartnerJump, PartnerPositioning, PartnerPummels, PartnerStimulus, PartnerTakeover, PartnerThrow, SaveStateSlot,
+    Delay, PartnerFighter, PartnerJump, PartnerMove, PartnerPositioning, PartnerPummels, PartnerStimulus, PartnerTakeover, PartnerThrow, SaveStateSlot,
 };
 use crate::common::input::{Buttons, Controller, MappedInputs};
 use crate::common::menu::QUICK_MENU_ACTIVE;
@@ -70,7 +70,7 @@ const TILT_STICK: i32 = 70;
 const FTILT_RUN_FRAMES: u32 = 200;
 
 /// In order, as Down selects them.
-const SCENARIOS: u32 = 25;
+const SCENARIOS: u32 = 28;
 const PRESS: u32 = 0; // one-frame jump presses, for the input delay
 const FAIR: u32 = 1; // full hop, forward air, drift forward
 const DRIFT_BACK_KIND: u32 = 2; // full hop, stick held back, forward air chosen by air_kind
@@ -96,6 +96,9 @@ const START_CALIBRATION: u32 = 21; // Right: the walking, crouching, turning and
 const STARTS_SWEEP: u32 = 22; // Right: At The Hit, the scripted P1, and the partner driven into each start until it's taken
 const BEHAVIOR_PROBE: u32 = 23; // Right turns on B lines: each CPU's status and AI mode, whenever they change
 const JUMP_ROW: u32 = 24; // Right steps the Return Jump row: Auto, Full Hop, Short Hop, Double Jump, Auto...
+const BAIR_STILL: u32 = 25; // full hop and back air with the stick neutral throughout: no drift (capturing it for the return)
+const REP_LOOP_BAIR_STILL: u32 = 26; // reps of that, with the drill log on
+const MOVE_ROW: u32 = 27; // Right steps the Return Move row: Auto, Forward Air, Back Air, Fair Sweet Spot, Bair Sweet Spot, Auto...
 
 // At The Hit has no reps to time the scripted P1 by: each cycle loads the save state, and P1 tilts this far in.
 const WATCH_CYCLE_FRAMES: u32 = 270;
@@ -204,6 +207,7 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
     let back = -forward;
     let jump_or_neutral = if f < JUMP_HOLD_FRAMES { JUMP } else { NEUTRAL };
     let fair = unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_F };
+    let bair = unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_B };
     match scenario {
         PRESS => {
             if f >= PRESS_EVERY * PRESSES {
@@ -236,6 +240,12 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
             (inputs(ATTACK, 0), Some(fair))
         } else {
             (inputs(jump_or_neutral, 0), Some(fair))
+        }),
+        // The same with air_kind making it the back air.
+        BAIR_STILL => Some(if f == ATTACK_FRAME {
+            (inputs(ATTACK, 0), Some(bair))
+        } else {
+            (inputs(jump_or_neutral, 0), Some(bair))
         }),
         DRIFT_BACK_KIND | DRIFT_BACK_PLAIN => {
             let stick = if f >= DRIFT_FROM { back } else { 0 };
@@ -1006,6 +1016,16 @@ fn handle_dpad(p1: &Controller, frame: u32) {
             _ => PartnerJump::AUTO,
         };
         keep_line(format!("K f={} jump={}", frame, menu.partner_jump));
+    } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == MOVE_ROW {
+        let mut menu = lock_write(&MENU);
+        menu.partner_move = match menu.partner_move {
+            PartnerMove::AUTO => PartnerMove::FORWARD_AIR,
+            PartnerMove::FORWARD_AIR => PartnerMove::BACK_AIR,
+            PartnerMove::BACK_AIR => PartnerMove::FAIR_SWEET_SPOT,
+            PartnerMove::FAIR_SWEET_SPOT => PartnerMove::BAIR_SWEET_SPOT,
+            _ => PartnerMove::AUTO,
+        };
+        keep_line(format!("K f={} move={}", frame, menu.partner_move));
     } else if p1.just_down.dpad_right() && [RETURN_SWEEP, TWO_OPPONENT_SWEEP].contains(&SCENARIO.load(Relaxed)) {
         SWEEP_TABLE.store((SCENARIO.load(Relaxed) == TWO_OPPONENT_SWEEP) as u32, Relaxed);
         P1_SCRIPTED.store(true, Relaxed);
@@ -1037,13 +1057,14 @@ fn handle_dpad(p1: &Controller, frame: u32) {
             set_owned(true);
         }
         let scenario = SCENARIO.load(Relaxed);
-        if [REP_LOOP_LOGGED, REP_LOOP_UNLOGGED, REP_LOOP_FTILT, REP_LOOP_FAIR_STILL].contains(&scenario) {
+        if [REP_LOOP_LOGGED, REP_LOOP_UNLOGGED, REP_LOOP_FTILT, REP_LOOP_FAIR_STILL, REP_LOOP_BAIR_STILL].contains(&scenario) {
             // A load trigger would cut every rep short. Opening the mod menu (D-pad Up + B) steps the trigger too.
             TRIGGER.store(NO_TRIGGER, Relaxed);
             rep::set_logging(scenario != REP_LOOP_UNLOGGED);
             let looped = match scenario {
                 REP_LOOP_FTILT => FTILT,
                 REP_LOOP_FAIR_STILL => FAIR_STILL,
+                REP_LOOP_BAIR_STILL => BAIR_STILL,
                 _ => FAIR,
             };
             LOOP_SCENARIO.store(looped, Relaxed);

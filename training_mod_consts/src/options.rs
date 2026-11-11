@@ -883,6 +883,18 @@ byteflags! {
 
 impl_submenutrait!(PartnerJump);
 
+byteflags! {
+    pub struct PartnerMove {
+        pub AUTO = "Auto",
+        pub FORWARD_AIR = "Forward Air",
+        pub BACK_AIR = "Back Air",
+        pub FAIR_SWEET_SPOT = "Fair Sweet Spot",
+        pub BAIR_SWEET_SPOT = "Bair Sweet Spot",
+    }
+}
+
+impl_submenutrait!(PartnerMove);
+
 // TODO!() Is this redundant with OnOff?
 byteflags! {
     pub struct BoolFlag {

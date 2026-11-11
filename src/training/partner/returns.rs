@@ -1,5 +1,7 @@
 //! The return (step 6 of SSBU Reversing Agent docs/DOUBLES_PRACTICE_PARTNER.md): you hit the opponent, and the partner
-//! full hops and lands its forward air's late hit, sending the opponent back toward you. Zelda only, for now.
+//! jumps and lands an aerial, sending the opponent back toward you. Zelda only, for now. The Return Move row picks the aerial and
+//! the hit: the late hit or the sweet spot, of the forward air (facing you) or the back air (facing away); Auto takes the late hit
+//! of whichever needs no turn.
 //!
 //! Each rep:
 //! 1. Wait for the stimulus the Reaction Stimulus row chose, on frame S. The partner's first input that isn't neutral is
@@ -9,7 +11,8 @@
 //!    partner goes with the closest attempt and the result says the miss was predicted.
 //! 3. Jump when the plan says. Once airborne, plan again every frame from where the partner really is, against the same
 //!    predicted flight, until the attack starts.
-//! 4. Report which hit landed, told by the damage it did (under 10% is the late hit), and which way the opponent went.
+//! 4. Report which hit landed, told by the damage it did (under 10% is the late hit, 10% and up the sweet spot), and which way the
+//!    opponent went.
 //!
 //! The target is whichever opponent the pass hits, found when it's hit: with two opponents, the nearest needn't be the one
 //! you're hitting.
@@ -33,7 +36,7 @@ use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
 use training_mod_partner::plan::{
-    fall_step, plan_costed, with_double, Capsule, Cost, Jumps, Kit, Miss, Partner, Plan, Target, DEFAULT_HURT,
+    fall_step, plan_costed, with_double, Capsule, Cost, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Target, DEFAULT_HURT,
     STICK_FROM,
 };
 use training_mod_partner::predict::{predict, Contact, Point};
@@ -55,7 +58,6 @@ const STICK: i8 = 127;
 // Held through the jump squat, for a full hop.
 const JUMP_HOLD_FRAMES: u32 = 6;
 // The forward air's late hit does 4%, its sweet spot 20%.
-const WANTED_BELOW: f32 = 10.0;
 // Enough of the flight for the plan: its longest wait and the hop.
 const PREDICT_FRAMES: usize = 150;
 // A pass that hasn't connected this long after the stimulus has missed: the partner goes anyway.
@@ -146,6 +148,9 @@ struct Rep {
     // The jumps the Return Jump row allows. Once the jump is under way: whether it's a short hop, the airborne frame its double
     // jump shows on (0 for none yet) and the stick it had, and the heights it's following when they aren't the full hop's.
     jumps: Jumps,
+    // The Return Move row, and the move this exchange plans with: the one it was taken for, or the last tried.
+    moves: PartnerMove,
+    attack: Move<'static>,
     short: bool,
     double_on: u32,
     double_stick: i8,
@@ -243,6 +248,8 @@ impl Rep {
             from_air: false,
             air_hop: Vec::new(),
             jumps: Jumps::Auto,
+            moves: PartnerMove::AUTO,
+            attack: FAIR_LATE,
             short: false,
             double_on: 0,
             double_stick: 0,
@@ -308,14 +315,14 @@ impl Rep {
     /// the heights it's following replace the hop; already in the air when taken, its own fall does. Nothing cuts those short, and
     /// after a double jump the attack comes after it.
     fn kit(&self) -> Kit<'_> {
-        let allow = self.jumps;
+        let (allow, attack) = (self.jumps, self.attack);
         if self.short || self.double_on > 0 {
             let first_attack = if self.from_air { 1 } else if self.short { KIT.short_first_attack } else { KIT.first_attack };
-            Kit { hop: &self.hop_table, cut_rise: &[], first_attack: first_attack.max(self.double_on + 1), allow, ..KIT }
+            Kit { hop: &self.hop_table, cut_rise: &[], first_attack: first_attack.max(self.double_on + 1), allow, attack, ..KIT }
         } else if self.from_air {
-            Kit { hop: &self.air_hop, cut_rise: &[], first_attack: 1, allow, ..KIT }
+            Kit { hop: &self.air_hop, cut_rise: &[], first_attack: 1, allow, attack, ..KIT }
         } else {
-            Kit { allow, ..KIT }
+            Kit { allow, attack, ..KIT }
         }
     }
 
@@ -416,6 +423,7 @@ pub fn begin() {
         PartnerJump::DOUBLE_JUMP => Jumps::Double,
         _ => Jumps::Auto,
     };
+    let moves = read_with(&MENU, |m| m.partner_move);
     if let Ok(mut r) = REP.lock() {
         let (mut path, mut stun) = (core::mem::take(&mut r.path), core::mem::take(&mut r.stun));
         let (mut shapes, scratch) = (core::mem::take(&mut r.shapes), core::mem::take(&mut r.scratch));
@@ -431,6 +439,7 @@ pub fn begin() {
         r.air_hop = air_hop;
         r.hop_table = hop_table;
         r.jumps = jumps;
+        r.moves = moves;
         r.stimulus = if stimulus == PartnerStimulus::empty() { PartnerStimulus::MOVE_START } else { stimulus };
         r.reaction = reaction.into_delay();
         r.planning = PLANNING.load(Relaxed);
@@ -601,8 +610,9 @@ fn outcome(r: &mut Rep) -> (&'static str, String) {
         _ => String::new(),
     };
     let (result, message) = if let Some((_, dealt)) = r.hit {
-        if dealt >= WANTED_BELOW {
-            ("wrong_hitbox", "Wrong hitbox: the sweet spot".to_string())
+        if dealt < r.attack.wanted_from || dealt >= r.attack.wanted_below {
+            let which = if dealt >= SWEET_DAMAGE { "the sweet spot" } else { "the late hit" };
+            ("wrong_hitbox", format!("Wrong hitbox: {}", which))
         } else {
             let toward = r.sent_x.map(|sx| (sx > 0.0) == (r.p1_x > r.target_x));
             let way = match toward {
@@ -610,7 +620,7 @@ fn outcome(r: &mut Rep) -> (&'static str, String) {
                 Some(false) => ", away from you",
                 None => "",
             };
-            ("hit", format!("Late hit{}{}", way, reacted))
+            ("hit", format!("{}{}{}", move_name(&r.attack).1, way, reacted))
         }
     } else if r.blind && !r.planning {
         ("unplanned", "Missed (planning off)".to_string())
@@ -630,7 +640,7 @@ fn outcome(r: &mut Rep) -> (&'static str, String) {
 /// Whether the target was down before the attack's last active frame showed. A target that lands after a miss is out of
 /// reach: on the Switch, Mario landed 7 frames after hits planned with 0.15 units to spare that missed.
 fn landed_first(r: &Rep) -> bool {
-    let last_box = KIT.boxes.iter().map(|b| b.frame).max().unwrap_or(0);
+    let last_box = r.attack.boxes.iter().map(|b| b.frame).max().unwrap_or(0);
     match (r.target_landed_at, r.attack_frame) {
         (Some(landed), Some(attack)) => landed <= attack + last_box,
         (Some(_), None) => true,
@@ -669,20 +679,25 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         r.status_at_hit = status;
     }
     let away = (r.p1_x - x) * lr <= 0.0;
+    let options = choices(r.moves, away);
+    // Every move the row allows needs a turn from here: in the air that won't change.
+    let wrong_round = options.iter().flatten().all(|&(_, turn)| turn);
     let Some(launched) = r.launch_final else {
         // A hit that doesn't launch gives nothing to plan on.
         let waited = now.wrapping_sub(contact);
         if waited > NO_LAUNCH_FRAMES {
             return Watched::Over("no_launch", String::new());
         }
-        hold(r, boma, now, status, away, waited <= HOLD_FOR_LAUNCH_FRAMES);
+        hold(r, boma, now, status, wrong_round, waited <= HOLD_FOR_LAUNCH_FRAMES);
         return Watched::Wait;
     };
     // Once hitstun is over the target can do anything, so the flight stops being worth planning on.
     let stun_left = r.stun.get(now.saturating_sub(launched) as usize).copied().unwrap_or(0.0);
     if stun_left <= 0.0 || r.target_landed_at.is_some() {
         let (result, message) = match r.busy_why {
-            "facing" => ("facing_away", "No return: facing away".to_string()),
+            // Facing the wrong way for every move the row allows: away from you for a forward air, toward you for a back air.
+            "facing" if away => ("facing_away", "No return: facing away".to_string()),
+            "facing" => ("facing_away", "No return: facing you".to_string()),
             "status" => ("busy", "No return: busy".to_string()),
             "plan" => ("no_plan", no_return(r.refused)),
             _ => ("no_window", "No return: too late".to_string()),
@@ -692,23 +707,24 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     let until_gate = r.gate().map_or(0, |gate| gate.saturating_sub(now + 1));
     let in_time = r.frames_left(now) >= MIN_RETURN_FRAMES + until_gate;
     if until_gate > 0 {
-        hold(r, boma, now, status, away, in_time);
+        hold(r, boma, now, status, wrong_round, in_time);
         return Watched::Wait;
     }
     r.status_decided = status;
     let Some(start) = can_start(boma, status, vy, vy_was) else {
         r.busy_frames += 1;
         r.busy_why = "status";
-        hold(r, boma, now, status, away, in_time);
+        hold(r, boma, now, status, wrong_round, in_time);
         return Watched::Wait;
     };
-    // The hit goes the way it's facing, which has to be toward you. On the ground, it can turn around first.
-    let turn = if away { frames_to_turn(start, status) } else { 0 };
-    if away && turn == 0 {
+    // A forward air sends the way it faces, a back air behind it: either way, toward you. On the ground, it can turn around first.
+    let turn_frames = frames_to_turn(start, status);
+    let usable = options.map(|o| o.filter(|&(_, turn)| !turn || turn_frames > 0));
+    if usable.iter().all(Option::is_none) {
         r.busy_frames += 1;
         r.busy_why = "facing";
         // On the ground, what stops it turning ends soon, and then it can.
-        hold(r, boma, now, status, away, in_time);
+        hold(r, boma, now, status, wrong_round, in_time);
         return Watched::Wait;
     }
     if app::utility::get_kind(boma) != *FIGHTER_KIND_ZELDA {
@@ -720,25 +736,46 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     let timer = Instant::now();
     let tick = system_tick();
     let y = PostureModule::pos_y(boma);
-    // The jump can't be applied until the turn is showing.
-    let facing = if turn > 0 { -lr } else { lr };
-    let from = match start {
-        Start::Ground => Partner::Moving { x, y, vx, turning: turn > 0, run_room: run_room(r.partner, x, facing, status) },
-        Start::Air => {
-            fall_ahead(r, boma, x, y, vx, vy);
-            r.from_air = true;
-            let double_from = r.double_from(boma);
-            Partner::Airborne { x, vx, airborne: 1, base_y: y, stick_now: stick_sign(boma), attacking_since: None, double_from, double_near: 0 }
-        }
+    let air_from = if start == Start::Air {
+        fall_ahead(r, boma, x, y, vx, vy);
+        r.from_air = true;
+        let double_from = r.double_from(boma);
+        Some(Partner::Airborne { x, vx, airborne: 1, base_y: y, stick_now: stick_sign(boma), attacking_since: None, double_from, double_near: 0 })
+    } else {
+        None
     };
-    // The whole plan on this frame, every jump it may use. Planning it a step a frame cost returns and saved no frames: a plan's
-    // slowest frames, 2.6 to 2.8 ms, missed no vsync on the Training stage or Town and City (Switch 2, 2026-11-10; the agent repo's
-    // docs/PARTNER_HOPS.md, "Frames").
+    // The whole plan on this frame, every jump it may use, for each move in turn until one lands. Planning it a step a frame cost
+    // returns and saved no frames: a plan's slowest frames, 2.6 to 2.8 ms, missed no vsync on the Training stage or Town and City
+    // (Switch 2, 2026-11-10; the agent repo's docs/PARTNER_HOPS.md, "Frames").
     let mut cost = NO_COST;
-    let planned = {
-        let kit = r.kit();
-        plan_costed(&kit, from, facing, &r.target_from(now), turn + 1, &mut cost)
-    };
+    let mut planned: Option<Planned> = None;
+    let (mut turn, mut facing) = (0, lr);
+    let mut first_try: Option<(Move<'static>, Option<Planned>)> = None;
+    for &(attack, turns) in usable.iter().flatten() {
+        // The jump can't be applied until the turn is showing.
+        turn = if turns { turn_frames } else { 0 };
+        facing = if turns { -lr } else { lr };
+        let from = air_from.unwrap_or(Partner::Moving { x, y, vx, turning: turn > 0, run_room: run_room(r.partner, x, facing, status) });
+        r.attack = attack;
+        let p = {
+            let kit = r.kit();
+            plan_costed(&kit, from, facing, &r.target_from(now), turn + 1, &mut cost)
+        };
+        if p.as_ref().map_or(false, |p| p.miss.is_none()) {
+            planned = p;
+            break;
+        }
+        if first_try.is_none() {
+            first_try = Some((attack, p));
+        }
+    }
+    // None landed: the first move's answer is the one kept.
+    if planned.is_none() {
+        if let Some((attack, p)) = first_try {
+            r.attack = attack;
+            planned = p;
+        }
+    }
     r.tries += 1;
     let took = us_since(timer);
     if took > r.plan_us {
@@ -787,13 +824,13 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
 
 /// Stops its AI while the return waits, if that can help, so what it's doing runs out and nothing new starts. Once it's been let go,
 /// it's a CPU for the rest of the exchange.
-unsafe fn hold(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, status: i32, away: bool, in_time: bool) {
+unsafe fn hold(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, status: i32, wrong_round: bool, in_time: bool) {
     if r.hold_over {
         return;
     }
     let airborne = StatusModule::situation_kind(boma) != *SITUATION_KIND_GROUND;
-    // In the air it can't turn around, so facing away there won't change.
-    if !in_time || is_in_hitstun(boma) || (airborne && away) || !(free_on_ground(status) || free_in_air(status) || ends_soon(status)) {
+    // In the air it can't turn around, so facing the wrong way for every move allowed won't change there.
+    if !in_time || is_in_hitstun(boma) || (airborne && wrong_round) || !(free_on_ground(status) || free_in_air(status) || ends_soon(status)) {
         let_go(r, now);
         return;
     }
@@ -901,6 +938,40 @@ fn frames_to_turn(start: Start, status: i32) -> u32 {
     }
 }
 
+/// The moves to plan with, in order, each with whether it has to turn around first. `away` is that it faces away from you. A
+/// forward air sends the way it faces, so it has to face you; a back air sends behind it, so it has to face away. Auto takes the
+/// late hit of the one that needs no turn, and facing away on the ground, if the back air has no plan, the forward air after a turn
+/// (the return before back airs).
+fn choices(moves: PartnerMove, away: bool) -> [Option<(Move<'static>, bool)>; 2] {
+    match moves {
+        PartnerMove::FORWARD_AIR => [Some((FAIR_LATE, away)), None],
+        PartnerMove::FAIR_SWEET_SPOT => [Some((FAIR_SWEET, away)), None],
+        PartnerMove::BACK_AIR => [Some((BAIR_LATE, !away)), None],
+        PartnerMove::BAIR_SWEET_SPOT => [Some((BAIR_SWEET, !away)), None],
+        _ if away => [Some((BAIR_LATE, false)), Some((FAIR_LATE, true))],
+        _ => [Some((FAIR_LATE, false)), None],
+    }
+}
+
+/// The aerial the move is, for the attack input.
+unsafe fn air_kind(attack: &Move) -> i32 {
+    if attack.sends < 0.0 {
+        *FIGHTER_COMMAND_ATTACK_AIR_KIND_B
+    } else {
+        *FIGHTER_COMMAND_ATTACK_AIR_KIND_F
+    }
+}
+
+/// The move's name, for the log and the notice.
+fn move_name(attack: &Move) -> (&'static str, &'static str) {
+    match (attack.sends < 0.0, attack.wanted_from >= SWEET_DAMAGE) {
+        (false, false) => ("fair", "Late forward air"),
+        (false, true) => ("fair_sweet", "Forward air sweet spot"),
+        (true, false) => ("bair", "Late back air"),
+        (true, true) => ("bair_sweet", "Back air sweet spot"),
+    }
+}
+
 /// How far it can run along `facing` from here: none unless it's standing, and short of any other fighter on the ground.
 unsafe fn run_room(partner: i32, x: f32, facing: f32, status: i32) -> f32 {
     if status != *FIGHTER_STATUS_KIND_WAIT {
@@ -963,7 +1034,6 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     let vx = x - r.last_x;
     r.last_x = x;
     let lr = PostureModule::lr(boma);
-    let fair = *FIGHTER_COMMAND_ATTACK_AIR_KIND_F;
     let vy = KineticModule::get_sum_speed_y(boma, *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN);
     let vy_was = core::mem::replace(&mut r.last_vy, vy);
     if r.watch && r.taken.is_none() {
@@ -992,16 +1062,24 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
 
     let Some(jumped) = r.jump_frame else {
         if r.plan.is_none() {
-            if r.launch_final.is_some() {
+            let gate = r.gate().unwrap_or(now);
+            let away = (r.p1_x - x) * lr <= 0.0;
+            // The row's first move. One that has to turn around first is planned at the gate: the turn is its first input.
+            let (attack, turns) = choices(r.moves, away)[0].unwrap_or((FAIR_LATE, false));
+            let turn = if turns { frames_to_turn(Start::Ground, StatusModule::status_kind(boma)) } else { 0 };
+            if r.launch_final.is_some() && (!turns || (turn > 0 && now + 1 >= gate)) {
                 // The launch is final: plan the whole return from here.
-                let gate = r.gate().unwrap_or(now);
-                let earliest = gate.saturating_sub(now).max(1);
+                let earliest = if turns { turn + 1 } else { gate.saturating_sub(now).max(1) };
+                let facing = if turns { -lr } else { lr };
+                let y = PostureModule::pos_y(boma);
+                let from = if turns { Partner::Moving { x, y, vx: 0.0, turning: true, run_room: 0.0 } } else { Partner::Standing { x, y } };
+                r.attack = attack;
                 let start = Instant::now();
                 let tick = system_tick();
                 let mut cost = NO_COST;
                 let planned = {
                     let kit = r.kit();
-                    plan_costed(&kit, Partner::Standing { x, y: PostureModule::pos_y(boma) }, lr, &r.target_from(now), earliest, &mut cost)
+                    plan_costed(&kit, from, facing, &r.target_from(now), earliest, &mut cost)
                 };
                 let took = us_since(start);
                 if took > r.plan_us {
@@ -1015,7 +1093,10 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
                     r.plan = Some(p.plan);
                     r.plan_miss = p.miss;
                     r.plan_frame = now;
-                    r.run_way = lr;
+                    r.run_way = facing;
+                    r.taken_lr = facing;
+                    r.turn_frames = turn;
+                    r.turn_stick = if turn > 0 { facing.signum() as i8 * TURN_STICK } else { 0 };
                 }
             }
             let stimulus = r.stimulus_frame();
@@ -1086,7 +1167,8 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             r.attack_seen = Some(now);
         }
         let stick = r.plan.map_or(0, |p| p.stick) * STICK;
-        publish(pad(held, stick), Some(fair), r, now);
+        let kind = air_kind(&r.attack);
+        publish(pad(held, stick), Some(kind), r, now);
         r.last_stick = stick.signum();
         if now.wrapping_sub(attacked) >= ATTACK_DONE_FRAMES || (!in_air && now > attacked + 1) {
             partner::publish(MappedInputs::empty(), None);
@@ -1153,7 +1235,8 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     if shows_on >= p.attack_on {
         r.attack_frame = Some(now + 1);
         let buttons = Buttons::from_bits_truncate(ATTACK.bits() | held.bits());
-        publish(pad(buttons, stick), Some(fair), r, now);
+        let kind = air_kind(&r.attack);
+        publish(pad(buttons, stick), Some(kind), r, now);
     } else {
         publish(pad(held, stick), None, r, now);
     }
@@ -1194,7 +1277,7 @@ pub fn detail() -> String {
          target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} motion={:#x} shapes={}/{} hit_shape={} \
          remembered={} predict_us={} plan_us={} replan_us={} cost_us={} cost_setup={} cost_outside={} cost_arcs={} cost_trials={} cost_skipped={} cost_checks={} \
          recost_us={} recost_arcs={} recost_trials={} recost_skipped={} recost_checks={} plan_tick={} replan_tick={} watch={} target_entry={} taken={} busy={} why={} decided_status={} \
-         attacker_color={} from_air={} start_vx={:.4} tries={} turn={} held_at={} let_go_at={} status_at_hit={} result={}",
+         attacker_color={} from_air={} start_vx={:.4} tries={} turn={} held_at={} let_go_at={} status_at_hit={} move={} moves={} result={}",
         r.planning as i32,
         r.start_x,
         match r.stimulus {
@@ -1288,6 +1371,14 @@ pub fn detail() -> String {
         opt(r.held_at),
         opt(r.let_go_at),
         r.status_at_hit,
+        move_name(&r.attack).0,
+        match r.moves {
+            PartnerMove::FORWARD_AIR => "fair",
+            PartnerMove::BACK_AIR => "bair",
+            PartnerMove::FAIR_SWEET_SPOT => "fair_sweet",
+            PartnerMove::BAIR_SWEET_SPOT => "bair_sweet",
+            _ => "auto",
+        },
         r.result,
     )
 }
