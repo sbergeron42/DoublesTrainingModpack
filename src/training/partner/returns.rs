@@ -33,7 +33,8 @@ use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
 use training_mod_partner::plan::{
-    fall_step, plan, with_double, Capsule, Jumps, Kit, Miss, Partner, Plan, Target, DEFAULT_HURT, STICK_FROM,
+    fall_step, plan_costed, with_double, Capsule, Cost, Jumps, Kit, Miss, Partner, Plan, Target, DEFAULT_HURT,
+    STICK_FROM,
 };
 use training_mod_partner::predict::{predict, Contact, Point};
 use training_mod_partner::zelda::*;
@@ -92,6 +93,7 @@ const DOUBLE_FROM_AIR: u32 = 4;
 const P1_ATTACKER_COLOR: i32 = 0;
 
 const KIT: Kit<'static> = ZELDA_KIT;
+const NO_COST: Cost = Cost { us: [0; 4], setup_us: 0, arcs: [0; 4], trials: [0; 4], skipped: [0; 4], checks: [0; 4] };
 
 struct Rep {
     stimulus: PartnerStimulus,
@@ -190,6 +192,15 @@ struct Rep {
     predict_us: u32,
     plan_us: u32,
     replan_us: u32,
+    // Where the slowest plan's time went, what was timed around it (the start's state, a fall from the air), and the slowest
+    // replan's: for the drill log.
+    plan_cost: Cost,
+    plan_outside_us: u32,
+    replan_cost: Cost,
+    // The system clock (19.2 MHz, the frame timer's) when the slowest plan and replan started: to find their frames in the frame
+    // timer's stream.
+    plan_tick: u64,
+    replan_tick: u64,
     result: &'static str,
 }
 
@@ -269,6 +280,11 @@ impl Rep {
             predict_us: 0,
             plan_us: 0,
             replan_us: 0,
+            plan_cost: NO_COST,
+            plan_outside_us: 0,
+            replan_cost: NO_COST,
+            plan_tick: 0,
+            replan_tick: 0,
             result: "",
         }
     }
@@ -355,6 +371,18 @@ fn pad(buttons: Buttons, stick_x: i8) -> MappedInputs {
     input.buttons = buttons;
     input.lstick_x = stick_x;
     input
+}
+
+/// The system clock, 19.2 MHz: what the frame timer stamps each frame with.
+fn system_tick() -> u64 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let t: u64;
+        unsafe { core::arch::asm!("mrs {}, cntpct_el0", out(reg) t) };
+        t
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    0
 }
 
 fn us_since(start: Instant) -> u32 {
@@ -690,6 +718,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         return Watched::Wait;
     }
     let timer = Instant::now();
+    let tick = system_tick();
     let y = PostureModule::pos_y(boma);
     // The jump can't be applied until the turn is showing.
     let facing = if turn > 0 { -lr } else { lr };
@@ -702,12 +731,22 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             Partner::Airborne { x, vx, airborne: 1, base_y: y, stick_now: stick_sign(boma), attacking_since: None, double_from, double_near: 0 }
         }
     };
+    // The whole plan on this frame, every jump it may use. Planning it a step a frame cost returns and saved no frames: a plan's
+    // slowest frames, 2.6 to 2.8 ms, missed no vsync on the Training stage or Town and City (Switch 2, 2026-11-10; the agent repo's
+    // docs/PARTNER_HOPS.md, "Frames").
+    let mut cost = NO_COST;
     let planned = {
         let kit = r.kit();
-        plan(&kit, from, facing, &r.target_from(now), turn + 1)
+        plan_costed(&kit, from, facing, &r.target_from(now), turn + 1, &mut cost)
     };
-    r.plan_us = r.plan_us.max(us_since(timer));
     r.tries += 1;
+    let took = us_since(timer);
+    if took > r.plan_us {
+        r.plan_us = took;
+        r.plan_tick = tick;
+        r.plan_cost = cost;
+        r.plan_outside_us = took.saturating_sub(cost.setup_us + cost.us.iter().sum::<u32>());
+    }
     match planned {
         Some(p) if p.miss.is_none() => {
             r.first = Some((p.plan, None));
@@ -958,8 +997,19 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
                 let gate = r.gate().unwrap_or(now);
                 let earliest = gate.saturating_sub(now).max(1);
                 let start = Instant::now();
-                let planned = plan(&r.kit(), Partner::Standing { x, y: PostureModule::pos_y(boma) }, lr, &r.target_from(now), earliest);
-                r.plan_us = us_since(start);
+                let tick = system_tick();
+                let mut cost = NO_COST;
+                let planned = {
+                    let kit = r.kit();
+                    plan_costed(&kit, Partner::Standing { x, y: PostureModule::pos_y(boma) }, lr, &r.target_from(now), earliest, &mut cost)
+                };
+                let took = us_since(start);
+                if took > r.plan_us {
+                    r.plan_us = took;
+                    r.plan_tick = tick;
+                    r.plan_cost = cost;
+                    r.plan_outside_us = took.saturating_sub(cost.setup_us + cost.us.iter().sum::<u32>());
+                }
                 if let Some(p) = planned {
                     r.first = Some((p.plan, p.miss));
                     r.plan = Some(p.plan);
@@ -1052,6 +1102,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         // Plan again from where the partner really is, against the same predicted flight. On the frame its double jump shows, it
         // moved with its old speed across, and the double jump has just set the new one: that's what the next frame moves with.
         let start = Instant::now();
+        let tick = system_tick();
         let vx = if r.double_on > 0 && airborne as u32 == r.double_on { KIT.double_speed * r.double_stick as f32 } else { vx };
         let partner = Partner::Airborne {
             x,
@@ -1064,9 +1115,10 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             // A double jump planned and not pressed yet: planning again only looks near it (the cost of looking at every one).
             double_near: if r.double_on == 0 { r.plan.map_or(0, |p| p.double_on) } else { 0 },
         };
+        let mut cost = NO_COST;
         let replanned = {
             let kit = r.kit();
-            plan(&kit, partner, lr, &r.target_from(now), 1)
+            plan_costed(&kit, partner, lr, &r.target_from(now), 1, &mut cost)
         };
         if let Some(p) = replanned {
             r.plan = Some(p.plan);
@@ -1074,7 +1126,12 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             r.plan_frame = now;
             r.replans += 1;
         }
-        r.replan_us = r.replan_us.max(us_since(start));
+        let took = us_since(start);
+        if took > r.replan_us {
+            r.replan_us = took;
+            r.replan_tick = tick;
+            r.replan_cost = cost;
+        }
     }
     let Some(p) = r.plan else {
         return end(r, "interrupted", "Interrupted");
@@ -1101,6 +1158,11 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         publish(pad(held, stick), None, r, now);
     }
     None
+}
+
+/// A pass-by-pass figure for the drill log: full hop/short hop/running start/double jump.
+fn quad(a: [u32; 4]) -> String {
+    format!("{}/{}/{}/{}", a[0], a[1], a[2], a[3])
 }
 
 /// What this rep chose and did, for the drill log's header.
@@ -1130,7 +1192,8 @@ pub fn detail() -> String {
          stick={} attack_on={} hit_on={} hit_frame={} margin={:.3} robust={} deep={} miss={} \
          last_miss={} last_stick={} last_attack_on={} replans={} blind={} hit={} dealt={:.2} sent_x={:.4} p1_x={:.3} \
          target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} motion={:#x} shapes={}/{} hit_shape={} \
-         remembered={} predict_us={} plan_us={} replan_us={} watch={} target_entry={} taken={} busy={} why={} decided_status={} \
+         remembered={} predict_us={} plan_us={} replan_us={} cost_us={} cost_setup={} cost_outside={} cost_arcs={} cost_trials={} cost_skipped={} cost_checks={} \
+         recost_us={} recost_arcs={} recost_trials={} recost_skipped={} recost_checks={} plan_tick={} replan_tick={} watch={} target_entry={} taken={} busy={} why={} decided_status={} \
          attacker_color={} from_air={} start_vx={:.4} tries={} turn={} held_at={} let_go_at={} status_at_hit={} result={}",
         r.planning as i32,
         r.start_x,
@@ -1197,6 +1260,20 @@ pub fn detail() -> String {
         r.predict_us,
         r.plan_us,
         r.replan_us,
+        quad(r.plan_cost.us),
+        r.plan_cost.setup_us,
+        r.plan_outside_us,
+        quad(r.plan_cost.arcs),
+        quad(r.plan_cost.trials),
+        quad(r.plan_cost.skipped),
+        quad(r.plan_cost.checks),
+        quad(r.replan_cost.us),
+        quad(r.replan_cost.arcs),
+        quad(r.replan_cost.trials),
+        quad(r.replan_cost.skipped),
+        quad(r.replan_cost.checks),
+        r.plan_tick,
+        r.replan_tick,
         r.watch as i32,
         r.target.unwrap_or(-1),
         opt(r.taken),

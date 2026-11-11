@@ -489,6 +489,53 @@ impl Boxes {
     }
 }
 
+/// For each airborne frame of `path` (from `path_from`, on offset `path_offset`), how far the partner is from the target for any of
+/// its boxes: what `try_attack` works out first on each frame, before looking at single boxes. NaN where the target isn't there to
+/// hit (past its predicted flight, or landing). With the hop's own heights: not for an attack that cuts a full hop's rise short.
+fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path_offset: u32, target: &Target, out: &mut Vec<f32>) {
+    out.clear();
+    let hurt = &target.hurt;
+    let wide = Hurt {
+        low: hurt.low.min(HURT_ENVELOPE.low),
+        high: hurt.high.max(HURT_ENVELOPE.high),
+        radius: hurt.radius.max(HURT_ENVELOPE.radius) + target.grow.max(0.0),
+    };
+    for n in path_from..=kit.hop.len() as u32 {
+        let ti = (path_offset + (n - path_from)) as usize - 1;
+        if ti >= target.path.len() || target.lands.map_or(false, |l| ti + LAND_MARGIN >= l) {
+            out.push(f32::NAN);
+            continue;
+        }
+        let ((px, py), (tx, ty)) = (path[(n - path_from) as usize], target.path[ti]);
+        out.push(gap(px, py, boxes.reach, tx, ty, &wide));
+    }
+}
+
+/// `try_attack`'s answer for an attack whose every active frame is out of reach by `reach_map`, worked out from the map alone: no
+/// hit, the closest it gets, and its first active frame. None when some frame is in reach, and `try_attack` has to look.
+fn out_of_reach(kit: &Kit, boxes: &Boxes, map: &[f32], path_from: u32, path_offset: u32, attack_on: u32) -> Option<Trial> {
+    let (mut closest, mut window_on) = (f32::MAX, u32::MAX);
+    for k in 1..boxes.frames.len() as u32 {
+        if boxes.frames[k as usize].is_empty() {
+            continue;
+        }
+        let n = attack_on + k - 1;
+        if n > kit.hop.len() as u32 {
+            break;
+        }
+        let offset = path_offset + (n - path_from);
+        let g = map[(n - path_from) as usize];
+        if g <= 0.0 {
+            return None;
+        }
+        window_on = window_on.min(offset);
+        if !g.is_nan() {
+            closest = closest.min(g);
+        }
+    }
+    Some(Trial { hit: None, closest, window_on })
+}
+
 /// One attack starting on airborne frame `attack_on`, with the partner on `path` (airborne frame `path_from` first, on
 /// offset `path_offset`).
 fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from: u32, path_offset: u32, attack_on: u32,
@@ -575,10 +622,102 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
     Trial { hit: None, closest, window_on }
 }
 
+/// Where a plan's time went, for the drill log: each pass's microseconds (full hop, short hop, running start, double jump, in
+/// that order), the setup before them, and what each did: arcs worked out, attacks tried in full, attacks the reach map answered,
+/// and robustness checks (trials against `HURT_ENVELOPE` and `HURT_CORE`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cost {
+    pub us: [u32; 4],
+    pub setup_us: u32,
+    pub arcs: [u32; 4],
+    pub trials: [u32; 4],
+    pub skipped: [u32; 4],
+    pub checks: [u32; 4],
+}
+
+fn us_since(t: std::time::Instant) -> u32 {
+    t.elapsed().as_micros().min(u32::MAX as u128) as u32
+}
+
 /// Plans the return. `earliest` is the first offset an input may be applied on (the reaction rule). `lr` is the partner's
 /// facing.
 pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32) -> Option<Planned> {
+    plan_with(kit, partner, lr, target, earliest, false, None, &mut Cost::default())
+}
+
+/// One part of a plan's search. Each is only tried if none before it reached (`steps` gives them in order), so a plan can be made one
+/// step a frame with `plan_step`, and no frame pays for them all: on Switch 2 (2026-11-10) a plan that tried every one took up to 6 ms.
+/// The return doesn't use it: planned that way it took fewer returns, and planning all at once dropped no frames on Switch 2. The double
+/// jump is split by the hop it's on, the short hop's first: with her AI free, it was the one used.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Full,
+    Short,
+    Run,
+    DoubleShort,
+    Double,
+}
+
+/// The steps a plan from here goes through, in order. In the air `Full` carries on with the jump it's in (the kit's), and `Double`
+/// adds a double jump to it.
+pub fn steps(kit: &Kit, partner: Partner) -> Vec<Step> {
+    let (grounded, double_left, may_run) = match partner {
+        Partner::Airborne { double_from, .. } => (false, double_from > 0, false),
+        Partner::Moving { vx, run_room, .. } => (true, false, run_room > 0.0 && vx.abs() < STANDING_SPEED),
+        Partner::Standing { .. } => (true, false, false),
+    };
+    let mut out = Vec::new();
+    match (grounded, kit.allow) {
+        (true, Jumps::Auto) => {
+            out.extend([Step::Full, Step::Short]);
+            if may_run {
+                out.push(Step::Run);
+            }
+            out.extend([Step::DoubleShort, Step::Double]);
+        }
+        (true, Jumps::Full) => {
+            out.push(Step::Full);
+            if may_run {
+                out.push(Step::Run);
+            }
+        }
+        (true, Jumps::Short) => out.push(Step::Short),
+        (true, Jumps::Double) => out.extend([Step::DoubleShort, Step::Double]),
+        (false, Jumps::Double) if double_left => out.push(Step::Double),
+        (false, Jumps::Auto | Jumps::Double) => {
+            out.push(Step::Full);
+            if double_left {
+                out.push(Step::Double);
+            }
+        }
+        (false, _) => out.push(Step::Full),
+    }
+    out
+}
+
+/// `plan` for one of its steps alone, adding where its time went to `cost`. A step that doesn't reach still says why, as `plan` does.
+pub fn plan_step(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, step: Step, cost: &mut Cost) -> Option<Planned> {
+    plan_with(kit, partner, lr, target, earliest, false, Some(step), cost)
+}
+
+/// `plan`, adding where its time went to `cost`.
+pub fn plan_costed(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, cost: &mut Cost) -> Option<Planned> {
+    plan_with(kit, partner, lr, target, earliest, false, None, cost)
+}
+
+/// `plan` without the reach map's shortcut: every attack is tried in full. The same plan, slower; for tests to check that by.
+#[doc(hidden)]
+pub fn plan_exhaustive(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32) -> Option<Planned> {
+    plan_with(kit, partner, lr, target, earliest, true, None, &mut Cost::default())
+}
+
+fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, exhaustive: bool, only: Option<Step>, cost: &mut Cost)
+    -> Option<Planned> {
+    let started = std::time::Instant::now();
     let lands = target.lands;
+    // Switch 2, 2026-11-10: 95% of exchanges' slowest plan took 2.2 ms with the short hop and double jump passes, most of it trying
+    // attacks with every frame out of reach. The map works that out once a frame of the arc instead of once an attack.
+    let mut reach = Vec::new();
     let boxes = Boxes::new(kit);
     let bounds: Vec<Option<Bound>> = target.shapes.iter().map(|s| s.as_deref().map(bound)).collect();
     let earliest = earliest.max(1);
@@ -609,57 +748,44 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
     // The last offset the target can be hit on: the frame before it lands, or the end of its predicted flight.
     let horizon = lands.unwrap_or(target.path.len()) as u32;
     // A run comes after every jump from where it is, so one is only planned when those can't reach. Dashing the other way needs no turn first.
-    let (may_run, back, run_from, run_room) = match partner {
+    let (_may_run, back, run_from, run_room) = match partner {
         Partner::Moving { vx, turning, run_room, .. } => {
             (run_room > 0.0 && vx.abs() < STANDING_SPEED, turning, if turning { 1 } else { earliest }, run_room)
         }
         _ => (false, false, 0, 0.0),
     };
-    // Each pass after the first is only tried if nothing before it reached. In the air, `Full` carries on with the jump it's in
-    // (the kit's), and `Double` adds a double jump to it.
-    #[derive(Clone, Copy, PartialEq)]
-    enum Pass {
-        Full,
-        Short,
-        Run,
-        Double,
-    }
     let grounded = !matches!(partner, Partner::Airborne { .. });
-    let passes: &[Pass] = match (grounded, kit.allow) {
-        (true, Jumps::Auto) => &[Pass::Full, Pass::Short, Pass::Run, Pass::Double],
-        (true, Jumps::Full) => &[Pass::Full, Pass::Run],
-        (true, Jumps::Short) => &[Pass::Short],
-        (true, Jumps::Double) => &[Pass::Double],
-        (false, Jumps::Double) if double_from > 0 => &[Pass::Double],
-        (false, Jumps::Auto | Jumps::Double) => &[Pass::Full, Pass::Double],
-        (false, _) => &[Pass::Full],
-    };
+    let list: Vec<Step> = steps(kit, partner).into_iter().filter(|s| only.map_or(true, |o| o == *s)).collect();
     let mut heights = Vec::new();
-    for (i, &pass) in passes.iter().enumerate() {
+    cost.setup_us += us_since(started);
+    for (i, &step) in list.iter().enumerate() {
     if i > 0 && best.is_some() {
         break;
     }
-    if (pass == Pass::Run && !may_run) || (pass == Pass::Double && !grounded && double_from == 0) {
-        continue;
-    }
-    let tries: Vec<(u32, u32)> = match pass {
-        Pass::Run => (1..=MAX_RUN).map(|run| (run_from + run, run)).collect(),
-        Pass::Double if grounded => (earliest..=earliest + DOUBLE_WAIT).map(|jump_on| (jump_on, 0)).collect(),
+    let pass_started = std::time::Instant::now();
+    let pi = match step {
+        Step::Full => 0,
+        Step::Short => 1,
+        Step::Run => 2,
+        Step::Double | Step::DoubleShort => 3,
+    };
+    let short = step == Step::Short;
+    let tries: Vec<(u32, u32)> = match step {
+        Step::Run => (1..=MAX_RUN).map(|run| (run_from + run, run)).collect(),
+        Step::Double | Step::DoubleShort if grounded => (earliest..=earliest + DOUBLE_WAIT).map(|jump_on| (jump_on, 0)).collect(),
         _ => jumps.clone().map(|jump_on| (jump_on, 0)).collect(),
     };
     // The jumps each try is made with: whether a short hop, its heights, and the airborne frames a double jump may show on (0 for
     // none). From the ground a double jump goes on a full hop or a short hop: a short hop's is low and quick, which a full hop's
     // can't be (Switch 2, 2026-11-10: forced to full hop double jumps, none of 89 ground starts had a plan).
-    let variants: Vec<(bool, &[f32], core::ops::RangeInclusive<u32>)> = match pass {
-        Pass::Double if grounded => vec![
-            (false, kit.hop, kit.double_after_full..=kit.hop.len() as u32),
-            (true, kit.short_hop, kit.double_after_short..=kit.short_hop.len() as u32),
-        ],
-        Pass::Double if double_near > 0 => {
+    let variants: Vec<(bool, &[f32], core::ops::RangeInclusive<u32>)> = match step {
+        Step::DoubleShort => vec![(true, kit.short_hop, kit.double_after_short..=kit.short_hop.len() as u32)],
+        Step::Double if grounded => vec![(false, kit.hop, kit.double_after_full..=kit.hop.len() as u32)],
+        Step::Double if double_near > 0 => {
             vec![(false, kit.hop, double_from.max(double_near.saturating_sub(DOUBLE_NEAR))..=(double_near + DOUBLE_NEAR).min(kit.hop.len() as u32))]
         }
-        Pass::Double => vec![(false, kit.hop, double_from..=kit.hop.len() as u32)],
-        Pass::Short => vec![(true, kit.short_hop, 0..=0)],
+        Step::Double => vec![(false, kit.hop, double_from..=kit.hop.len() as u32)],
+        Step::Short => vec![(short, kit.short_hop, 0..=0)],
         _ => vec![(false, kit.hop, 0..=0)],
     };
     for (jump_on, run) in tries {
@@ -727,11 +853,23 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
             };
             let kit = &vk;
             arc(kit, arc_x, arc_vx, from, base_y, before, stick, stick_from, double_on, &mut path);
+            cost.arcs[pi] += 1;
+            if !exhaustive {
+                reach_map(kit, &boxes, &path, from, path_offset, target, &mut reach);
+            }
             for attack_on in attack_from.max(from).max(kit.first_attack)..=kit.hop.len() as u32 {
                 if first_box_on(attack_on) > horizon && earliest_window != u32::MAX {
                     break; // this attack and every later one come out after the target has landed
                 }
-                let t = try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, target, &bounds);
+                // The map has the hop's own heights, which an attack early in a full hop changes.
+                let cuts = kit.cut_rise.iter().any(|&(a, _)| a == attack_on);
+                let shortcut = if exhaustive || cuts { None } else { out_of_reach(kit, &boxes, &reach, from, path_offset, attack_on) };
+                if shortcut.is_some() {
+                    cost.skipped[pi] += 1;
+                } else {
+                    cost.trials[pi] += 1;
+                }
+                let t = shortcut.unwrap_or_else(|| try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, target, &bounds));
                 let candidate = |hit_on, hit_frame, margin| Plan {
                     jump_on, run, short, double_on, stick, attack_on, hit_on, hit_frame, margin, robust: false, deep: false,
                 };
@@ -756,8 +894,14 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
                         };
                         let p = candidate(hit_on, hit_frame, margin);
                         // Each check costs another trial: only for a plan that could still win with it.
-                        let robust = beats(&Plan { robust: true, deep: true, ..p }) && good_with(HURT_ENVELOPE, SHAPE_SLACK);
-                        let deep = beats(&Plan { robust, deep: true, ..p }) && good_with(HURT_CORE, -SHAPE_SLACK);
+                        let robust = beats(&Plan { robust: true, deep: true, ..p }) && {
+                            cost.checks[pi] += 1;
+                            good_with(HURT_ENVELOPE, SHAPE_SLACK)
+                        };
+                        let deep = beats(&Plan { robust, deep: true, ..p }) && {
+                            cost.checks[pi] += 1;
+                            good_with(HURT_CORE, -SHAPE_SLACK)
+                        };
                         let p = Plan { robust, deep, ..p };
                         if beats(&p) {
                             best = Some((p, robust && deep));
@@ -776,6 +920,7 @@ pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32
             }
         }
     }
+    cost.us[pi] += us_since(pass_started);
     }
     if let Some((plan, _)) = best {
         return Some(Planned { plan, miss: None });
@@ -1180,7 +1325,8 @@ mod tests {
         let full = plan(&Kit { allow: Jumps::Full, ..kit() }, Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&high, None), 1).unwrap();
         assert!(matches!(full.miss, Some(Miss::OutOfReach(_))), "{full:?}");
         let p = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&high, None), 1).unwrap();
-        assert!(p.miss.is_none() && p.plan.double_on >= ZELDA_KIT.double_after_full && !p.plan.short, "{p:?}");
+        // The short hop's double jump is tried first, and reaches.
+        assert!(p.miss.is_none() && p.plan.double_on >= ZELDA_KIT.double_after_short, "{p:?}");
         assert!(p.plan.attack_on > p.plan.double_on, "{p:?}");
         assert_eq!(p.plan.jump_on, 1, "a double jump from the ground jumps straight away: {p:?}");
     }

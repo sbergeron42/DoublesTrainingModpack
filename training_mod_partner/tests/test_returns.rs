@@ -106,6 +106,84 @@ fn zelda_can_return_falcons_forward_tilt_from_about_60_percent() {
     println!("60-79%: {robust_60} of {n} robust");
 }
 
+/// The reach map's shortcut gives the same plan, miss reports included, as trying every attack in full: every flight, from the
+/// ground and from the air, with each Return Jump setting.
+#[test]
+fn the_reach_map_plans_the_same_as_trying_every_attack() {
+    use training_mod_partner::plan::{plan_exhaustive, Jumps, Kit};
+    let flights = load();
+    let mut compared = 0;
+    for allow in [Jumps::Auto, Jumps::Full, Jumps::Short, Jumps::Double] {
+        let kit = Kit { allow, ..ZELDA_KIT };
+        for ahead in [38.0, 78.0] {
+            for fl in &flights {
+                let earliest = (fl.move_start + 15).saturating_sub(fl.final_frame).max(1);
+                let x = fl.falcon_x + ahead;
+                let starts = [
+                    Partner::Standing { x, y: 0.01 },
+                    Partner::Moving { x, y: 0.01, vx: -0.6, turning: false, run_room: f32::MAX },
+                    Partner::Airborne { x, vx: -0.4, airborne: 6, base_y: 0.01, stick_now: 0, attacking_since: None, double_from: 6, double_near: 0 },
+                ];
+                for start in starts {
+                    let fast = plan(&kit, start, -1.0, &fl.target(), earliest);
+                    let full = plan_exhaustive(&kit, start, -1.0, &fl.target(), earliest);
+                    assert_eq!(fast, full, "{allow:?} {ahead} ahead, {:.1}%, {start:?}", fl.damage);
+                    compared += 1;
+                }
+            }
+        }
+    }
+    println!("{compared} plans compared");
+}
+
+/// Planning one step a frame finds the plan the whole search does: the first step that reaches gives exactly `plan`'s plan, and when
+/// `plan` doesn't reach, no step does. Each step is timed too, against the whole: what one frame pays at worst.
+#[test]
+fn one_step_a_frame_plans_as_the_whole_search_does() {
+    use training_mod_partner::plan::{plan_step, steps, Cost, Jumps, Kit};
+    let flights = load();
+    let (mut compared, mut reached, mut whole_worst, mut step_worst) = (0, 0, 0f64, 0f64);
+    for allow in [Jumps::Auto, Jumps::Full, Jumps::Short, Jumps::Double] {
+        let kit = Kit { allow, ..ZELDA_KIT };
+        for ahead in [20.0, 38.0, 58.0, 78.0] {
+            for fl in &flights {
+                let earliest = (fl.move_start + 15).saturating_sub(fl.final_frame).max(1);
+                let x = fl.falcon_x + ahead;
+                let starts = [
+                    Partner::Standing { x, y: 0.01 },
+                    Partner::Moving { x, y: 0.01, vx: 0.0, turning: false, run_room: f32::MAX },
+                    Partner::Airborne { x, vx: -0.4, airborne: 6, base_y: 0.01, stick_now: 0, attacking_since: None, double_from: 6, double_near: 0 },
+                ];
+                for start in starts {
+                    let t = Instant::now();
+                    let whole = plan(&kit, start, -1.0, &fl.target(), earliest);
+                    whole_worst = whole_worst.max(t.elapsed().as_secs_f64());
+                    let mut stepped = None;
+                    for step in steps(&kit, start) {
+                        let t = Instant::now();
+                        let p = plan_step(&kit, start, -1.0, &fl.target(), earliest, step, &mut Cost::default());
+                        step_worst = step_worst.max(t.elapsed().as_secs_f64());
+                        if let Some(p) = p.filter(|p| p.miss.is_none()) {
+                            stepped = Some(p);
+                            break;
+                        }
+                    }
+                    match whole.filter(|p| p.miss.is_none()) {
+                        Some(w) => {
+                            assert_eq!(stepped, Some(w), "{allow:?} {ahead} ahead, {:.1}%, {start:?}", fl.damage);
+                            reached += 1;
+                        }
+                        None => assert!(stepped.is_none(), "{allow:?} {ahead} ahead, {:.1}%, {start:?}: {stepped:?}", fl.damage),
+                    }
+                    compared += 1;
+                }
+            }
+        }
+    }
+    println!("{compared} compared, {reached} reaching; slowest whole plan {:.3} ms, slowest single step {:.3} ms on this PC",
+             whole_worst * 1000.0, step_worst * 1000.0);
+}
+
 /// Where Zelda should stand: for each distance ahead of Falcon, how many flights at 20-59% have a plan that reaches and
 /// sends Mario back toward him. Run with --ignored --nocapture.
 #[test]
@@ -165,6 +243,78 @@ fn cost_of_short_hops_and_double_jumps() {
         }
         println!("{name}: {ok} of {n} reach ({short} short hops, {double} double jumps); mean {:.3} ms, slowest {:.3} ms on this PC",
                  total * 1000.0 / n as f64, slowest * 1000.0);
+    }
+}
+
+/// What the reach map saves: every flight from four distances, with and without it, for each Return Jump setting. Run with
+/// --ignored --nocapture.
+#[test]
+#[ignore]
+fn cost_of_the_reach_map() {
+    use training_mod_partner::plan::{plan_exhaustive, Jumps, Kit};
+    let flights = load();
+    for (allow, moving) in [(Jumps::Full, false), (Jumps::Auto, false), (Jumps::Double, false), (Jumps::Full, true), (Jumps::Auto, true)] {
+        let kit = Kit { allow, ..ZELDA_KIT };
+        let mut line = format!("{allow:?}{}:", if moving { ", may run" } else { "" });
+        for (name, exhaustive) in [("every attack", true), ("reach map", false)] {
+            let (mut total, mut slowest, mut times) = (0f64, 0f64, Vec::new());
+            for ahead in [20.0, 38.0, 58.0, 78.0] {
+                for fl in &flights {
+                    let earliest = (fl.move_start + 15).saturating_sub(fl.final_frame).max(1);
+                    let start = Instant::now();
+                    let partner = if moving {
+                        Partner::Moving { x: fl.falcon_x + ahead, y: 0.01, vx: 0.0, turning: false, run_room: f32::MAX }
+                    } else {
+                        Partner::Standing { x: fl.falcon_x + ahead, y: 0.01 }
+                    };
+                    let _ = if exhaustive { plan_exhaustive(&kit, partner, -1.0, &fl.target(), earliest) } else { plan(&kit, partner, -1.0, &fl.target(), earliest) };
+                    let t = start.elapsed().as_secs_f64();
+                    total += t;
+                    slowest = slowest.max(t);
+                    times.push(t);
+                }
+            }
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            line.push_str(&format!("  {name}: mean {:.3}, 95% {:.3}, slowest {:.3} ms", total * 1000.0 / times.len() as f64,
+                                   times[times.len() * 95 / 100] * 1000.0, slowest * 1000.0));
+        }
+        println!("{line}");
+    }
+}
+
+/// The same with Mario's real tumbling hurtboxes on every frame, as the mod plans against on the Switch. Run with --ignored --nocapture.
+#[test]
+#[ignore]
+fn cost_of_the_reach_map_with_real_hurtboxes() {
+    use training_mod_partner::plan::{plan_exhaustive, Capsule, Jumps, Kit};
+    let mario = [
+        (0.38, 6.14, 0.87, 5.38, 2.5), (-2.09, 9.17, -1.82, 8.44, 3.1), (0.40, 3.12, -1.09, 1.94, 1.4), (-0.85, 4.66, -2.66, 3.83, 1.4),
+        (1.97, 4.35, 0.47, 3.18, 1.4), (1.23, 4.90, -0.75, 4.67, 1.4), (0.88, 7.26, 1.06, 7.07, 0.9), (-0.93, 7.75, -1.44, 8.03, 0.9),
+        (1.08, 7.01, -0.36, 6.70, 1.1), (-2.01, 8.01, -3.75, 7.78, 1.1),
+    ];
+    let shape: Vec<Capsule> = mario.iter().map(|&(ax, ay, bx, by, r)| Capsule { ax, ay, bx, by, r }).collect();
+    let flights = load();
+    for allow in [Jumps::Full, Jumps::Auto] {
+        let kit = Kit { allow, ..ZELDA_KIT };
+        let mut line = format!("{allow:?}, may run, real hurtboxes:");
+        for (name, exhaustive) in [("every attack", true), ("reach map", false)] {
+            let mut times = Vec::new();
+            for ahead in [20.0, 38.0, 58.0, 78.0] {
+                for fl in &flights {
+                    let shapes = vec![Some(shape.clone()); fl.pts.len()];
+                    let target = Target { shapes: &shapes, ..fl.target() };
+                    let earliest = (fl.move_start + 15).saturating_sub(fl.final_frame).max(1);
+                    let partner = Partner::Moving { x: fl.falcon_x + ahead, y: 0.01, vx: 0.0, turning: false, run_room: f32::MAX };
+                    let start = Instant::now();
+                    let _ = if exhaustive { plan_exhaustive(&kit, partner, -1.0, &target, earliest) } else { plan(&kit, partner, -1.0, &target, earliest) };
+                    times.push(start.elapsed().as_secs_f64());
+                }
+            }
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            line.push_str(&format!("  {name}: mean {:.3}, 95% {:.3}, slowest {:.3} ms", times.iter().sum::<f64>() * 1000.0 / times.len() as f64,
+                                   times[times.len() * 95 / 100] * 1000.0, times[times.len() - 1] * 1000.0));
+        }
+        println!("{line}");
     }
 }
 
