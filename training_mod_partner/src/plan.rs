@@ -1,6 +1,7 @@
 //! The return's plan: when the partner jumps, which way it drifts and when it attacks, so a wanted hitbox meets a launched
-//! target before any other box can, and sends it the way the move sends: ahead for a forward air, behind for a back air (step 6
-//! of SSBU Reversing Agent docs/DOUBLES_PRACTICE_PARTNER.md).
+//! target before any other box can, and sends it the way the move sends: ahead for a forward air, behind for a back air, away
+//! from the partner for the neutral air's last hit, up or down for the up and down airs (step 6 of SSBU Reversing Agent
+//! docs/DOUBLES_PRACTICE_PARTNER.md).
 //!
 //! Frames are counted from now, the frame the plan is made on, as the fighter hook sees them: offset d is frame now + d.
 //! An input published now is applied (by the control call) on now + 1, and what it changes shows from the frame after
@@ -15,7 +16,8 @@
 //! The target is a vertical capsule over its position (`Hurt`); a hitbox meets it when they overlap. The first attack frame
 //! that meets the target decides the hit, and of the boxes meeting it then, the lowest id wins (the game's rule). The plan
 //! is good if that box is a wanted one, the target is past its centre the way the move sends (ahead of it along the partner's
-//! facing for a forward air, behind it for a back air), and the hit replaces the target's launch.
+//! facing for a forward air, behind it for a back air; for a move that sends away from the partner, on your side of the partner),
+//! and the hit replaces the target's launch. A move that sends up or down has no side to check.
 //!
 //! A hit during hitstun replaces the launch only if the hitstun it gives is more than what's left; otherwise the old launch
 //! keeps its speed and is only bent a little (Switch, 13.0.5: 100 late hits with 21 frames of hitstun left, against 17 given,
@@ -34,6 +36,8 @@ pub struct Hitbox {
     /// Knockback growth and base knockback.
     pub kbg: f32,
     pub bkb: f32,
+    /// A capsule's other end, from (`forward`, `up`) the same way: (0, 0) for a circle.
+    pub to: (f32, f32),
 }
 
 /// Air drift at full stick: speed builds by `accel` a frame up to `max`; with the stick let go it falls by `brake` a frame.
@@ -73,6 +77,8 @@ pub struct Target<'a> {
     pub path: &'a [(f32, f32)],
     /// The index in `path` it lands on, if it does.
     pub lands: Option<usize>,
+    /// Where you are across: a move that sends away from the partner (`Sends::Away`) has to send it toward here.
+    pub you_x: f32,
     /// Its hitstun left on each frame of `path`. Empty: not checked.
     pub stun: &'a [f32],
     /// Its percent now, and its weight.
@@ -115,16 +121,30 @@ pub enum Jumps {
     Double,
 }
 
+/// Which way a hit sends the target, as the game decides it for the move's boxes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sends {
+    /// The way the partner faces (`ATTACK_LR_CHECK_F`: the forward air).
+    Ahead,
+    /// Behind it (`ATTACK_LR_CHECK_B`: the back air).
+    Behind,
+    /// Away from the partner, to whichever side of it the target is (`ATTACK_LR_CHECK_POS` at angle 361: the neutral air's last
+    /// hit). So the target has to be on your side of the partner.
+    Away,
+    /// Straight up, or down, whichever side it's on (the up air at 90, the down air at 270 and 275): no side to check.
+    Up,
+    Down,
+}
+
 /// The attack the partner returns with: its hitboxes, which of them are wanted, and which way a hit sends the target.
 #[derive(Clone, Copy, Debug)]
 pub struct Move<'a> {
     pub boxes: &'a [Hitbox],
-    /// The wanted boxes do at least `wanted_from` and less than `wanted_below`: the 4% late hit (0 to 10), or the 20% sweet spot
-    /// (10 and up).
+    /// The wanted boxes do at least `wanted_from` and less than `wanted_below`: for the forward and back airs, the 4% late hit (0 to
+    /// 10) or the 20% sweet spot (10 and up).
     pub wanted_from: f32,
     pub wanted_below: f32,
-    /// 1 if a hit sends the target the way the partner faces (a forward air), -1 if behind it (a back air).
-    pub sends: f32,
+    pub sends: Sends,
 }
 
 impl Move<'_> {
@@ -147,6 +167,10 @@ pub struct Kit<'a> {
     pub double_rise: f32,
     pub air_gravity: f32,
     pub double_speed: f32,
+    /// The drift's acceleration once the double jump shows (the stick held all the way): the fighter's usual one, except for those
+    /// with several midair jumps (`fighter_jump_aerial_type_fly`), whose is air_accel_x_mul x 0.8 + air_accel_x_add (Switch 1,
+    /// 13.0.5, 2026-11-12: Kirby, Jigglypuff, Meta Knight, Ridley).
+    pub double_accel: f32,
     /// The earliest airborne frame of a full hop, and of a short hop, its double jump may show on: the jump button has to be let
     /// go of for a frame first.
     pub double_after_full: u32,
@@ -160,6 +184,14 @@ pub struct Kit<'a> {
     pub cut_rise: &'a [(u32, f32)],
     pub gravity: f32,
     pub fall_cap: f32,
+    /// The slingshot (`Step::Sling`, `sling_takeoff`): how far she can run the way she faces before turning around to the plan's facing
+    /// (0: no slingshot, the default; the mod sets it). Her run's turn: the speed it loses on its first frame (`run_turn_brake`), and
+    /// its speed on its second, when her facing flips (`run_turn_speed`); 0 for a fighter not measured. The fewest frames of run
+    /// before the stick goes back, so the run's turn is a run's and not a dash's (`sling_min_run`).
+    pub sling_room: f32,
+    pub run_turn_brake: f32,
+    pub run_turn_speed: f32,
+    pub sling_min_run: u32,
     /// The earliest airborne frame an attack may show on, and in a short hop.
     pub first_attack: u32,
     pub short_first_attack: u32,
@@ -169,10 +201,13 @@ pub struct Kit<'a> {
     pub jump_keeps: f32,
     /// How much more speed the first frame of a turn around loses.
     pub turn_brake: f32,
-    /// A dash: the speed it starts at and how many frames it keeps it, then it falls by `ground_brake` a frame to `run_speed`.
+    /// A dash: the speed it starts at and how many frames it keeps it, then it goes to `run_speed`: down by `ground_brake` a frame,
+    /// or, for a fighter whose run is faster than its dash, up by `run_accel` a frame (with the stick held all the way; Switch,
+    /// 13.0.5: Fox's dash went 2.09, then 2.256 and 2.402, his run_accel_add + run_accel_mul being 0.1662).
     pub dash_speed: f32,
     pub dash_holds: u32,
     pub run_speed: f32,
+    pub run_accel: f32,
     /// How many frames later a dash the other way gets moving: it turns the partner around, from the same frame.
     pub turn_dash_lag: u32,
 }
@@ -218,6 +253,9 @@ pub struct Plan {
     /// Only worked out for the plan chosen and those it was compared with: elsewhere they may read false.
     pub robust: bool,
     pub deep: bool,
+    /// A slingshot (`Step::Sling`): the jump this many frames after the stick goes back (1 to `SLING_MAX_FLICK`), from a run of `run`
+    /// frames the other way from her facing in the plan; 0 for none.
+    pub sling: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -320,9 +358,10 @@ fn arc(kit: &Kit, x: f32, vx: f32, from: u32, base_y: f32, before: i8, stick: i8
        out: &mut Vec<(f32, f32)>) -> f32 {
     out.clear();
     let (mut x, mut vx, mut at_double) = (x, vx, 0.0);
+    let after_double = Drift { accel: kit.double_accel, ..kit.drift };
     for n in from..=kit.hop.len() as u32 {
         let s = if n >= stick_from { stick } else { before };
-        vx = step_vx(vx, s, &kit.drift);
+        vx = step_vx(vx, s, if double_on > 0 && n > double_on { &after_double } else { &kit.drift });
         x += vx;
         out.push((x, base_y + kit.hop[n as usize - 1]));
         if n == double_on {
@@ -384,7 +423,7 @@ pub fn run_takeoff(kit: &Kit, x: f32, way: f32, run: u32, back: bool, hold: bool
         } else if dash <= 2 + kit.dash_holds as i64 {
             speed
         } else if held {
-            (speed - kit.ground_brake).max(kit.run_speed)
+            held_run_step(kit, speed)
         } else {
             (speed - kit.ground_brake).max(0.0)
         };
@@ -394,15 +433,91 @@ pub fn run_takeoff(kit: &Kit, x: f32, way: f32, run: u32, back: bool, hold: bool
     (x, way * takes)
 }
 
-/// How far a hitbox is from the target's capsule: negative when they overlap.
-fn gap(hx: f32, hy: f32, radius: f32, tx: f32, ty: f32, hurt: &Hurt) -> f32 {
-    let nearest = hy.clamp(ty + hurt.low, ty + hurt.high);
-    let (dx, dy) = (hx - tx, hy - nearest);
-    (dx * dx + dy * dy).sqrt() - (radius + hurt.radius)
+/// The slingshot's flick: the most frames from the stick going back to the jump. Each frame later leaves the ground 0.081 slower.
+pub const SLING_MAX_FLICK: u32 = 5;
+
+/// A slingshot: where the partner is on the last frame of its jump squat, and the speed it takes into the air (along `way`, facing
+/// the other way), after full stick along `way` (the way it faces) for `run` frames from standing, the stick back on t = run for 2
+/// frames, and the jump published on t = run + `flick`. Frames count as `run_takeoff`'s.
+///
+/// Switch 1, 13.0.5, Zelda (2026-11-14, SSBU Reversing Agent docs/PARTNER_SLINGSHOT.md): in the run at 1.43, the turn shows on t = run
+/// + 2 losing `run_turn_brake` (0.1732), flips her facing on run + 3 at `run_turn_speed` (1.7847), then with the stick let go loses her
+/// ground brake a frame, in the turn and the jump's squat alike. She leaves the ground with `jump_keeps` of the squat's last frame:
+/// at 1.0809, 0.9185 and 0.7561 after her air brake, flicked 1, 3 and 5 frames before the jump, to 0.0001.
+pub fn sling_takeoff(kit: &Kit, x: f32, way: f32, run: u32, flick: u32) -> (f32, f32) {
+    let (mut x, mut speed) = (x, 0.0f32);
+    // The run, as `run_takeoff` with the stick held, through t = run + 1.
+    for t in 0..=run as i64 + 1 {
+        if t < 2 {
+            continue;
+        }
+        if t == 2 {
+            speed = kit.dash_speed;
+            continue;
+        }
+        if t > 2 + kit.dash_holds as i64 {
+            speed = held_run_step(kit, speed);
+        }
+        x += way * speed;
+    }
+    // The turn's first frame, then its flip, then the brake to the squat's last frame (run + flick + 1 + the squat).
+    speed = (speed - kit.run_turn_brake).max(0.0);
+    x += way * speed;
+    speed = kit.run_turn_speed;
+    x += way * speed;
+    for _ in run + 4..=run + flick + 1 + kit.jump_squat {
+        speed = (speed - kit.ground_brake).max(0.0);
+        x += way * speed;
+    }
+    (x, way * (speed * kit.jump_keeps).min(kit.drift.max))
+}
+
+/// A held dash's or run's speed on the next frame, once the dash has kept its first speed for `dash_holds` frames: toward
+/// `run_speed`, down by `ground_brake` or up by `run_accel`.
+pub fn held_run_step(kit: &Kit, speed: f32) -> f32 {
+    if speed > kit.run_speed {
+        (speed - kit.ground_brake).max(kit.run_speed)
+    } else {
+        (speed + kit.run_accel).min(kit.run_speed)
+    }
+}
+
+/// How far point (px, py) is from the segment (ax, ay) to (bx, by).
+fn to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let (sx, sy) = (bx - ax, by - ay);
+    let len = sx * sx + sy * sy;
+    let t = if len > 0.0 { (((px - ax) * sx + (py - ay) * sy) / len).clamp(0.0, 1.0) } else { 0.0 };
+    let (dx, dy) = (px - (ax + t * sx), py - (ay + t * sy));
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// How far apart two segments are: 0 where they cross.
+fn segments(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> f32 {
+    let side = |x0: f32, y0: f32, x1: f32, y1: f32, px: f32, py: f32| (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0);
+    let (d1, d2) = (side(b.0, b.1, b.2, b.3, a.0, a.1), side(b.0, b.1, b.2, b.3, a.2, a.3));
+    let (d3, d4) = (side(a.0, a.1, a.2, a.3, b.0, b.1), side(a.0, a.1, a.2, a.3, b.2, b.3));
+    if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
+        return 0.0;
+    }
+    to_segment(a.0, a.1, b.0, b.1, b.2, b.3)
+        .min(to_segment(a.2, a.3, b.0, b.1, b.2, b.3))
+        .min(to_segment(b.0, b.1, a.0, a.1, a.2, a.3))
+        .min(to_segment(b.2, b.3, a.0, a.1, a.2, a.3))
+}
+
+/// How far a hitbox (a circle at (hx, hy), or a capsule on to (hx + to.0, hy + to.1)) is from the target's capsule: negative when
+/// they overlap.
+fn gap(hx: f32, hy: f32, to: (f32, f32), radius: f32, tx: f32, ty: f32, hurt: &Hurt) -> f32 {
+    if to == (0.0, 0.0) {
+        let nearest = hy.clamp(ty + hurt.low, ty + hurt.high);
+        let (dx, dy) = (hx - tx, hy - nearest);
+        return (dx * dx + dy * dy).sqrt() - (radius + hurt.radius);
+    }
+    segments((hx, hy, hx + to.0, hy + to.1), (tx, ty + hurt.low, tx, ty + hurt.high)) - (radius + hurt.radius)
 }
 
 /// A circle around a whole shape: its centre and radius, relative to the fighter's position.
-type Bound = (f32, f32, f32);
+pub(crate) type Bound = (f32, f32, f32);
 
 fn bound(shape: &[Capsule]) -> Bound {
     let (mut lo_x, mut lo_y, mut hi_x, mut hi_y, mut r) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN, 0f32);
@@ -416,24 +531,29 @@ fn bound(shape: &[Capsule]) -> Bound {
     ((lo_x + hi_x) / 2.0, (lo_y + hi_y) / 2.0, ((hi_x - lo_x).powi(2) + (hi_y - lo_y).powi(2)).sqrt() / 2.0 + r)
 }
 
-/// How far a hitbox is from the nearest of the target's real hurtboxes (each grown by `grow`): negative when they overlap.
-fn gap_shape(hx: f32, hy: f32, radius: f32, tx: f32, ty: f32, shape: &[Capsule], grow: f32, around: Option<Bound>) -> f32 {
+/// How far a hitbox (a circle, or a capsule along `to`) is from the nearest of the target's real hurtboxes (each grown by `grow`):
+/// negative when they overlap.
+fn gap_shape(hx: f32, hy: f32, to: (f32, f32), radius: f32, tx: f32, ty: f32, shape: &[Capsule], grow: f32, around: Option<Bound>) -> f32 {
     let (px, py) = (hx - tx, hy - ty);
-    // The circle around the whole shape first: most boxes checked are nowhere near.
+    // The circle around the whole shape first: most boxes checked are nowhere near. A capsule counts as a circle around its middle.
     if let Some((cx, cy, r)) = around {
-        let far = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - (radius + r + grow);
+        let (mx, my) = (px + to.0 / 2.0, py + to.1 / 2.0);
+        let half = (to.0 * to.0 + to.1 * to.1).sqrt() / 2.0;
+        let far = ((mx - cx).powi(2) + (my - cy).powi(2)).sqrt() - (radius + half + r + grow);
         if far > 0.0 {
             return far;
         }
     }
+    let circle = to == (0.0, 0.0);
     shape
         .iter()
         .map(|c| {
-            let (sx, sy) = (c.bx - c.ax, c.by - c.ay);
-            let len = sx * sx + sy * sy;
-            let t = if len > 0.0 { (((px - c.ax) * sx + (py - c.ay) * sy) / len).clamp(0.0, 1.0) } else { 0.0 };
-            let (dx, dy) = (px - (c.ax + t * sx), py - (c.ay + t * sy));
-            (dx * dx + dy * dy).sqrt() - (radius + c.r + grow)
+            let d = if circle {
+                to_segment(px, py, c.ax, c.ay, c.bx, c.by)
+            } else {
+                segments((px, py, px + to.0, py + to.1), (c.ax, c.ay, c.bx, c.by))
+            };
+            d - (radius + c.r + grow)
         })
         .fold(f32::MAX, f32::min)
 }
@@ -441,11 +561,11 @@ fn gap_shape(hx: f32, hy: f32, radius: f32, tx: f32, ty: f32, shape: &[Capsule],
 impl Target<'_> {
     /// How far a hitbox is from the target on frame `ti` of its path: from its real hurtboxes when known. `bounds` are their
     /// shapes' circles, frame by frame.
-    fn gap(&self, ti: usize, hx: f32, hy: f32, radius: f32, bounds: &[Option<Bound>]) -> f32 {
+    pub(crate) fn gap(&self, ti: usize, hx: f32, hy: f32, to: (f32, f32), radius: f32, bounds: &[Option<Bound>]) -> f32 {
         let (tx, ty) = self.path[ti];
         match self.shapes.get(ti) {
-            Some(Some(shape)) => gap_shape(hx, hy, radius, tx, ty, shape, self.grow, bounds.get(ti).copied().flatten()),
-            _ => gap(hx, hy, radius, tx, ty, &self.hurt),
+            Some(Some(shape)) => gap_shape(hx, hy, to, radius, tx, ty, shape, self.grow, bounds.get(ti).copied().flatten()),
+            _ => gap(hx, hy, to, radius, tx, ty, &self.hurt),
         }
     }
 }
@@ -463,11 +583,13 @@ struct Trial {
     window_on: u32,
 }
 
-/// The kit's boxes grouped by attack frame (`frames[k]` for frame k), how far from the partner any of them reaches, and the
-/// hop's heights for attacks that cut its rise short.
+/// The kit's boxes grouped by attack frame (`frames[k]` for frame k), how far from the partner any of them reaches, which frames
+/// have a wanted box and how far those reach, and the hop's heights for attacks that cut its rise short.
 struct Boxes {
     frames: Vec<Vec<Hitbox>>,
     reach: f32,
+    wanted: Vec<bool>,
+    wanted_reach: f32,
     cut_hops: Vec<(u32, Vec<f32>)>,
 }
 
@@ -478,7 +600,10 @@ impl Boxes {
         for b in kit.attack.boxes {
             frames[b.frame as usize].push(*b);
         }
-        let reach = kit.attack.boxes.iter().map(|b| (b.forward * b.forward + b.up * b.up).sqrt() + b.radius).fold(0.0, f32::max);
+        let far = |b: &Hitbox| (b.forward * b.forward + b.up * b.up).sqrt().max(((b.forward + b.to.0).powi(2) + (b.up + b.to.1).powi(2)).sqrt()) + b.radius;
+        let reach = kit.attack.boxes.iter().map(far).fold(0.0, f32::max);
+        let wanted_reach = kit.attack.boxes.iter().filter(|b| kit.attack.wants(b)).map(far).fold(0.0, f32::max);
+        let wanted = frames.iter().map(|f| f.iter().any(|b| kit.attack.wants(b))).collect();
         let cut_hops = kit
             .cut_rise
             .iter()
@@ -492,7 +617,7 @@ impl Boxes {
                 (a, hop)
             })
             .collect();
-        Boxes { frames, reach, cut_hops }
+        Boxes { frames, reach, wanted, wanted_reach, cut_hops }
     }
 
     /// The hop's height on each airborne frame with an attack showing on airborne frame `attack_on`. Only the full hop's rise is
@@ -523,28 +648,35 @@ fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path
             continue;
         }
         let ((px, py), (tx, ty)) = (path[(n - path_from) as usize], target.path[ti]);
-        out.push(gap(px, py, boxes.reach, tx, ty, &wide));
+        out.push(gap(px, py, (0.0, 0.0), boxes.reach, tx, ty, &wide));
     }
 }
 
-/// `try_attack`'s answer for an attack whose every active frame is out of reach by `reach_map`, worked out from the map alone: no
-/// hit, the closest it gets, and its first active frame. None when some frame is in reach, and `try_attack` has to look.
+/// `try_attack`'s answer for an attack whose wanted boxes are out of reach on every frame they're out, by `reach_map`, worked out
+/// from the map alone: no good hit, the closest the wanted boxes get, and its first active frame. None when a wanted box may be in
+/// reach, and `try_attack` has to look. Where every box is wanted (a late hit) that's every box on every frame; for the neutral
+/// air's last hit it skips the attacks whose multi-hits alone come near, which can't return the target.
 fn out_of_reach(kit: &Kit, boxes: &Boxes, map: &[f32], path_from: u32, path_offset: u32, attack_on: u32) -> Option<Trial> {
     let (mut closest, mut window_on) = (f32::MAX, u32::MAX);
+    // The map is for the furthest box: this much more for the furthest wanted one.
+    let spare = boxes.reach - boxes.wanted_reach;
     for k in 1..boxes.frames.len() as u32 {
         if boxes.frames[k as usize].is_empty() {
             continue;
         }
         let n = attack_on + k - 1;
-        if n > kit.hop.len() as u32 {
-            break;
+        if n >= kit.hop.len() as u32 {
+            break; // not on its last airborne frame, as in try_attack
         }
         let offset = path_offset + (n - path_from);
-        let g = map[(n - path_from) as usize];
+        window_on = window_on.min(offset);
+        if !boxes.wanted[k as usize] {
+            continue;
+        }
+        let g = map[(n - path_from) as usize] + spare;
         if g <= 0.0 {
             return None;
         }
-        window_on = window_on.min(offset);
         if !g.is_nan() {
             closest = closest.min(g);
         }
@@ -568,7 +700,9 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
     for k in 1..boxes.frames.len() as u32 {
         let on_frame = &boxes.frames[k as usize];
         let n = attack_on + k - 1;
-        if n > kit.hop.len() as u32 {
+        // Nothing hits on its last airborne frame, the one before it's down: on the Switch, 4 of 4 up airs planned there missed,
+        // with 0.5 to 0.9 to spare, and every return planned before it connected (SSBU Reversing Agent docs/PARTNER_AIRS.md).
+        if n >= kit.hop.len() as u32 {
             break;
         }
         let offset = path_offset + (n - path_from);
@@ -583,7 +717,7 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
                 high: hurt.high.max(HURT_ENVELOPE.high),
                 radius: hurt.radius.max(HURT_ENVELOPE.radius) + target.grow.max(0.0),
             };
-            let far = gap(px, py, boxes.reach, tx, ty, &wide);
+            let far = gap(px, py, (0.0, 0.0), boxes.reach, tx, ty, &wide);
             if far > 0.0 {
                 window_on = window_on.min(offset);
                 closest = closest.min(far);
@@ -595,6 +729,7 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
         // box with a lower id than they have (the forward air's sweet spot, against its late hit). For the sweet spot, the late
         // boxes have higher ids and can't take the hit from it.
         let mut first: Option<(&Hitbox, f32, f32, usize)> = None; // the box, gap, how far the target is past it the way it sends, index
+        let (px, py) = at(n);
         let mut unwanted_gap = f32::MAX;
         let first_wanted = on_frame.iter().filter(|w| kit.attack.wants(w)).map(|w| w.id).min();
         for b in on_frame.iter() {
@@ -604,16 +739,22 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
             if ti >= target.path.len() || landed(ti) {
                 continue;
             }
-            let (px, py) = at(n);
             let (tx, _) = target.path[ti];
             let hx = px + lr * b.forward;
-            let g = target.gap(ti, hx, py + b.up, b.radius, bounds);
+            let g = target.gap(ti, hx, py + b.up, (lr * b.to.0, b.to.1), b.radius, bounds);
             if !kit.attack.wants(b) && first_wanted.map_or(true, |w| b.id < w) {
                 unwanted_gap = unwanted_gap.min(g);
             }
             closest = closest.min(g);
             if g <= 0.0 && first.map_or(true, |f| b.id < f.0.id) {
-                first = Some((b, g, (tx - hx) * lr * kit.attack.sends, ti));
+                let past = match kit.attack.sends {
+                    Sends::Ahead => (tx - hx) * lr,
+                    Sends::Behind => (hx - tx) * lr,
+                    // Sent away from her, which is toward you only from between the two of you.
+                    Sends::Away => (tx - px) * (target.you_x - tx).signum(),
+                    Sends::Up | Sends::Down => f32::MAX,
+                };
+                first = Some((b, g, past, ti));
             }
         }
         if !any {
@@ -621,6 +762,10 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
         }
         if let Some((b, g, ahead, ti)) = first {
             let stun_left = target.stun.get(ti).copied().unwrap_or(0.0);
+            // A short hop's aerial deals 0.85 of its damage, but its knockback still uses the move's own damage (only the percent it
+            // adds is less: `knockback::HitState`), so the check is the same in a short hop. On Switch 1 (2026-11-14, `sh-without`
+            // and `sh-with`) a check at 0.85 moved 58 forced short hops a frame later, and the hits it called too weak had all
+            // replaced the launch.
             let weakest = on_frame
                 .iter()
                 .filter(|w| kit.attack.wants(w))
@@ -660,7 +805,13 @@ fn us_since(t: std::time::Instant) -> u32 {
 /// Plans the return. `earliest` is the first offset an input may be applied on (the reaction rule). `lr` is the partner's
 /// facing.
 pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, false, None, &mut Cost::default())
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, None, &mut Cost::default())
+}
+
+/// `plan` with the first input on offset `on` and no later: the jump then, or a run starting then. From the ground only (in the
+/// air there's no jump to time). Whether going now still reaches, which before the target's DI shows is asked of each DI's flight.
+pub fn plan_on(kit: &Kit, partner: Partner, lr: f32, target: &Target, on: u32, cost: &mut Cost) -> Option<Planned> {
+    plan_with(kit, partner, lr, target, on, 0, false, None, cost)
 }
 
 /// One part of a plan's search. Each is only tried if none before it reached (`steps` gives them in order), so a plan can be made one
@@ -672,6 +823,7 @@ pub enum Step {
     Full,
     Short,
     Run,
+    Sling,
     DoubleShort,
     Double,
 }
@@ -684,6 +836,11 @@ pub fn steps(kit: &Kit, partner: Partner) -> Vec<Step> {
         Partner::Moving { vx, run_room, .. } => (true, false, run_room > 0.0 && vx.abs() < STANDING_SPEED),
         Partner::Standing { .. } => (true, false, false),
     };
+    // A slingshot: turning around anyway (the plan's facing is the other way), it can run the way it faces first.
+    let may_sling = match partner {
+        Partner::Moving { vx, turning: true, .. } => kit.sling_room > 0.0 && kit.run_turn_speed > 0.0 && vx.abs() < STANDING_SPEED,
+        _ => false,
+    };
     let mut out = Vec::new();
     match (grounded, kit.allow) {
         (true, Jumps::Auto) => {
@@ -692,11 +849,17 @@ pub fn steps(kit: &Kit, partner: Partner) -> Vec<Step> {
                 out.push(Step::Run);
             }
             out.extend([Step::DoubleShort, Step::Double]);
+            if may_sling {
+                out.push(Step::Sling);
+            }
         }
         (true, Jumps::Full) => {
             out.push(Step::Full);
             if may_run {
                 out.push(Step::Run);
+            }
+            if may_sling {
+                out.push(Step::Sling);
             }
         }
         (true, Jumps::Short) => out.push(Step::Short),
@@ -715,22 +878,23 @@ pub fn steps(kit: &Kit, partner: Partner) -> Vec<Step> {
 
 /// `plan` for one of its steps alone, adding where its time went to `cost`. A step that doesn't reach still says why, as `plan` does.
 pub fn plan_step(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, step: Step, cost: &mut Cost) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, false, Some(step), cost)
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, Some(step), cost)
 }
 
 /// `plan`, adding where its time went to `cost`.
 pub fn plan_costed(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, cost: &mut Cost) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, false, None, cost)
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, None, cost)
 }
 
 /// `plan` without the reach map's shortcut: every attack is tried in full. The same plan, slower; for tests to check that by.
 #[doc(hidden)]
 pub fn plan_exhaustive(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, true, None, &mut Cost::default())
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, true, None, &mut Cost::default())
 }
 
-fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, exhaustive: bool, only: Option<Step>, cost: &mut Cost)
-    -> Option<Planned> {
+/// `wait`: how many frames past `earliest` a jump from the ground may come (`MAX_WAIT`, or 0 to go on `earliest`).
+fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, wait: u32, exhaustive: bool, only: Option<Step>,
+             cost: &mut Cost) -> Option<Planned> {
     let started = std::time::Instant::now();
     let lands = target.lands;
     // Switch 2, 2026-11-10: 95% of exchanges' slowest plan took 2.2 ms with the short hop and double jump passes, most of it trying
@@ -748,8 +912,8 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
     let mut soonest: Option<Plan> = None;
     let mut path = Vec::with_capacity(kit.hop.len());
     let (jumps, from, x, vx, base_y, attack_from, before, stick_from, double_from, double_near) = match partner {
-        Partner::Standing { x, y } => (earliest..=earliest + MAX_WAIT, 1, x, 0.0, y, 1, 0, STICK_FROM, 0, 0),
-        Partner::Moving { x, y, vx, .. } => (earliest..=earliest + MAX_WAIT, 1, x, vx, y, 1, 0, STICK_FROM, 0, 0),
+        Partner::Standing { x, y } => (earliest..=earliest + wait, 1, x, 0.0, y, 1, 0, STICK_FROM, 0, 0),
+        Partner::Moving { x, y, vx, .. } => (earliest..=earliest + wait, 1, x, vx, y, 1, 0, STICK_FROM, 0, 0),
         Partner::Airborne { x, vx, airborne, base_y, stick_now, attacking_since, double_from, double_near } => {
             if attacking_since.is_some() || airborne + 1 >= last_attack {
                 return None; // committed: nothing left to choose
@@ -784,15 +948,20 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
     let pi = match step {
         Step::Full => 0,
         Step::Short => 1,
-        Step::Run => 2,
+        Step::Run | Step::Sling => 2,
         Step::Double | Step::DoubleShort => 3,
     };
     let short = step == Step::Short;
-    let tries: Vec<(u32, u32)> = match step {
-        Step::Run => (1..=MAX_RUN).map(|run| (run_from + run, run)).collect(),
-        Step::Double | Step::DoubleShort if grounded => (earliest..=earliest + DOUBLE_WAIT).map(|jump_on| (jump_on, 0)).collect(),
-        _ => jumps.clone().map(|jump_on| (jump_on, 0)).collect(),
+    // (jump applied on, frames of run, frames from the stick back to the jump for a slingshot), soonest jump first.
+    let mut tries: Vec<(u32, u32, u32)> = match step {
+        Step::Run => (1..=MAX_RUN).map(|run| (run_from + run, run, 0)).collect(),
+        Step::Sling => (kit.sling_min_run..=MAX_RUN)
+            .flat_map(|run| (1..=SLING_MAX_FLICK).map(move |flick| (1 + run + flick, run, flick)))
+            .collect(),
+        Step::Double | Step::DoubleShort if grounded => (earliest..=earliest + DOUBLE_WAIT.min(wait)).map(|jump_on| (jump_on, 0, 0)).collect(),
+        _ => jumps.clone().map(|jump_on| (jump_on, 0, 0)).collect(),
     };
+    tries.sort_by_key(|t| t.0);
     // The jumps each try is made with: whether a short hop, its heights, and the airborne frames a double jump may show on (0 for
     // none). From the ground a double jump goes on a full hop or a short hop: a short hop's is low and quick, which a full hop's
     // can't be (Switch 2, 2026-11-10: forced to full hop double jumps, none of 89 ground starts had a plan).
@@ -806,7 +975,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
         Step::Short => vec![(short, kit.short_hop, 0..=0)],
         _ => vec![(false, kit.hop, 0..=0)],
     };
-    for (jump_on, run) in tries {
+    for (jump_on, run, sling) in tries {
         // Offset of the first airborne frame on the path.
         let path_offset = if jump_on == 0 { 1 } else { jump_on + kit.jump_squat + 1 };
         // Offset of the first active frame of an attack starting on airborne frame `a`.
@@ -830,9 +999,16 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
         };
         for &stick in STICKS.iter() {
             // With the stick held along the run through the jump, it leaves the ground faster and steers from the first frame.
-            let hold = run > 0 && stick as f32 == lr;
-            let (arc_x, arc_vx) = if run > 0 { run_takeoff(kit, x, lr, run, back, hold) } else { (arc_x, arc_vx) };
-            if run > 0 && (arc_x - x).abs() > run_room {
+            let hold = sling == 0 && run > 0 && stick as f32 == lr;
+            let (arc_x, arc_vx) = if sling > 0 {
+                sling_takeoff(kit, x, -lr, run, sling)
+            } else if run > 0 {
+                run_takeoff(kit, x, lr, run, back, hold)
+            } else {
+                (arc_x, arc_vx)
+            };
+            let room = if sling > 0 { kit.sling_room } else { run_room };
+            if run > 0 && (arc_x - x).abs() > room {
                 continue;
             }
             let (before, stick_from) = if hold { (stick, 1) } else { (before, stick_from) };
@@ -889,7 +1065,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                 }
                 let t = shortcut.unwrap_or_else(|| try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, target, &bounds));
                 let candidate = |hit_on, hit_frame, margin| Plan {
-                    jump_on, run, short, double_on, stick, attack_on, hit_on, hit_frame, margin, robust: false, deep: false,
+                    jump_on, run, short, double_on, stick, attack_on, hit_on, hit_frame, margin, robust: false, deep: false, sling,
                 };
                 if t.window_on < earliest_window {
                     earliest_window = t.window_on;
@@ -1002,7 +1178,7 @@ mod tests {
     }
 
     fn at(path: &[(f32, f32)], lands: Option<usize>) -> Target<'_> {
-        Target { path, lands, stun: &[], percent: 40.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0 }
+        Target { path, lands, you_x: -1000.0, stun: &[], percent: 40.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0 }
     }
 
     #[test]
@@ -1023,12 +1199,13 @@ mod tests {
     fn the_distance_to_a_capsule_is_to_its_nearest_point() {
         let c = Capsule { ax: 0.0, ay: 0.0, bx: 0.0, by: 10.0, r: 1.0 };
         for around in [None, Some(bound(&[c]))] {
-            assert!((gap_shape(3.0, 5.0, 1.0, 0.0, 0.0, &[c], 0.0, around) - 1.0).abs() < 1e-5);
-            assert!((gap_shape(0.0, 13.0, 1.0, 0.0, 0.0, &[c], 0.0, around) - 1.0).abs() < 1e-5);
-            assert!((gap_shape(3.0, 5.0, 1.0, 0.0, 0.0, &[c], 0.5, around) - 0.5).abs() < 1e-5);
+            assert!((gap_shape(3.0, 5.0, (0.0, 0.0), 1.0, 0.0, 0.0, &[c], 0.0, around) - 1.0).abs() < 1e-5);
+            assert!((gap_shape(0.0, 13.0, (0.0, 0.0), 1.0, 0.0, 0.0, &[c], 0.0, around) - 1.0).abs() < 1e-5);
+            assert!((gap_shape(3.0, 5.0, (0.0, 0.0), 1.0, 0.0, 0.0, &[c], 0.5, around) - 0.5).abs() < 1e-5);
         }
         // Far away, the circle answers: never more than the true distance.
-        assert!(gap_shape(40.0, 5.0, 1.0, 0.0, 0.0, &[c], 0.0, Some(bound(&[c]))) <= gap_shape(40.0, 5.0, 1.0, 0.0, 0.0, &[c], 0.0, None));
+        assert!(gap_shape(40.0, 5.0, (0.0, 0.0), 1.0, 0.0, 0.0, &[c], 0.0, Some(bound(&[c])))
+            <= gap_shape(40.0, 5.0, (0.0, 0.0), 1.0, 0.0, 0.0, &[c], 0.0, None));
     }
 
     #[test]
@@ -1477,5 +1654,76 @@ mod tests {
         let b0 = ZELDA_FAIR.iter().find(|b| b.id == 0).unwrap();
         assert!(!FAIR_LATE.wants(b0) && FAIR_SWEET.wants(b0));
         assert!(ZELDA_FAIR.iter().filter(|b| b.id != 0).all(|b| FAIR_LATE.wants(b) && !FAIR_SWEET.wants(b)));
+    }
+
+    /// One big box around her on frames 6 and 7, sending the given way: a stand-in for the neutral air's last hit or the up air.
+    const AROUND: [Hitbox; 2] = [
+        Hitbox { frame: 6, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0) },
+        Hitbox { frame: 7, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0) },
+    ];
+
+    fn around(sends: Sends) -> Kit<'static> {
+        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends };
+        Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) }
+    }
+
+    #[test]
+    fn a_hit_sending_away_from_her_returns_only_from_your_side() {
+        // The target hangs 6 to her left at the height of airborne frame 13; she can't drift. With you further left, sending it
+        // away from her sends it to you, whichever way she faces; with you to her right, it would go the wrong way.
+        let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+        for lr in [1.0, -1.0] {
+            let left = Target { you_x: -100.0, ..at(&target, None) };
+            let p = plan(&around(Sends::Away), Partner::Standing { x: 0.0, y: 0.0 }, lr, &left, 1).unwrap();
+            assert!(p.miss.is_none() && p.plan.margin > 0.0, "{p:?}");
+            let right = Target { you_x: 100.0, ..at(&target, None) };
+            let p = plan(&around(Sends::Away), Partner::Standing { x: 0.0, y: 0.0 }, lr, &right, 1).unwrap();
+            assert!(p.miss.is_some(), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_hit_sending_up_or_down_has_no_side() {
+        let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+        for sends in [Sends::Up, Sends::Down] {
+            for you_x in [-100.0, 100.0] {
+                let t = Target { you_x, ..at(&target, None) };
+                let p = plan(&around(sends), Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &t, 1).unwrap();
+                assert!(p.miss.is_none(), "{sends:?} {you_x} {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_earlier_unwanted_box_spoils_the_hit() {
+        // A multi-hit's box, three frames before the last hit, wide enough to meet the target wherever the last hit could: no plan.
+        const BOXES: [Hitbox; 2] = [
+            Hitbox { frame: 6, id: 1, forward: 0.0, up: 8.0, radius: 30.0, damage: 2.5, kbg: 10.0, bkb: 30.0, to: (0.0, 0.0) },
+            Hitbox { frame: 9, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0) },
+        ];
+        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away };
+        let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) };
+        let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+        let t = Target { you_x: -100.0, ..at(&target, None) };
+        let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &t, 1).unwrap();
+        assert!(p.miss.is_some(), "{p:?}");
+    }
+
+    #[test]
+    fn no_hit_is_planned_on_its_last_airborne_frame() {
+        // A box 10 below her, against a target that only a full hop's last airborne frame (1.18 up) brings it to. A unit higher,
+        // the frame before (2.53 up) reaches too, and that's planned. (A double jump falls to other heights.)
+        const BELOW: [Hitbox; 2] = [
+            Hitbox { frame: 6, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0) },
+            Hitbox { frame: 7, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0) },
+        ];
+        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down };
+        let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
+        let low = vec![(0.0, -22.5); 120];
+        let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&low, None), 1).unwrap();
+        assert!(p.miss.is_some(), "{p:?}");
+        let higher = vec![(0.0, -21.4); 120];
+        let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&higher, None), 1).unwrap();
+        assert!(p.miss.is_none(), "{p:?}");
     }
 }

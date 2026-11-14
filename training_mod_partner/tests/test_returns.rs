@@ -34,6 +34,7 @@ impl Flight {
         Target {
             path: &self.pts,
             lands: self.lands,
+            you_x: self.falcon_x,
             stun: &self.stun,
             percent: self.damage,
             weight: MARIO_WEIGHT,
@@ -128,6 +129,38 @@ fn the_reach_map_plans_the_same_as_trying_every_attack() {
                     let fast = plan(&kit, start, -1.0, &fl.target(), earliest);
                     let full = plan_exhaustive(&kit, start, -1.0, &fl.target(), earliest);
                     assert_eq!(fast, full, "{allow:?} {ahead} ahead, {:.1}%, {start:?}", fl.damage);
+                    compared += 1;
+                }
+            }
+        }
+    }
+    println!("{compared} plans compared");
+}
+
+/// For the moves whose wanted boxes are only some of them (the sweet spots, the neutral air's last hit, the down air's meteor), the
+/// shortcut also skips attacks only the other boxes reach: it still finds the same plan as trying every attack in full, and no plan
+/// where that finds none. Only the reason given for no plan may differ.
+#[test]
+fn the_reach_map_finds_the_same_plans_for_every_move() {
+    use training_mod_partner::plan::{plan_exhaustive, Kit};
+    let flights = load();
+    let mut compared = 0;
+    for attack in [FAIR_SWEET, NAIR, UAIR, DAIR_LATE, DAIR_METEOR] {
+        let kit = Kit { attack, ..ZELDA_KIT };
+        for ahead in [50.0, 78.0] {
+            for fl in &flights {
+                let earliest = (fl.move_start + 15).saturating_sub(fl.final_frame).max(1);
+                let x = fl.falcon_x + ahead;
+                let starts = [
+                    Partner::Standing { x, y: 0.01 },
+                    Partner::Moving { x, y: 0.01, vx: -0.6, turning: false, run_room: f32::MAX },
+                    Partner::Airborne { x, vx: -0.4, airborne: 6, base_y: 0.01, stick_now: 0, attacking_since: None, double_from: 6, double_near: 0 },
+                ];
+                for start in starts {
+                    let good = |p: Option<training_mod_partner::plan::Planned>| p.filter(|p| p.miss.is_none()).map(|p| p.plan);
+                    let fast = good(plan(&kit, start, -1.0, &fl.target(), earliest));
+                    let full = good(plan_exhaustive(&kit, start, -1.0, &fl.target(), earliest));
+                    assert_eq!(fast, full, "{attack:?} {ahead} ahead, {:.1}%, {start:?}", fl.damage);
                     compared += 1;
                 }
             }
@@ -351,4 +384,162 @@ fn cost_with_real_hurtboxes() {
         n += 1;
     }
     println!("with real hurtboxes: mean {:.3} ms, slowest {:.3} ms on this PC", total * 1000.0 / n as f64, slowest * 1000.0);
+}
+
+/// Each of Zelda's return moves against the same recorded flights, from a few distances ahead, facing Falcon: how many it plans to
+/// land, why the rest don't, and the slowest plan on this PC. Run with --ignored --nocapture.
+#[test]
+#[ignore]
+fn each_move_against_falcons_forward_tilt() {
+    use training_mod_partner::plan::{Kit, Miss};
+    let flights = load();
+    let moves = [("fair", FAIR_LATE), ("nair", NAIR), ("uair", UAIR), ("dair", DAIR_LATE), ("dair_meteor", DAIR_METEOR)];
+    for (name, attack) in moves {
+        let kit = Kit { attack, ..ZELDA_KIT };
+        for ahead in [30.0f32, 50.0, ZELDA_AHEAD] {
+            let (mut ok, mut why, mut slowest) = (0, BTreeMap::<&str, u32>::new(), 0f64);
+            for fl in &flights {
+                let earliest = (fl.move_start + 15).saturating_sub(fl.final_frame).max(1);
+                let partner = Partner::Moving { x: fl.falcon_x + ahead, y: 0.01, vx: 0.0, turning: false, run_room: f32::MAX };
+                let start = Instant::now();
+                let p = plan(&kit, partner, -1.0, &fl.target(), earliest);
+                slowest = slowest.max(start.elapsed().as_secs_f64());
+                let kind = match p.map(|p| p.miss) {
+                    None => "no_plan",
+                    Some(None) => "planned",
+                    Some(Some(Miss::TooLate(_))) => "too_late",
+                    Some(Some(Miss::OutOfReach(_))) => "out_of_reach",
+                    Some(Some(Miss::WrongHitbox)) => "wrong_hitbox",
+                    Some(Some(Miss::WrongWay)) => "wrong_way",
+                };
+                if kind == "planned" {
+                    ok += 1;
+                } else {
+                    *why.entry(kind).or_default() += 1;
+                }
+            }
+            println!("{name:12} {ahead:5.0} ahead: {ok:3} of {} planned; {why:?}; slowest {:.2} ms", flights.len(), slowest * 1000.0);
+        }
+    }
+}
+
+/// Every aerial plan on the logged flights, from 20 to 100 ahead, standing and walking toward you, with each Return Jump setting
+/// and every move of Zelda's kit: `AIRSAME` lines, to compare two builds' plans. Ignored: it prints.
+#[test]
+#[ignore]
+fn aerial_plans_on_logged_flights() {
+    use training_mod_partner::plan::{Jumps, Kit};
+    let flights = load();
+    let attacks = [("fair", FAIR_LATE), ("bair", BAIR_LATE), ("fsweet", FAIR_SWEET)];
+    for (name, attack) in attacks {
+        for allow in [Jumps::Auto, Jumps::Full, Jumps::Short, Jumps::Double] {
+            let kit = Kit { allow, attack, ..ZELDA_KIT };
+            for ahead in [20.0f32, 38.0, 58.0, 78.0, 100.0] {
+                for (i, fl) in flights.iter().enumerate() {
+                    let x = fl.falcon_x + ahead;
+                    let earliest = (fl.move_start + 15).saturating_sub(fl.final_frame).max(1);
+                    for (start, partner) in [("stand", Partner::Standing { x, y: 0.01 }),
+                                             ("walk", Partner::Moving { x, y: 0.01, vx: -0.9, turning: false, run_room: f32::MAX })] {
+                        let p = plan(&kit, partner, -1.0, &fl.target(), earliest);
+                        let shown = match p {
+                            Some(p) if p.miss.is_none() => format!("{:?}", p.plan),
+                            Some(p) => format!("miss {:?}", core::mem::discriminant(p.miss.as_ref().unwrap())),
+                            None => "none".to_string(),
+                        };
+                        println!("AIRSAME {name} {allow:?} {ahead} {i} {start} {shown}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The slingshot's takeoff against the slingshot pass (Switch 1, 2026-11-14, `sl-zelda`): from a 20-frame run, the stick flicked back
+/// and the jump 1, 3 and 5 frames later, she leaves the ground at 1.0809, 0.9185 and 0.7561 along the run (after her air brake),
+/// facing back.
+#[test]
+fn the_slingshot_leaves_the_ground_as_logged() {
+    use training_mod_partner::plan::{sling_takeoff, Kit};
+    let kit = Kit { run_turn_brake: ZELDA_RUN_TURN_BRAKE, run_turn_speed: ZELDA_RUN_TURN_SPEED, sling_min_run: ZELDA_SLING_MIN_RUN, ..ZELDA_KIT };
+    for (flick, logged) in [(1, 1.0809f32), (3, 0.9185), (5, 0.7561)] {
+        let (_, vx) = sling_takeoff(&kit, 0.0, 1.0, 20, flick);
+        let first = vx - kit.drift.brake;
+        assert!((first - logged).abs() < 0.0002, "flick {flick}: {first} against {logged}");
+    }
+}
+
+/// A target behind her back, 60 along her facing now, with you beyond it, landing 40 frames on: a back air can reach it only by
+/// running toward it and turning around into the jump (the slingshot). Off (no room for it), nothing reaches.
+#[test]
+fn only_a_slingshot_reaches_a_target_far_behind_her_back() {
+    use training_mod_partner::plan::{Kit, Partner};
+    let path: Vec<(f32, f32)> = vec![(60.0, 10.0); 150];
+    let target = Target { path: &path, lands: Some(40), you_x: 300.0, stun: &[], percent: 50.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0 };
+    // Facing +x now; the back air needs her facing -x (`turning`), sending +x, toward you.
+    let partner = Partner::Moving { x: 0.0, y: 0.01, vx: 0.0, turning: true, run_room: f32::MAX };
+    let off = Kit { attack: BAIR_LATE, ..ZELDA_KIT };
+    assert!(plan(&off, partner, -1.0, &target, 1).map_or(true, |p| p.miss.is_some()), "{:?}", plan(&off, partner, -1.0, &target, 1));
+    let on = Kit {
+        sling_room: f32::MAX,
+        run_turn_brake: ZELDA_RUN_TURN_BRAKE,
+        run_turn_speed: ZELDA_RUN_TURN_SPEED,
+        sling_min_run: ZELDA_SLING_MIN_RUN,
+        ..off
+    };
+    let p = plan(&on, partner, -1.0, &target, 1).expect("a plan");
+    assert!(p.miss.is_none() && p.plan.sling > 0 && p.plan.run >= ZELDA_SLING_MIN_RUN, "{:?}", p);
+}
+
+/// How far a back air reaches behind her back with the slingshot and without, by when the target lands: `A` some other jump reaches,
+/// `S` only the slingshot. Ignored: it prints. (2026-11-14: landing 40 frames on, the others reach to 45 and the slingshot to 70;
+/// landing at 45, to 50 and 75.)
+#[test]
+#[ignore]
+fn slingshot_reach() {
+    use training_mod_partner::plan::{Kit, Partner};
+    let partner = Partner::Moving { x: 0.0, y: 0.01, vx: 0.0, turning: true, run_room: f32::MAX };
+    let off = Kit { attack: BAIR_LATE, ..ZELDA_KIT };
+    let on = Kit { sling_room: f32::MAX, run_turn_brake: ZELDA_RUN_TURN_BRAKE, run_turn_speed: ZELDA_RUN_TURN_SPEED, sling_min_run: ZELDA_SLING_MIN_RUN, ..off };
+    for lands in [35usize, 40, 45, 50, 60] {
+        let mut line = format!("PROBE lands {lands}:");
+        for d in (30..=110).step_by(5) {
+            let path: Vec<(f32, f32)> = vec![(d as f32, 10.0); 150];
+            let t = Target { path: &path, lands: Some(lands), you_x: 300.0, stun: &[], percent: 50.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0 };
+            let a = plan(&off, partner, -1.0, &t, 1).map_or(false, |p| p.miss.is_none());
+            let b = plan(&on, partner, -1.0, &t, 1).map(|p| (p.miss.is_none(), p.plan.sling));
+            line += &format!(" {d}:{}{}", if a { "A" } else { "-" }, match b { Some((true, s)) if s > 0 => "S", Some((true, _)) => "a", _ => "-" });
+        }
+        println!("{line}");
+    }
+}
+
+/// On the logged flights: a back air from standing facing you (so she has to turn around: the target is between you and her), from
+/// 20 to 100 ahead, with the slingshot and without. Ignored: it prints.
+#[test]
+#[ignore]
+fn slingshot_on_logged_flights() {
+    use training_mod_partner::plan::{Kit, Partner};
+    let flights = load();
+    let off = Kit { attack: BAIR_LATE, ..ZELDA_KIT };
+    let on = Kit { sling_room: f32::MAX, run_turn_brake: ZELDA_RUN_TURN_BRAKE, run_turn_speed: ZELDA_RUN_TURN_SPEED, sling_min_run: ZELDA_SLING_MIN_RUN, ..off };
+    for ahead in [20.0f32, 38.0, 58.0, 78.0, 100.0, 120.0, 150.0, 180.0] {
+        let (mut without, mut with, mut slung) = (0, 0, 0);
+        for fl in &flights {
+            let x = fl.falcon_x + ahead;
+            let earliest = (fl.move_start + 15).saturating_sub(fl.final_frame).max(1);
+            let partner = Partner::Moving { x, y: 0.01, vx: 0.0, turning: true, run_room: f32::MAX };
+            // Facing you is -x here (you're at falcon_x, behind): turned around she faces +x, and the back air sends -x, toward you.
+            if plan(&off, partner, 1.0, &fl.target(), earliest + 2).map_or(false, |p| p.miss.is_none()) {
+                without += 1;
+            }
+            if let Some(p) = plan(&on, partner, 1.0, &fl.target(), earliest + 2).filter(|p| p.miss.is_none()) {
+                with += 1;
+                slung += (p.plan.sling > 0) as u32;
+                if p.plan.sling > 0 {
+                    println!("SLUNG {ahead} ahead: {:.0}%, lands {:?}, run {} flick {}, hit on {}, margin {:.2}", fl.damage, fl.lands, p.plan.run, p.plan.sling, p.plan.hit_on, p.plan.margin);
+                }
+            }
+        }
+        println!("SLING {ahead} ahead: back air reaches {without} of {} without, {with} with ({slung} by a slingshot)", flights.len());
+    }
 }

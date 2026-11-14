@@ -10,11 +10,11 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
-use smash::phx::Vector2f;
 use training_mod_partner::predict::{predict, Contact, Launch, Point};
 
 use crate::training::frame_counter;
 use crate::training::partner::rep;
+use crate::training::partner::vector::GameVector;
 
 const NUM_ENTRIES: usize = 4;
 /// Longest flight predicted. An up throw at high percent on the Training stage landed on frame 180, the limit before.
@@ -32,6 +32,18 @@ static PREDICTED: [AtomicBool; NUM_ENTRIES] =
 
 unsafe fn read_f32(base: *const u8, offset: usize) -> f32 {
     core::ptr::read_volatile(base.add(offset) as *const f32)
+}
+
+extern "C" {
+    // In the game (13.0.5 at 0x7102089250) but not in skyline-smash. It returns an integer: the game's own
+    // `FighterStopModuleImpl::get_damage_stop_frame` returns either a work int or this call's result.
+    #[link_name = "\u{1}_ZN3app8lua_bind40StopModule__get_hit_stop_real_frame_implEPNS_26BattleObjectModuleAccessorE"]
+    fn get_hit_stop_real_frame(module_accessor: *mut BattleObjectModuleAccessor) -> u64;
+}
+
+/// The hitlag (hit stop) frames the game holds for this fighter now.
+pub unsafe fn hitlag_left(boma: &mut BattleObjectModuleAccessor) -> u32 {
+    get_hit_stop_real_frame(boma) as u32
 }
 
 /// What the game holds for this fighter's launch now.
@@ -60,12 +72,13 @@ pub unsafe fn read_launch(boma: &mut BattleObjectModuleAccessor) -> Launch {
     }
 }
 
-/// Whether moving between two points meets the stage: the game's own ground ray, floor if the surface faces up.
+/// Whether moving between two points meets the stage: the game's own ground ray, floor if the surface faces up. Its vectors are
+/// the game's 16 bytes: it writes all 16 of the normal (see `vector`).
 pub unsafe fn ground(boma: &mut BattleObjectModuleAccessor, from: Point, to: Point) -> Option<Contact> {
-    let start = Vector2f { x: from.x, y: from.y };
-    let along = Vector2f { x: to.x - from.x, y: to.y - from.y };
-    let mut normal = Vector2f { x: 0.0, y: 0.0 };
-    if GroundModule::ray_check_hit_normal(boma, &start, &along, &mut normal, true) == 0 {
+    let start = GameVector::xy(from.x, from.y);
+    let along = GameVector::xy(to.x - from.x, to.y - from.y);
+    let mut normal = GameVector::default();
+    if GroundModule::ray_check_hit_normal(boma, start.as_2f(), along.as_2f(), normal.as_2f_mut(), true) == 0 {
         return None;
     }
     Some(if normal.y > 0.5 { Contact::Floor } else { Contact::Wall })

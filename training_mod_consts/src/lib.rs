@@ -115,8 +115,10 @@ pub struct TrainingModpackMenu {
     pub partner_reaction: Delay,
     // Added after the beta: a settings file without it loads with the default (the struct's serde(default)).
     pub partner_jump: PartnerJump,
-    // Added after the Return Jump row, under its own key: a settings file without it loads with Auto.
-    pub partner_move: PartnerMove,
+    // Added after the Return Jump row, under its own key: a settings file without it loads with Auto. Renamed from partner_move when
+    // the neutral, up and down airs were added, and from partner_moves when Zelda's specials were: a saved row of the old length would
+    // fail to load and take the whole file with it.
+    pub partner_return_moves: PartnerMove,
     #[serde(default)]
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
 }
@@ -260,7 +262,7 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_stimulus: PartnerStimulus::MOVE_START,
     partner_reaction: Delay::D15,
     partner_jump: PartnerJump::AUTO,
-    partner_move: PartnerMove::AUTO,
+    partner_return_moves: PartnerMove::AUTO,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
 };
 
@@ -1214,8 +1216,8 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     ));
     partner_tab_submenus.push(PartnerMove::to_submenu(
         "Return Move",
-        "partner_move",
-        "Return Move (Return): What the partner hits with. Auto: the late forward air facing you, the late back air facing away.\nForward Air, Back Air: the late hit only, turning first if needed. Sweet Spot: the 20% kick, on its first frame.",
+        "partner_return_moves",
+        "Return Move (Return): What the partner hits with. Auto: the late forward air facing you, the late back air facing away; where neither reaches, the special that does.\nForward Air, Back Air: the late hit, turning first if needed. Sweet Spot, Meteor: on its first frame. Neutral Air: its last hit, from between you. Up Air, Down Air: up or down.\nDin's Fire, Phantom Slash: from where it stands, facing you, for flights long enough to reach (Din's Fire: far away, high percents).\nFarore's Wind: warps to reappear beyond the opponent from you. Nayru's Love: when the opponent comes close.",
         ToggleSingle,
         false,
     ));

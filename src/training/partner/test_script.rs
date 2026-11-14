@@ -70,7 +70,7 @@ const TILT_STICK: i32 = 70;
 const FTILT_RUN_FRAMES: u32 = 200;
 
 /// In order, as Down selects them.
-const SCENARIOS: u32 = 28;
+const SCENARIOS: u32 = 46;
 const PRESS: u32 = 0; // one-frame jump presses, for the input delay
 const FAIR: u32 = 1; // full hop, forward air, drift forward
 const DRIFT_BACK_KIND: u32 = 2; // full hop, stick held back, forward air chosen by air_kind
@@ -98,7 +98,196 @@ const BEHAVIOR_PROBE: u32 = 23; // Right turns on B lines: each CPU's status and
 const JUMP_ROW: u32 = 24; // Right steps the Return Jump row: Auto, Full Hop, Short Hop, Double Jump, Auto...
 const BAIR_STILL: u32 = 25; // full hop and back air with the stick neutral throughout: no drift (capturing it for the return)
 const REP_LOOP_BAIR_STILL: u32 = 26; // reps of that, with the drill log on
-const MOVE_ROW: u32 = 27; // Right steps the Return Move row: Auto, Forward Air, Back Air, Fair Sweet Spot, Bair Sweet Spot, Auto...
+const MOVE_ROW: u32 = 27; // Right steps the Return Move row: Auto, Forward Air, Back Air, Fair Sweet Spot, Bair Sweet Spot,
+// Neutral Air, Up Air, Down Air, Dair Meteor, Auto...
+const NAIR_STILL: u32 = 28; // full hop and neutral air with the stick neutral throughout: no drift (capturing it for the return)
+const UAIR_STILL: u32 = 29; // the same, up air
+const DAIR_STILL: u32 = 30; // the same, down air
+const REP_LOOP_AIRS_STILL: u32 = 31; // reps of those three in turn, with the drill log on
+const KIT_CAPTURE: u32 = 32; // reps of KIT_ITEMS in turn, with the drill log on: one pass captures a fighter's jumps and aerials
+const KIT_GROUND: u32 = 33; // reps of KIT_GROUND_ITEMS in turn, the drill log on: the same for jab, tilts, smashes, dash attack, grab
+const KIT_MOVE: u32 = 34; // reps of KIT_MOVE_ITEMS in turn, the drill log on: drift, running jumps, double jump drift, early aerials
+const KIT_SPECIAL: u32 = 35; // reps of KIT_SPECIAL_ITEMS in turn, the drill log on: Zelda's specials, how they move her and their boxes
+const KIT_DINS: u32 = 36; // reps of KIT_DINS_ITEMS in turn, the drill log on: Din's Fire, the fireball's path and blast (A lines)
+const KIT_PHANTOM: u32 = 37; // reps of KIT_PHANTOM_ITEMS in turn, the drill log on: the Phantom by charge, its attack and path (A lines)
+const KIT_DINS_AGES: u32 = 38; // reps of KIT_DINS_AGE_ITEMS: Din's Fire let go at each age that lands it on a CPU 60 ahead (its damage)
+const KIT_PHANTOM_FORMS: u32 = 39; // reps of KIT_PHANTOM_FORM_ITEMS: each Phantom attack and charge, for a CPU close in front (damage)
+const SPECIAL_SWEEP: u32 = 40; // Right: the return sweep's third table, for Zelda's specials (set the Return Move row first)
+const SPECIAL_WATCH_SWEEP: u32 = 41; // Right: At The Hit, the scripted P1, with the specials table (Zelda on Stop: she stands still)
+const AIR_SPECIAL_SWEEP: u32 = 42; // Right: the starts sweep's jumps (AIR_PICK), for her specials from the air (the Return Move row on Auto)
+const KIT_SPECIAL_MOVING: u32 = 43; // reps of KIT_SPECIAL_MOVING_ITEMS in turn, the drill log on: her specials with speed across
+const MOVING_SPECIAL_SWEEP: u32 = 44; // Right: the starts sweep's moving starts (MOVING_PICK), for her specials with speed across
+const KIT_SLINGSHOT: u32 = 45; // reps of KIT_SLING_ITEMS in turn, the drill log on: a run turned around into a jump (the slingshot)
+// Not on the D-pad, only in KIT_CAPTURE's cycle: a full hop, a short hop, and a full hop with a double jump, no attack, no drift.
+const KIT_FULL_HOP: u32 = 100;
+const KIT_SHORT_HOP: u32 = 101;
+const KIT_DOUBLE: u32 = 102;
+const KIT_DOUBLE_AT: u32 = 20; // the double jump's press, by script frame: airborne frame 16 of the full hop
+const KIT_DOUBLE_RUN_FRAMES: u32 = 200;
+const AIRS_ITEMS: [u32; 3] = [NAIR_STILL, UAIR_STILL, DAIR_STILL];
+const KIT_ITEMS: [u32; 8] = [KIT_FULL_HOP, KIT_SHORT_HOP, KIT_DOUBLE, NAIR_STILL, FAIR_STILL, BAIR_STILL, UAIR_STILL, DAIR_STILL];
+// Only in KIT_GROUND's cycle. Each presses on script frame KIT_PRESS_AT from standing. The dash attacks go forward then back, so the
+// pass stays where it started.
+const KIT_JAB: u32 = 103;
+const KIT_FTILT: u32 = 104;
+const KIT_UTILT: u32 = 105;
+const KIT_DTILT: u32 = 106;
+const KIT_FSMASH: u32 = 107;
+const KIT_USMASH: u32 = 108;
+const KIT_DSMASH: u32 = 109;
+const KIT_DASH_ATTACK: u32 = 110;
+const KIT_DASH_ATTACK_BACK: u32 = 111;
+const KIT_GRAB: u32 = 112;
+const KIT_GROUND_ITEMS: [u32; 10] =
+    [KIT_JAB, KIT_FTILT, KIT_UTILT, KIT_DTILT, KIT_FSMASH, KIT_USMASH, KIT_DSMASH, KIT_DASH_ATTACK, KIT_DASH_ATTACK_BACK, KIT_GRAB];
+const KIT_PRESS_AT: u32 = 2;
+// Only in KIT_MOVE's cycle, each from standing, in forward and back pairs so the pass stays put:
+// - a full hop with the stick held all the way from KIT_DRIFT_FROM for KIT_DRIFT_FRAMES, then let go: air drift's accel, max, brake;
+// - a dash for KIT_RUN_FRAMES, then a full hop with the stick let go: how much of the dash the jump keeps;
+// - a full hop and a double jump (pressed on KIT_DOUBLE_AT) with the stick held from just before: the double jump's speed across;
+// - a full hop with a neutral air pressed on script frame 3, 4 or 5: how an early attack cuts the rise.
+const KIT_DRIFT_F: u32 = 113;
+const KIT_DRIFT_B: u32 = 114;
+const KIT_RUN_JUMP_F: u32 = 115;
+const KIT_RUN_JUMP_B: u32 = 116;
+const KIT_DOUBLE_F: u32 = 117;
+const KIT_DOUBLE_B: u32 = 118;
+const KIT_EARLY_3: u32 = 119;
+const KIT_EARLY_4: u32 = 120;
+const KIT_EARLY_5: u32 = 121;
+// A full hop drifting forward, the stick let go two frames before the double jump's press: what the double jump does with the speed.
+const KIT_DOUBLE_N: u32 = 122;
+// Only in KIT_SPECIAL's cycle. Farore's Wind: up special (the stick up) pressed on KIT_PRESS_AT from standing, or on
+// KIT_AIR_PRESS_AT in a full hop, then the stick held one way for KIT_FW_STICK_FRAMES. Nayru's Love and Phantom Slash pressed the
+// same way, the stick neutral and down.
+const KIT_FW_G_UP: u32 = 123;
+const KIT_FW_G_FWD_UP: u32 = 124;
+const KIT_FW_G_FWD: u32 = 125;
+const KIT_FW_G_BACK: u32 = 126;
+const KIT_FW_G_NEUTRAL: u32 = 127;
+const KIT_FW_G_FWD_HALF: u32 = 128;
+const KIT_FW_A_UP: u32 = 129;
+const KIT_FW_A_FWD: u32 = 130;
+const KIT_FW_A_DOWN_FWD: u32 = 131;
+const KIT_FW_A_DOWN: u32 = 132;
+const KIT_NAYRU_G: u32 = 133;
+const KIT_NAYRU_A: u32 = 134;
+const KIT_PHANTOM_A: u32 = 135;
+const KIT_SPECIAL_ITEMS: [u32; 13] = [
+    KIT_FW_G_UP, KIT_FW_G_FWD_UP, KIT_FW_G_FWD, KIT_FW_G_BACK, KIT_FW_G_NEUTRAL, KIT_FW_G_FWD_HALF, KIT_FW_A_UP, KIT_FW_A_FWD,
+    KIT_FW_A_DOWN_FWD, KIT_FW_A_DOWN, KIT_NAYRU_G, KIT_NAYRU_A, KIT_PHANTOM_A,
+];
+// Only in KIT_DINS's cycle. Din's Fire: side special (the stick forward) pressed on KIT_PRESS_AT from standing, or on
+// KIT_AIR_PRESS_AT in a full hop, the button held for KIT_DINS_HOLD frames (past the fireball's life: it goes off by itself), 37 or
+// 47 (it goes off at about 25 and 35 frames old: it appears 12 frames in), with the stick neutral, up or down while held; or let go
+// straight away.
+const KIT_DF_G_TAP: u32 = 136;
+const KIT_DF_G_HOLD: u32 = 137;
+const KIT_DF_G_HOLD_20: u32 = 138;
+const KIT_DF_G_UP: u32 = 139;
+const KIT_DF_G_DOWN: u32 = 140;
+const KIT_DF_A_HOLD: u32 = 141;
+const KIT_DF_A_HOLD_20: u32 = 142;
+const KIT_DINS_ITEMS: [u32; 7] = [KIT_DF_G_TAP, KIT_DF_G_HOLD, KIT_DF_G_HOLD_20, KIT_DF_G_UP, KIT_DF_G_DOWN, KIT_DF_A_HOLD, KIT_DF_A_HOLD_20];
+// Only in KIT_PHANTOM's cycle. Phantom Slash: down special (the stick down) tapped on KIT_PRESS_AT from standing, or on
+// KIT_AIR_PRESS_AT in a full hop, then the special tapped again (the stick neutral) the item's frames later (KIT_PHANTOM_PRESSES; 0
+// for no second press), then nothing until the Phantom has gone. Zelda's down special doesn't read a hold or a release: a new
+// press while she's in it sends the Phantom, from param_special_lw's attack_frame on (lua2cpp_zelda, the status's main). With
+// none, she ends it and the Phantom builds to full by itself (2026-11-12 captures).
+const KIT_PHANTOM_ITEMS: [u32; 18] = [143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160];
+const KIT_PHANTOM_PRESSES: [(u32, bool); 18] = [
+    (0, false),
+    (8, false),
+    (16, false),
+    (19, false),
+    (22, false),
+    (25, false),
+    (28, false),
+    (31, false),
+    (34, false),
+    (38, false),
+    (42, false),
+    (46, false),
+    (50, false),
+    (55, false),
+    (60, false),
+    (64, false),
+    (25, true),
+    (45, true),
+];
+const KIT_PHANTOM_RUN_FRAMES: u32 = 340;
+// Only in KIT_PHANTOM_FORMS's cycle: the second press for each attack and charge (kick 3, punch 4, S 5 and 6, L 7 and 8, max 9),
+// from the ground, as KIT_PHANTOM's items press it. Meant for a save state with the CPU about 22 ahead of Zelda.
+const KIT_PHANTOM_FORM_ITEMS: [u32; 7] = [171, 172, 173, 174, 175, 176, 177];
+const KIT_PHANTOM_FORM_PRESSES: [u32; 7] = [16, 22, 28, 34, 38, 46, 50];
+/// A Phantom item's second press (frames after the first; 0 for none) and whether it's from a full hop.
+fn phantom_item(scenario: u32) -> Option<(u32, bool)> {
+    KIT_PHANTOM_ITEMS.iter().position(|&i| i == scenario).map(|n| KIT_PHANTOM_PRESSES[n]).or_else(|| {
+        KIT_PHANTOM_FORM_ITEMS.iter().position(|&i| i == scenario).map(|n| (KIT_PHANTOM_FORM_PRESSES[n], false))
+    })
+}
+// Only in KIT_DINS_AGES's cycle: Din's Fire from standing, the stick neutral, held 34 to 43 frames, so the fireball goes off at 24
+// to 33 frames old (measured: the hold less 10): the blast lands across a CPU 60 ahead of Zelda (the capture's save state), the
+// sweet box hitting it at 24 to 30, the sour at 31 and 32, nothing at 33 (Switch 1, 2026-11-13).
+const KIT_DINS_AGE_ITEMS: [u32; 10] = [161, 162, 163, 164, 165, 166, 167, 168, 169, 170];
+const KIT_DINS_AGE_FIRST_HOLD: u32 = 34;
+const KIT_DINS_AGE_RUN_FRAMES: u32 = 200;
+/// A Din's Fire age item's hold.
+fn dins_age_hold(scenario: u32) -> Option<u32> {
+    KIT_DINS_AGE_ITEMS.iter().position(|&i| i == scenario).map(|n| KIT_DINS_AGE_FIRST_HOLD + n as u32)
+}
+// Only in KIT_SPECIAL_MOVING's cycle: her specials with speed across, to model what each does with it. From a full hop with the
+// stick held forward or back from KIT_DRIFT_FROM until the press on KIT_AIR_PRESS_AT (then let go, or held forward through
+// Nayru's Love, which steers), or from a walk (the stick at KIT_WALK_STICK from the start) pressed on KIT_WALK_PRESS_AT. Farore's
+// Wind warps straight up; Din's Fire is held 47 frames (from a walk, 37); the Phantom gets no second press.
+const KIT_SM_FW_DRIFT_F: u32 = 178;
+const KIT_SM_FW_DRIFT_B: u32 = 179;
+const KIT_SM_NAYRU_DRIFT_F: u32 = 180;
+const KIT_SM_NAYRU_HOLD_F: u32 = 181;
+const KIT_SM_PHANTOM_DRIFT_F: u32 = 182;
+const KIT_SM_DINS_DRIFT_F: u32 = 183;
+const KIT_SM_DINS_DRIFT_B: u32 = 184;
+const KIT_SM_FW_WALK: u32 = 185;
+const KIT_SM_NAYRU_WALK: u32 = 186;
+const KIT_SM_PHANTOM_WALK: u32 = 187;
+const KIT_SM_DINS_WALK: u32 = 188;
+const KIT_SPECIAL_MOVING_ITEMS: [u32; 11] = [
+    KIT_SM_FW_DRIFT_F, KIT_SM_FW_DRIFT_B, KIT_SM_NAYRU_DRIFT_F, KIT_SM_NAYRU_HOLD_F, KIT_SM_PHANTOM_DRIFT_F, KIT_SM_DINS_DRIFT_F,
+    KIT_SM_DINS_DRIFT_B, KIT_SM_FW_WALK, KIT_SM_NAYRU_WALK, KIT_SM_PHANTOM_WALK, KIT_SM_DINS_WALK,
+];
+// Only in KIT_SLINGSHOT's cycle: a run (the stick all the way forward from the start) for KIT_SLING_RUN frames, then the stick all
+// the way back: held (a holdshot), or for 2 frames and let go (a flickshot); the jump pressed the item's frames after the stick
+// went back and held through the squat (a full hop), or none (the run's turn alone). What the turn does to her speed and facing,
+// and what a jump out of it keeps (SSBWiki has the inputs but no frame data).
+const KIT_SLING_ITEMS: [u32; 10] = [189, 190, 191, 192, 193, 194, 195, 196, 197, 198];
+const KIT_SLING_PLAN: [(u32, bool); 10] = [(1, true), (3, true), (5, true), (7, true), (9, true), (12, true), (1, false), (3, false), (5, false), (0, true)];
+const KIT_SLING_RUN: u32 = 20;
+/// A slingshot item's jump (frames after the stick went back; 0 for none) and whether the stick stays back.
+fn sling_item(scenario: u32) -> Option<(u32, bool)> {
+    KIT_SLING_ITEMS.iter().position(|&i| i == scenario).map(|n| KIT_SLING_PLAN[n])
+}
+const KIT_WALK_STICK: i32 = 70;
+const KIT_WALK_PRESS_AT: u32 = 20;
+const KIT_DINS_HOLD: u32 = 70;
+const KIT_DINS_RUN_FRAMES: u32 = 160;
+const KIT_AIR_PRESS_AT: u32 = 15;
+const KIT_FW_STICK_FRAMES: u32 = 40;
+const KIT_SPECIAL_RUN_FRAMES: u32 = 200;
+// The stick on a diagonal (127 / sqrt 2), and half way.
+const DIAG: i32 = 90;
+const HALF: i32 = 64;
+const KIT_MOVE_ITEMS: [u32; 10] =
+    [KIT_DRIFT_F, KIT_DRIFT_B, KIT_RUN_JUMP_F, KIT_RUN_JUMP_B, KIT_DOUBLE_F, KIT_DOUBLE_B, KIT_EARLY_3, KIT_EARLY_4, KIT_EARLY_5, KIT_DOUBLE_N];
+const KIT_DRIFT_FROM: u32 = 6;
+const KIT_DRIFT_FRAMES: u32 = 30;
+const KIT_RUN_FRAMES: u32 = 10;
+const KIT_MOVE_RUN_FRAMES: u32 = 130;
+// Long enough for the slowest smash to end.
+const KIT_GROUND_RUN_FRAMES: u32 = 90;
+// A dash this long, then the attack.
+const KIT_DASH_FRAMES: u32 = 8;
+// Up and down tilts: below the tap jump's reach and the smash threshold.
+const KIT_TILT_Y: i32 = 50;
 
 // At The Hit has no reps to time the scripted P1 by: each cycle loads the save state, and P1 tilts this far in.
 const WATCH_CYCLE_FRAMES: u32 = 270;
@@ -133,6 +322,9 @@ static LOOPING: AtomicBool = AtomicBool::new(false);
 // What a rep loop repeats: the forward air, or the forward tilt.
 static LOOP_SCENARIO: AtomicU32 = AtomicU32::new(FAIR);
 static REP_SCRIPT_STARTED: AtomicBool = AtomicBool::new(false);
+// A loop that takes a list of scenarios in turn, one a rep: 0 none, 1 AIRS_ITEMS, 2 KIT_ITEMS; and how many reps it has started.
+static LOOP_CYCLE: AtomicU32 = AtomicU32::new(0);
+static LOOP_CYCLE_N: AtomicU32 = AtomicU32::new(0);
 static TRIGGER: AtomicU32 = AtomicU32::new(NO_TRIGGER);
 static TRIGGER_READY: AtomicBool = AtomicBool::new(true);
 static WAS_LOADING: AtomicBool = AtomicBool::new(false);
@@ -157,6 +349,12 @@ static WATCH_FRAME: AtomicU32 = AtomicU32::new(0);
 static WATCH_CYCLES: AtomicU32 = AtomicU32::new(0);
 static CALIBRATING: AtomicBool = AtomicBool::new(false);
 static STARTS_SWEEPING: AtomicBool = AtomicBool::new(false);
+// The At The Hit sweep's table: 0 the usual one (watch_step), 1 the specials one (SPECIAL_WATCH_SWEEP).
+static WATCH_TABLE: AtomicU32 = AtomicU32::new(0);
+// The starts sweep's steps: STARTS_PICK (false), or AIR_PICK (true, AIR_SPECIAL_SWEEP).
+static AIR_STARTS: AtomicBool = AtomicBool::new(false);
+// Or MOVING_PICK (true, MOVING_SPECIAL_SWEEP).
+static MOVING_STARTS: AtomicBool = AtomicBool::new(false);
 static PROBING: AtomicBool = AtomicBool::new(false);
 static LAST_PROBE: [AtomicU32; 4] = [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)];
 static CALIB_FRAME: AtomicU32 = AtomicU32::new(0);
@@ -208,6 +406,7 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
     let jump_or_neutral = if f < JUMP_HOLD_FRAMES { JUMP } else { NEUTRAL };
     let fair = unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_F };
     let bair = unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_B };
+    let still = |kind: i32| Some(if f == ATTACK_FRAME { (inputs(ATTACK, 0), Some(kind)) } else { (inputs(jump_or_neutral, 0), Some(kind)) });
     match scenario {
         PRESS => {
             if f >= PRESS_EVERY * PRESSES {
@@ -227,7 +426,205 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
             }
             Some((if f == FTILT_FRAME { inputs(ATTACK, TILT_STICK * lr) } else { inputs(NEUTRAL, 0) }, None))
         }
+        _ if KIT_GROUND_ITEMS.contains(&scenario) && f >= KIT_GROUND_RUN_FRAMES => None,
+        _ if KIT_SPECIAL_ITEMS.contains(&scenario) && f >= KIT_SPECIAL_RUN_FRAMES => None,
+        _ if KIT_DINS_ITEMS.contains(&scenario) && f >= KIT_DINS_RUN_FRAMES => None,
+        _ if dins_age_hold(scenario).is_some() && f >= KIT_DINS_AGE_RUN_FRAMES => None,
+        _ if dins_age_hold(scenario).is_some() => {
+            let held = dins_age_hold(scenario).unwrap_or(0);
+            Some(if f == KIT_PRESS_AT {
+                (inputs(SPECIAL, forward), None)
+            } else if f > KIT_PRESS_AT && f <= KIT_PRESS_AT + held {
+                (inputs(SPECIAL, 0), None)
+            } else {
+                (inputs(NEUTRAL, 0), None)
+            })
+        }
+        _ if phantom_item(scenario).is_some() && f >= KIT_PHANTOM_RUN_FRAMES => None,
+        _ if phantom_item(scenario).is_some() => {
+            let (again, air) = phantom_item(scenario).unwrap_or((0, false));
+            let at = if air { KIT_AIR_PRESS_AT } else { KIT_PRESS_AT };
+            let base = if air { jump_or_neutral } else { NEUTRAL };
+            let special = Buttons::from_bits_truncate(SPECIAL.bits() | base.bits());
+            Some(if f == at {
+                (inputs_xy(special, 0, -STICK), None)
+            } else if again > 0 && f == at + again {
+                (inputs(special, 0), None)
+            } else {
+                (inputs(base, 0), None)
+            })
+        }
+        KIT_DF_G_TAP | KIT_DF_G_HOLD | KIT_DF_G_HOLD_20 | KIT_DF_G_UP | KIT_DF_G_DOWN | KIT_DF_A_HOLD | KIT_DF_A_HOLD_20 => {
+            let air = scenario == KIT_DF_A_HOLD || scenario == KIT_DF_A_HOLD_20;
+            let at = if air { KIT_AIR_PRESS_AT } else { KIT_PRESS_AT };
+            let base = if air { jump_or_neutral } else { NEUTRAL };
+            let held = match scenario {
+                KIT_DF_G_TAP => 0,
+                KIT_DF_G_HOLD_20 => 37,
+                KIT_DF_A_HOLD_20 => 47,
+                _ => KIT_DINS_HOLD,
+            };
+            let y = match scenario {
+                KIT_DF_G_UP => STICK,
+                KIT_DF_G_DOWN => -STICK,
+                _ => 0,
+            };
+            let special = Buttons::from_bits_truncate(SPECIAL.bits() | base.bits());
+            Some(if f == at {
+                (inputs(special, forward), None)
+            } else if f > at && f <= at + held {
+                (inputs_xy(special, 0, y), None)
+            } else {
+                (inputs(base, 0), None)
+            })
+        }
+        _ if sling_item(scenario).is_some() && f >= KIT_MOVE_RUN_FRAMES => None,
+        _ if sling_item(scenario).is_some() => {
+            let (t, hold) = sling_item(scenario).unwrap_or((0, true));
+            let stick = if f < KIT_SLING_RUN {
+                forward
+            } else if hold || f < KIT_SLING_RUN + 2 {
+                back
+            } else {
+                0
+            };
+            let jump = t > 0 && (KIT_SLING_RUN + t..KIT_SLING_RUN + t + JUMP_HOLD_FRAMES).contains(&f);
+            Some((inputs(if jump { JUMP } else { NEUTRAL }, stick), None))
+        }
+        _ if KIT_SPECIAL_MOVING_ITEMS.contains(&scenario) && f >= KIT_SPECIAL_RUN_FRAMES => None,
+        _ if KIT_SPECIAL_MOVING_ITEMS.contains(&scenario) => {
+            let walk = scenario >= KIT_SM_FW_WALK;
+            let at = if walk { KIT_WALK_PRESS_AT } else { KIT_AIR_PRESS_AT };
+            let base = if walk { NEUTRAL } else { jump_or_neutral };
+            // The speed across before the press: walking forward, or drifting forward or back.
+            let lead = if walk {
+                KIT_WALK_STICK * lr
+            } else if [KIT_SM_FW_DRIFT_B, KIT_SM_DINS_DRIFT_B].contains(&scenario) {
+                back
+            } else {
+                forward
+            };
+            let before = if walk { f < at } else { (KIT_DRIFT_FROM..at).contains(&f) };
+            let special = Buttons::from_bits_truncate(SPECIAL.bits() | base.bits());
+            let dins = [KIT_SM_DINS_DRIFT_F, KIT_SM_DINS_DRIFT_B, KIT_SM_DINS_WALK].contains(&scenario);
+            let held = if scenario == KIT_SM_DINS_WALK { 37 } else { 47 };
+            Some(if before {
+                (inputs(base, lead), None)
+            } else if f == at {
+                match scenario {
+                    KIT_SM_FW_DRIFT_F | KIT_SM_FW_DRIFT_B | KIT_SM_FW_WALK => (inputs_xy(special, 0, STICK), None),
+                    KIT_SM_PHANTOM_DRIFT_F | KIT_SM_PHANTOM_WALK => (inputs_xy(special, 0, -STICK), None),
+                    KIT_SM_NAYRU_HOLD_F => (inputs(special, forward), None),
+                    _ if dins => (inputs(special, forward), None),
+                    _ => (inputs(special, 0), None),
+                }
+            } else if [KIT_SM_FW_DRIFT_F, KIT_SM_FW_DRIFT_B, KIT_SM_FW_WALK].contains(&scenario) && f <= at + KIT_FW_STICK_FRAMES {
+                (inputs_xy(base, 0, STICK), None)
+            } else if scenario == KIT_SM_NAYRU_HOLD_F && f <= at + 40 {
+                (inputs(base, forward), None)
+            } else if dins && f <= at + held {
+                (inputs(special, 0), None)
+            } else {
+                (inputs(base, 0), None)
+            })
+        }
+        KIT_FW_G_UP | KIT_FW_G_FWD_UP | KIT_FW_G_FWD | KIT_FW_G_BACK | KIT_FW_G_NEUTRAL | KIT_FW_G_FWD_HALF | KIT_FW_A_UP | KIT_FW_A_FWD
+        | KIT_FW_A_DOWN_FWD | KIT_FW_A_DOWN => {
+            let air = scenario >= KIT_FW_A_UP;
+            let at = if air { KIT_AIR_PRESS_AT } else { KIT_PRESS_AT };
+            let (sx, sy) = match scenario {
+                KIT_FW_G_UP | KIT_FW_A_UP => (0, STICK),
+                KIT_FW_G_FWD_UP => (DIAG * lr, DIAG),
+                KIT_FW_G_FWD | KIT_FW_A_FWD => (forward, 0),
+                KIT_FW_G_BACK => (back, 0),
+                KIT_FW_G_FWD_HALF => (HALF * lr, 0),
+                KIT_FW_A_DOWN_FWD => (DIAG * lr, -DIAG),
+                KIT_FW_A_DOWN => (0, -STICK),
+                _ => (0, 0),
+            };
+            let base = if air { jump_or_neutral } else { NEUTRAL };
+            Some(if f == at {
+                (inputs_xy(SPECIAL, 0, STICK), None)
+            } else if f > at && f <= at + KIT_FW_STICK_FRAMES {
+                (inputs_xy(base, sx, sy), None)
+            } else {
+                (inputs(base, 0), None)
+            })
+        }
+        KIT_NAYRU_G | KIT_NAYRU_A | KIT_PHANTOM_A => {
+            let air = scenario != KIT_NAYRU_G;
+            let at = if air { KIT_AIR_PRESS_AT } else { KIT_PRESS_AT };
+            let base = if air { jump_or_neutral } else { NEUTRAL };
+            let y = if scenario == KIT_PHANTOM_A { -STICK } else { 0 };
+            Some(if f == at { (inputs_xy(SPECIAL, 0, y), None) } else { (inputs(base, 0), None) })
+        }
+        _ if KIT_MOVE_ITEMS.contains(&scenario) && f >= if [KIT_DOUBLE_F, KIT_DOUBLE_B, KIT_DOUBLE_N].contains(&scenario) { KIT_DOUBLE_RUN_FRAMES } else { KIT_MOVE_RUN_FRAMES } => None,
+        KIT_DOUBLE_N => {
+            let stick = if (KIT_DRIFT_FROM..KIT_DOUBLE_AT - 2).contains(&f) { forward } else { 0 };
+            Some((inputs(if f < JUMP_HOLD_FRAMES || f == KIT_DOUBLE_AT { JUMP } else { NEUTRAL }, stick), None))
+        }
+        KIT_DRIFT_F | KIT_DRIFT_B => {
+            let way = if scenario == KIT_DRIFT_F { forward } else { back };
+            let stick = if (KIT_DRIFT_FROM..KIT_DRIFT_FROM + KIT_DRIFT_FRAMES).contains(&f) { way } else { 0 };
+            Some((inputs(jump_or_neutral, stick), None))
+        }
+        KIT_RUN_JUMP_F | KIT_RUN_JUMP_B => {
+            let way = if scenario == KIT_RUN_JUMP_F { forward } else { back };
+            Some(if f < KIT_RUN_FRAMES {
+                (inputs(NEUTRAL, way), None)
+            } else {
+                (inputs(if f < KIT_RUN_FRAMES + JUMP_HOLD_FRAMES { JUMP } else { NEUTRAL }, 0), None)
+            })
+        }
+        KIT_DOUBLE_F | KIT_DOUBLE_B => {
+            let way = if scenario == KIT_DOUBLE_F { forward } else { back };
+            let stick = if (KIT_DOUBLE_AT - 1..KIT_DOUBLE_AT + 4).contains(&f) { way } else { 0 };
+            Some((inputs(if f < JUMP_HOLD_FRAMES || f == KIT_DOUBLE_AT { JUMP } else { NEUTRAL }, stick), None))
+        }
+        KIT_EARLY_3 | KIT_EARLY_4 | KIT_EARLY_5 => {
+            let at = 3 + scenario - KIT_EARLY_3;
+            let nair = unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_N };
+            Some((inputs(if f == at { Buttons::from_bits_truncate(ATTACK.bits() | jump_or_neutral.bits()) } else { jump_or_neutral }, 0), Some(nair)))
+        }
+        KIT_JAB => Some((inputs(if f == KIT_PRESS_AT { ATTACK } else { NEUTRAL }, 0), None)),
+        KIT_FTILT => Some((if f == KIT_PRESS_AT { inputs(ATTACK, TILT_STICK * lr) } else { inputs(NEUTRAL, 0) }, None)),
+        KIT_UTILT => Some((if f == KIT_PRESS_AT { inputs_xy(ATTACK, 0, KIT_TILT_Y) } else { inputs(NEUTRAL, 0) }, None)),
+        // Crouch first, then A with the stick still down.
+        KIT_DTILT => Some((inputs_xy(if f == KIT_PRESS_AT { ATTACK } else { NEUTRAL }, 0, if f <= KIT_PRESS_AT { -KIT_TILT_Y } else { 0 }), None)),
+        // The Smash Attack button with the stick: what a controller mapped to it sends.
+        KIT_FSMASH | KIT_USMASH | KIT_DSMASH => {
+            let smash = Buttons::from_bits_truncate(ATTACK.bits() | Buttons::SMASH.bits());
+            let (x, y) = match scenario {
+                KIT_FSMASH => (forward, 0),
+                KIT_USMASH => (0, STICK),
+                _ => (0, -STICK),
+            };
+            Some((if f == KIT_PRESS_AT { inputs_xy(smash, x, y) } else { inputs(NEUTRAL, 0) }, None))
+        }
+        KIT_DASH_ATTACK | KIT_DASH_ATTACK_BACK => {
+            let way = if scenario == KIT_DASH_ATTACK { forward } else { back };
+            Some(match f {
+                f if f < KIT_DASH_FRAMES => (inputs(NEUTRAL, way), None),
+                KIT_DASH_FRAMES => (inputs(ATTACK, way), None),
+                _ => (inputs(NEUTRAL, 0), None),
+            })
+        }
+        KIT_GRAB => {
+            // Shield and A on one frame: the grab button alone gave a jab from the partner channel (Switch 1, 2026-11-12).
+            let grab = Buttons::from_bits_truncate(SHIELD.bits() | ATTACK.bits());
+            Some((inputs(if f == KIT_PRESS_AT { grab } else { NEUTRAL }, 0), None))
+        }
+        // Long enough for the double jump to land.
+        KIT_DOUBLE => {
+            if f >= KIT_DOUBLE_RUN_FRAMES {
+                return None;
+            }
+            Some((inputs(if f < JUMP_HOLD_FRAMES || f == KIT_DOUBLE_AT { JUMP } else { NEUTRAL }, 0), None))
+        }
         _ if f >= AIR_RUN_FRAMES => None,
+        KIT_FULL_HOP => Some((inputs(jump_or_neutral, 0), None)),
+        // Jump for one frame: a short hop.
+        KIT_SHORT_HOP => Some((inputs(if f == 0 { JUMP } else { NEUTRAL }, 0), None)),
         PHANTOM => Some((inputs_xy(if f < 60 { SPECIAL } else { NEUTRAL }, 0, if f < 60 { -STICK } else { 0 }), None)),
         DINS_FIRE => Some((inputs(if f < 60 { SPECIAL } else { NEUTRAL }, if f < 60 { forward } else { 0 }), None)),
         FAIR => Some(match f {
@@ -247,6 +644,10 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
         } else {
             (inputs(jump_or_neutral, 0), Some(bair))
         }),
+        // The other aerials the same way, each chosen by air_kind.
+        NAIR_STILL => still(unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_N }),
+        UAIR_STILL => still(unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_HI }),
+        DAIR_STILL => still(unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_LW }),
         DRIFT_BACK_KIND | DRIFT_BACK_PLAIN => {
             let stick = if f >= DRIFT_FROM { back } else { 0 };
             let kind = if scenario == DRIFT_BACK_KIND { Some(fair) } else { None };
@@ -285,6 +686,15 @@ fn return_step(step: u32) -> Option<(PartnerStimulus, Delay, PartnerPositioning,
     use PartnerPositioning as Pos;
     use PartnerStimulus as Stim;
     use SaveStateSlot as Slot;
+    if SWEEP_TABLE.load(Relaxed) == 2 {
+        // For Zelda's specials, from conf-return's slots: 1, Zelda 78 ahead (the Phantom's reach at low percents); 3, 150 ahead
+        // (out of the aerials' reach: the flight is long enough for Din's Fire's 44 frames).
+        return Some(match step {
+            0 => (Stim::MOVE_START, Delay::D15, Pos::SAVED, Slot::S1, 30),
+            1 => (Stim::MOVE_START, Delay::D15, Pos::SAVED, Slot::S3, 30),
+            _ => return None,
+        });
+    }
     if SWEEP_TABLE.load(Relaxed) == 1 {
         // conf-return4's slots: 1, P4 behind Zelda, nearer her than P2 is; 2, P4 between P2 and Zelda; 3, you're next to P4.
         return Some(match step {
@@ -733,7 +1143,20 @@ const STARTS_FROM: u32 = 0;
 // too far for a jump from where she stands. 146 cycles.
 const STARTS_PICK: &[u32] = &[0, 3, 4, 10, 5, 6, 7, 25, 26, 27, 28];
 
+// Specials from the air: in the air at the hit after a full hop, a short hop and a double jump on slot 1, then a full hop and a short
+// hop on slot 3 (the specials confs: conf-return-fw has Zelda 38 ahead in slot 1 and 78 ahead in slot 3). 100 cycles.
+const AIR_PICK: &[u32] = &[5, 6, 7, 29, 30];
+// Specials with speed across: walking toward you, and a full hop drifting toward you and away, on slot 1, then the same on slot 3.
+// 120 cycles.
+const MOVING_PICK: &[u32] = &[1, 8, 9, 31, 32, 33];
+
 fn start_id(step: u32) -> Option<u32> {
+    if AIR_STARTS.load(Relaxed) {
+        return AIR_PICK.get(step as usize).copied();
+    }
+    if MOVING_STARTS.load(Relaxed) {
+        return MOVING_PICK.get(step as usize).copied();
+    }
     if STARTS_PICK.is_empty() {
         Some(step + STARTS_FROM)
     } else {
@@ -780,6 +1203,13 @@ fn start_case(step: u32, phase: u32) -> Option<(PreRoll, SaveStateSlot, u32)> {
         26 => (PreRoll::Idle, Slot::S5, 3),
         27 => (PreRoll::WalkFor { stick: -70, from: PRE_ROLL_FROM, frames: 4 + p * 3 }, Slot::S5, 10),
         28 => (PreRoll::WalkFor { stick: 70, from: PRE_ROLL_FROM, frames: 4 + p * 2 }, Slot::S3, 10),
+        // Specials from the air (AIR_PICK): 5 and 6 on slot 3.
+        29 => (PreRoll::Jump { at: LAUNCH_AT - 55 + p * 5, short: false, drift: 0, double_after: None }, Slot::S3, 20),
+        30 => (PreRoll::Jump { at: LAUNCH_AT - 40 + p * 3, short: true, drift: 0, double_after: None }, Slot::S3, 20),
+        // Specials with speed across (MOVING_PICK): 1, 8 and 9 on slot 3.
+        31 => (PreRoll::Walk { stick: -70, from: LAUNCH_AT - 15 - p * 3 }, Slot::S3, 20),
+        32 => (PreRoll::Jump { at: LAUNCH_AT - 50 + p * 4, short: false, drift: toward, double_after: None }, Slot::S3, 20),
+        33 => (PreRoll::Jump { at: LAUNCH_AT - 50 + p * 4, short: false, drift: STICK, double_after: None }, Slot::S3, 20),
         _ => return None,
     })
 }
@@ -861,6 +1291,15 @@ fn watch_step(step: u32) -> Option<(PartnerStimulus, Delay, SaveStateSlot, u32)>
     if STARTS_SWEEPING.load(Relaxed) {
         return start_case(step, 0).map(|(_, slot, cycles)| (Stim::MOVE_START, Delay::D15, slot, cycles));
     }
+    if WATCH_TABLE.load(Relaxed) == 1 {
+        // Zelda's specials at the hit: the specials confs' slots 1 and 3, as the specials sweep (her AI on Stop, so she stands
+        // where the slot puts her and the takeover finds her still).
+        return Some(match step {
+            0 => (Stim::MOVE_START, Delay::D15, Slot::S1, 30),
+            1 => (Stim::MOVE_START, Delay::D15, Slot::S3, 30),
+            _ => return None,
+        });
+    }
     Some(match step {
         0 => (Stim::MOVE_START, Delay::D15, Slot::S1, 100),
         1 => (Stim::CONTACT, Delay::D0, Slot::S1, 20),
@@ -896,7 +1335,13 @@ fn watch_sweep() {
                     (PartnerStimulus::MOVE_START, Delay::D15, SaveStateSlot::S1)
                 }
             };
-            rep::set_tag(if STARTS_SWEEPING.load(Relaxed) { start_id(step).map_or(51, |id| id + 51) } else { step + 41 });
+            rep::set_tag(if STARTS_SWEEPING.load(Relaxed) {
+                start_id(step).map_or(51, |id| id + 51)
+            } else if WATCH_TABLE.load(Relaxed) == 1 {
+                step + 71
+            } else {
+                step + 41
+            });
             let mut menu = lock_write(&MENU);
             menu.partner_stimulus = stimulus;
             menu.partner_reaction = reaction;
@@ -988,8 +1433,13 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         let on = !P1_SCRIPTED.load(Relaxed);
         P1_SCRIPTED.store(on, Relaxed);
         keep_line(format!("K f={} scripted_p1={}", frame, on as i32));
-    } else if p1.just_down.dpad_right() && [WATCH_SWEEP, STARTS_SWEEP].contains(&SCENARIO.load(Relaxed)) {
-        STARTS_SWEEPING.store(SCENARIO.load(Relaxed) == STARTS_SWEEP, Relaxed);
+    } else if p1.just_down.dpad_right()
+        && [WATCH_SWEEP, STARTS_SWEEP, SPECIAL_WATCH_SWEEP, AIR_SPECIAL_SWEEP, MOVING_SPECIAL_SWEEP].contains(&SCENARIO.load(Relaxed))
+    {
+        STARTS_SWEEPING.store([STARTS_SWEEP, AIR_SPECIAL_SWEEP, MOVING_SPECIAL_SWEEP].contains(&SCENARIO.load(Relaxed)), Relaxed);
+        AIR_STARTS.store(SCENARIO.load(Relaxed) == AIR_SPECIAL_SWEEP, Relaxed);
+        MOVING_STARTS.store(SCENARIO.load(Relaxed) == MOVING_SPECIAL_SWEEP, Relaxed);
+        WATCH_TABLE.store((SCENARIO.load(Relaxed) == SPECIAL_WATCH_SWEEP) as u32, Relaxed);
         P1_SCRIPTED.store(true, Relaxed);
         QUIET.store(false, Relaxed);
         SWEEP_STEP.store(u32::MAX, Relaxed);
@@ -1018,16 +1468,31 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         keep_line(format!("K f={} jump={}", frame, menu.partner_jump));
     } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == MOVE_ROW {
         let mut menu = lock_write(&MENU);
-        menu.partner_move = match menu.partner_move {
+        menu.partner_return_moves = match menu.partner_return_moves {
             PartnerMove::AUTO => PartnerMove::FORWARD_AIR,
             PartnerMove::FORWARD_AIR => PartnerMove::BACK_AIR,
             PartnerMove::BACK_AIR => PartnerMove::FAIR_SWEET_SPOT,
             PartnerMove::FAIR_SWEET_SPOT => PartnerMove::BAIR_SWEET_SPOT,
+            PartnerMove::BAIR_SWEET_SPOT => PartnerMove::NEUTRAL_AIR,
+            PartnerMove::NEUTRAL_AIR => PartnerMove::UP_AIR,
+            PartnerMove::UP_AIR => PartnerMove::DOWN_AIR,
+            PartnerMove::DOWN_AIR => PartnerMove::DAIR_METEOR,
+            PartnerMove::DAIR_METEOR => PartnerMove::DINS_FIRE,
+            PartnerMove::DINS_FIRE => PartnerMove::PHANTOM_SLASH,
+            PartnerMove::PHANTOM_SLASH => PartnerMove::FARORES_WIND,
+            PartnerMove::FARORES_WIND => PartnerMove::NAYRUS_LOVE,
             _ => PartnerMove::AUTO,
         };
-        keep_line(format!("K f={} move={}", frame, menu.partner_move));
-    } else if p1.just_down.dpad_right() && [RETURN_SWEEP, TWO_OPPONENT_SWEEP].contains(&SCENARIO.load(Relaxed)) {
-        SWEEP_TABLE.store((SCENARIO.load(Relaxed) == TWO_OPPONENT_SWEEP) as u32, Relaxed);
+        keep_line(format!("K f={} move={}", frame, menu.partner_return_moves));
+    } else if p1.just_down.dpad_right() && [RETURN_SWEEP, TWO_OPPONENT_SWEEP, SPECIAL_SWEEP].contains(&SCENARIO.load(Relaxed)) {
+        SWEEP_TABLE.store(
+            match SCENARIO.load(Relaxed) {
+                TWO_OPPONENT_SWEEP => 1,
+                SPECIAL_SWEEP => 2,
+                _ => 0,
+            },
+            Relaxed,
+        );
         P1_SCRIPTED.store(true, Relaxed);
         QUIET.store(false, Relaxed);
         SWEEP_BASE.store(feeder::reps_finished() + 1, Relaxed);
@@ -1057,7 +1522,10 @@ fn handle_dpad(p1: &Controller, frame: u32) {
             set_owned(true);
         }
         let scenario = SCENARIO.load(Relaxed);
-        if [REP_LOOP_LOGGED, REP_LOOP_UNLOGGED, REP_LOOP_FTILT, REP_LOOP_FAIR_STILL, REP_LOOP_BAIR_STILL].contains(&scenario) {
+        if [REP_LOOP_LOGGED, REP_LOOP_UNLOGGED, REP_LOOP_FTILT, REP_LOOP_FAIR_STILL, REP_LOOP_BAIR_STILL, REP_LOOP_AIRS_STILL, KIT_CAPTURE, KIT_GROUND, KIT_MOVE,
+            KIT_SPECIAL, KIT_DINS, KIT_PHANTOM, KIT_DINS_AGES, KIT_PHANTOM_FORMS, KIT_SPECIAL_MOVING, KIT_SLINGSHOT]
+            .contains(&scenario)
+        {
             // A load trigger would cut every rep short. Opening the mod menu (D-pad Up + B) steps the trigger too.
             TRIGGER.store(NO_TRIGGER, Relaxed);
             rep::set_logging(scenario != REP_LOOP_UNLOGGED);
@@ -1065,8 +1533,27 @@ fn handle_dpad(p1: &Controller, frame: u32) {
                 REP_LOOP_FTILT => FTILT,
                 REP_LOOP_FAIR_STILL => FAIR_STILL,
                 REP_LOOP_BAIR_STILL => BAIR_STILL,
+                REP_LOOP_AIRS_STILL => DAIR_STILL,
                 _ => FAIR,
             };
+            LOOP_CYCLE.store(
+                match scenario {
+                    REP_LOOP_AIRS_STILL => 1,
+                    KIT_CAPTURE => 2,
+                    KIT_GROUND => 3,
+                    KIT_MOVE => 4,
+                    KIT_SPECIAL => 5,
+                    KIT_DINS => 6,
+                    KIT_PHANTOM => 7,
+                    KIT_DINS_AGES => 8,
+                    KIT_PHANTOM_FORMS => 9,
+                    KIT_SPECIAL_MOVING => 10,
+                    KIT_SLINGSHOT => 11,
+                    _ => 0,
+                },
+                Relaxed,
+            );
+            LOOP_CYCLE_N.store(0, Relaxed);
             LOOP_SCENARIO.store(looped, Relaxed);
             LOOPING.store(true, Relaxed);
             return;
@@ -1255,6 +1742,95 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
             rep::RepState::Idle => rep::begin(),
             rep::RepState::Running => {
                 if !RUNNING.load(Relaxed) && !REP_SCRIPT_STARTED.swap(true, Relaxed) {
+                    let items: &[u32] = match LOOP_CYCLE.load(Relaxed) {
+                        1 => &AIRS_ITEMS,
+                        2 => &KIT_ITEMS,
+                        3 => &KIT_GROUND_ITEMS,
+                        4 => &KIT_MOVE_ITEMS,
+                        5 => &KIT_SPECIAL_ITEMS,
+                        6 => &KIT_DINS_ITEMS,
+                        7 => &KIT_PHANTOM_ITEMS,
+                        8 => &KIT_DINS_AGE_ITEMS,
+                        9 => &KIT_PHANTOM_FORM_ITEMS,
+                        10 => &KIT_SPECIAL_MOVING_ITEMS,
+                        11 => &KIT_SLING_ITEMS,
+                        _ => &[],
+                    };
+                    if !items.is_empty() {
+                        let n = LOOP_CYCLE_N.fetch_add(1, Relaxed);
+                        let next = items[n as usize % items.len()];
+                        LOOP_SCENARIO.store(next, Relaxed);
+                        // Which item this rep is, in the drill log.
+                        let name = match next {
+                            KIT_FULL_HOP => "full_hop",
+                            KIT_SHORT_HOP => "short_hop",
+                            KIT_DOUBLE => "double_jump",
+                            NAIR_STILL => "nair",
+                            FAIR_STILL => "fair",
+                            BAIR_STILL => "bair",
+                            UAIR_STILL => "uair",
+                            KIT_JAB => "jab",
+                            KIT_FTILT => "ftilt",
+                            KIT_UTILT => "utilt",
+                            KIT_DTILT => "dtilt",
+                            KIT_FSMASH => "fsmash",
+                            KIT_USMASH => "usmash",
+                            KIT_DSMASH => "dsmash",
+                            KIT_DASH_ATTACK => "dash_attack",
+                            KIT_DASH_ATTACK_BACK => "dash_attack_back",
+                            KIT_GRAB => "grab",
+                            KIT_DRIFT_F => "drift_forward",
+                            KIT_DRIFT_B => "drift_back",
+                            KIT_RUN_JUMP_F => "run_jump_forward",
+                            KIT_RUN_JUMP_B => "run_jump_back",
+                            KIT_DOUBLE_F => "double_forward",
+                            KIT_DOUBLE_B => "double_back",
+                            KIT_EARLY_3 => "early_nair_3",
+                            KIT_EARLY_4 => "early_nair_4",
+                            KIT_EARLY_5 => "early_nair_5",
+                            KIT_DOUBLE_N => "double_neutral",
+                            KIT_FW_G_UP => "fw_ground_up",
+                            KIT_FW_G_FWD_UP => "fw_ground_forward_up",
+                            KIT_FW_G_FWD => "fw_ground_forward",
+                            KIT_FW_G_BACK => "fw_ground_back",
+                            KIT_FW_G_NEUTRAL => "fw_ground_neutral",
+                            KIT_FW_G_FWD_HALF => "fw_ground_forward_half",
+                            KIT_FW_A_UP => "fw_air_up",
+                            KIT_FW_A_FWD => "fw_air_forward",
+                            KIT_FW_A_DOWN_FWD => "fw_air_down_forward",
+                            KIT_FW_A_DOWN => "fw_air_down",
+                            KIT_NAYRU_G => "nayru_ground",
+                            KIT_NAYRU_A => "nayru_air",
+                            KIT_PHANTOM_A => "phantom_air",
+                            KIT_DF_G_TAP => "dins_ground_tap",
+                            KIT_DF_G_HOLD => "dins_ground_hold",
+                            KIT_DF_G_HOLD_20 => "dins_ground_hold_37",
+                            KIT_DF_G_UP => "dins_ground_up",
+                            KIT_DF_G_DOWN => "dins_ground_down",
+                            KIT_DF_A_HOLD => "dins_air_hold",
+                            KIT_DF_A_HOLD_20 => "dins_air_hold_47",
+                            KIT_SM_FW_DRIFT_F => "fw_drift_forward",
+                            KIT_SM_FW_DRIFT_B => "fw_drift_back",
+                            KIT_SM_NAYRU_DRIFT_F => "nayru_drift_forward",
+                            KIT_SM_NAYRU_HOLD_F => "nayru_drift_forward_held",
+                            KIT_SM_PHANTOM_DRIFT_F => "phantom_drift_forward",
+                            KIT_SM_DINS_DRIFT_F => "dins_drift_forward",
+                            KIT_SM_DINS_DRIFT_B => "dins_drift_back",
+                            KIT_SM_FW_WALK => "fw_walk",
+                            KIT_SM_NAYRU_WALK => "nayru_walk",
+                            KIT_SM_PHANTOM_WALK => "phantom_walk",
+                            KIT_SM_DINS_WALK => "dins_walk",
+                            _ => "dair",
+                        };
+                        let name = match (phantom_item(next), dins_age_hold(next), sling_item(next)) {
+                            (Some((again, air)), ..) => format!("phantom_{}_{}", if air { "air" } else { "ground" }, again),
+                            (_, Some(held), _) => format!("dins_hold_{}", held),
+                            (.., Some((0, _))) => "sling_turn".to_string(),
+                            (.., Some((t, hold))) => format!("sling_{}_{}", if hold { "hold" } else { "flick" }, t),
+                            _ => name.to_string(),
+                        };
+                        rep::note(format!("KIT item={} n={} kind={}", name, n, app::utility::get_kind(module_accessor)));
+                    }
                     SCRIPT_FRAME.store(0, Relaxed);
                     RUNNING.store(true, Relaxed);
                 } else if !RUNNING.load(Relaxed) {
@@ -1286,7 +1862,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
         }
     }
     line(format!(
-        "F f={} run={} sf={} x={:.4} y={:.4} status={} motion={:#x} lr={} mask={:#x}",
+        "F f={} run={} sf={} x={:.4} y={:.4} status={} motion={:#x} mf={:.3} lr={} mask={:#x}",
         frame,
         RUN.load(Relaxed),
         f,
@@ -1294,6 +1870,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
         y,
         status,
         motion,
+        MotionModule::frame(module_accessor),
         PostureModule::lr(module_accessor),
         mask,
     ));

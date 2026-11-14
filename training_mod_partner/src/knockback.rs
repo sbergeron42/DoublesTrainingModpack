@@ -1,0 +1,269 @@
+//! A launch from the game's files, before it happens: the knockback a hitbox gives, the launch speed and angle, hitstun, the
+//! gravity the target falls with, the launch speed-up, and DI. Every value comes from the files (`knockback_data`, generated
+//! from `battle_object.prc`, `common.prc` and `fighter_param.prc`), with the hit's own values from the attacker's script
+//! (`ATTACK` / `ATTACK_ABS`). Checked against 1,778 launches logged on Switch 1, 13.0.5 (SSBU Reversing Agent
+//! docs/PARTNER_KNOCKBACK.md, `tests/test_knockback.rs`): Zelda's forward tilt, throws and aerials on Mario, Fox, Bowser and
+//! Kirby, exact to 0.0002 a frame, with DI and hitstun exact.
+//!
+//! Written in code rather than files (marked CODE): the knockback formula's 10, 20, 200 and 100, staling's 0.3, and DI's
+//! 25-degree band around straight up and down where the stick doesn't lengthen a launch.
+//!
+//! Not covered: a weak hit on a fighter already launched (the game keeps the old hitstun and turns the old launch toward the
+//! new one; `damage_speed_composition_*` in common.prc), the ground's 0-degree rule (`damage_angle_ground_zero_speed_mul`),
+//! the 1-on-1 multiplier, and the speed-up's angle scaling (`damage_fly_speed_up_angle_rate` is 100, so it changes nothing).
+
+pub use crate::knockback_data::{Common, Target, COMMON, TARGETS};
+use crate::predict::Launch;
+
+/// A fighter's values by the name in its `fighter_kind` (`mario`, `koopa` for Bowser).
+pub fn target(name: &str) -> Option<Target> {
+    TARGETS.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
+}
+
+/// Which way along x a hitbox launches (`ATTACK_LR_CHECK_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lr {
+    /// The attacker's facing.
+    Forward,
+    /// The other way.
+    Back,
+    /// Away from the attacker.
+    Position,
+}
+
+/// A hitbox's knockback values, as its script gives them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitBox {
+    pub damage: f32,
+    /// Degrees; 361 is the knockback-dependent angle.
+    pub angle: u32,
+    pub kbg: f32,
+    /// Set knockback: knockback that doesn't grow with percent, 0 for none.
+    pub fkb: f32,
+    pub bkb: f32,
+    pub lr: Lr,
+}
+
+impl HitBox {
+    /// -1 or 1: which way along x the launch goes.
+    pub fn direction(&self, attacker_lr: f32, target_dx: f32) -> f32 {
+        match self.lr {
+            Lr::Back => -attacker_lr,
+            Lr::Position if target_dx != 0.0 => target_dx.signum(),
+            _ => attacker_lr,
+        }
+    }
+}
+
+/// The game state a hit needs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitState {
+    /// The target's percent once the hit's damage is in.
+    pub percent_after: f32,
+    /// The hit's staling: 1.05 for a fresh move, less as it stales. A short hop's aerial deals `mini_jump_attack_mul` of its damage
+    /// on top, but that doesn't change knockback beyond the percent it adds.
+    pub stale: f32,
+    pub attacker_percent: f32,
+    /// The target was on the ground when hit (for the 361 angle).
+    pub grounded: bool,
+}
+
+/// Rage: the attacker's knockback multiplier from its own percent.
+pub fn rage(attacker_percent: f32) -> f32 {
+    let (lo, hi) = (COMMON.damage_reaction_mul_min_damage, COMMON.damage_reaction_mul_max_damage);
+    let t = ((attacker_percent - lo) / (hi - lo)).clamp(0.0, 1.0);
+    1.0 + t * (COMMON.damage_reaction_mul_max - 1.0)
+}
+
+/// Knockback units.
+pub fn knockback(b: &HitBox, s: &HitState, t: &Target) -> f32 {
+    let w = 200.0 / (t.weight + 100.0); // CODE
+    let inner = if b.fkb > 0.0 {
+        (1.0 + b.fkb / 2.0) * w * COMMON.reaction_damage_mul + COMMON.reaction_damage_add // CODE: /2
+    } else {
+        let p = s.percent_after;
+        (p / 10.0 + p * b.damage * (1.0 - (1.0 - s.stale) * 0.3) / 20.0) * COMMON.reaction_damage_mul * w + COMMON.reaction_damage_add
+        // CODE: 10, 20, 0.3
+    };
+    ((inner * b.kbg / 100.0 + b.bkb) * rage(s.attacker_percent)).min(COMMON.reaction_max)
+}
+
+/// Degrees, before the launch's direction along x. 361: on the ground 0 below `damage_angle_ground_reaction_min`, up to
+/// `damage_angle_ground_max` at `_reaction_max` and above, linear between; in the air `damage_angle_air`.
+pub fn launch_angle(b: &HitBox, kb: f32, grounded: bool) -> f32 {
+    if b.angle != 361 {
+        return b.angle as f32;
+    }
+    if !grounded {
+        return COMMON.damage_angle_air.to_degrees();
+    }
+    let (lo, hi, top) = (
+        COMMON.damage_angle_ground_reaction_min,
+        COMMON.damage_angle_ground_reaction_max,
+        COMMON.damage_angle_ground_max,
+    );
+    if kb < lo {
+        0.0
+    } else if kb >= hi {
+        top
+    } else {
+        (kb - lo) / (hi - lo) * top
+    }
+}
+
+/// A launch as the game sets it on the hit, before DI.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaunchStart {
+    pub knockback: f32,
+    /// Degrees, before the direction along x.
+    pub angle: f32,
+    /// The damage energy's speed: x along the world, y up.
+    pub vx: f32,
+    pub vy: f32,
+    /// Hitstun in whole frames (the game's `DAMAGE_REACTION_FRAME_LAST`).
+    pub hitstun: f32,
+    /// Tumble: hitstun of at least `damage_level3`. Only a tumbling launch takes DI and the gravity boost.
+    pub tumble: bool,
+    /// The gravity energy's accel and cap until hitstun ends.
+    pub gravity: f32,
+    pub fall_cap: f32,
+    /// The speed-up's largest factor, 0 for none.
+    pub speed_up_max: f32,
+}
+
+/// The launch a hit gives. `direction` is `HitBox::direction`.
+pub fn launch(b: &HitBox, s: &HitState, t: &Target, direction: f32) -> LaunchStart {
+    let kb = knockback(b, s, t);
+    let angle = launch_angle(b, kb, s.grounded);
+    let mut speed = kb * COMMON.damage_speed_mul;
+    // A 361 hit on the ground too weak to lift (angle 0) slides the target at damage_angle_ground_zero_speed_mul (0.8) of the
+    // speed (the Phantom's kick, Switch 1). Hitstun keeps the full knockback.
+    if b.angle == 361 && s.grounded && angle == 0.0 {
+        speed *= COMMON.damage_angle_ground_zero_speed_mul;
+    }
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let mut vy = speed * sin;
+    let hitstun = (kb * COMMON.damage_frame_mul).floor();
+    let tumble = kb * COMMON.damage_frame_mul >= COMMON.damage_level3;
+    let rad = angle.to_radians();
+    // Near-vertical launches fall with damage_fly_top's gravity, tumbling or not; the rest get the boost if they tumble.
+    let top = (COMMON.fly_top_angle_lw..=COMMON.fly_top_angle_hi).contains(&rad);
+    if tumble && !top {
+        vy += COMMON.damage_fly_speed_y_mul * (t.air_accel_y - COMMON.damage_fly_speed_y_mul_base_accel);
+    }
+    let (gravity, fall_cap) =
+        if top { (t.damage_fly_top_air_accel_y, t.damage_fly_top_speed_y_stable) } else { (t.air_accel_y, t.air_speed_y_stable) };
+    let (lo, hi) = (COMMON.damage_fly_speed_up_reaction_frame_min, COMMON.damage_fly_speed_up_reaction_frame_max);
+    let speed_up_max = if hitstun > lo {
+        1.0 + ((hitstun - lo) / (hi - lo)).clamp(0.0, 1.0) * (COMMON.damage_fly_speed_up_max_mag - 1.0)
+    } else {
+        0.0
+    };
+    LaunchStart { knockback: kb, angle, vx: speed * cos * direction, vy, hitstun, tumble, gravity, fall_cap, speed_up_max }
+}
+
+/// The launch after DI, from the stick (each axis -1 to 1): turned toward the stick by up to `damage_fly_correction_max` degrees,
+/// as much as the stick lies across the launch, and lengthened or shortened by the stick's up or down (`damage_fly_length_mul_max`
+/// / `_min`) unless the new angle is within 25 degrees of straight up or down. Only a tumbling launch takes DI.
+pub fn di(vx: f32, vy: f32, stick_x: f32, stick_y: f32) -> (f32, f32) {
+    let speed = (vx * vx + vy * vy).sqrt();
+    if speed < 1e-5 {
+        return (vx, vy);
+    }
+    let turn = COMMON.damage_fly_correction_max.to_radians() * (stick_x * vy - stick_y * vx).abs() / speed;
+    let a = vy.atan2(vx);
+    let a = if stick_y * vx - stick_x * vy < 0.0 { a - turn } else { a + turn };
+    let deg = a.to_degrees().rem_euclid(360.0);
+    let vertical = (65.0..=115.0).contains(&deg) || (245.0..=295.0).contains(&deg); // CODE
+    let length = if vertical {
+        1.0
+    } else if stick_y >= 0.0 {
+        1.0 + (COMMON.damage_fly_length_mul_max - 1.0) * stick_y
+    } else {
+        1.0 - (1.0 - COMMON.damage_fly_length_mul_min) * -stick_y
+    };
+    let (sin, cos) = a.sin_cos();
+    (speed * length * cos, speed * length * sin)
+}
+
+/// The predictor's start for a launch computed before it happens: the target at (x, y) on its first frame out of hitlag, the
+/// launch turned by DI (`stick`, or none), no fall speed yet, the speed-up at its largest. `predict` then gives where it is from
+/// the next frame on. Jostle (a push off an overlapping attacker) isn't known from the files and is left out.
+pub fn launch_at_hitlag_end(start: &LaunchStart, x: f32, y: f32, stick: Option<(f32, f32)>, t: &Target) -> Launch {
+    let on_hit = Launch {
+        x,
+        y,
+        launch_x: start.vx,
+        launch_y: start.vy,
+        fall: 0.0,
+        gravity: start.gravity,
+        fall_cap: start.fall_cap,
+        ease: t.air_brake_y,
+        gravity_after: t.air_accel_y,
+        fall_cap_after: t.air_speed_y_stable,
+        speed_up: 0.0,
+        speed_up_max: start.speed_up_max,
+        hitstun: start.hitstun,
+        hitstun_left: start.hitstun,
+        jostle_x: 0.0,
+        jostle_y: 0.0,
+    };
+    hitlag_end_from_hit(&on_hit, stick.unwrap_or((0.0, 0.0)))
+}
+
+/// The DI sticks a launch is predicted for before its DI shows: none, then full stick every 45 degrees from straight ahead
+/// (+x) round through up. Between them they bound where DI can send it: the turn is largest with the stick across the launch,
+/// and the length changes most with it up or down.
+pub const DI_FAN: [(f32, f32); 9] = [
+    (0.0, 0.0),
+    (1.0, 0.0),
+    (core::f32::consts::FRAC_1_SQRT_2, core::f32::consts::FRAC_1_SQRT_2),
+    (0.0, 1.0),
+    (-core::f32::consts::FRAC_1_SQRT_2, core::f32::consts::FRAC_1_SQRT_2),
+    (-1.0, 0.0),
+    (-core::f32::consts::FRAC_1_SQRT_2, -core::f32::consts::FRAC_1_SQRT_2),
+    (0.0, -1.0),
+    (core::f32::consts::FRAC_1_SQRT_2, -core::f32::consts::FRAC_1_SQRT_2),
+];
+
+/// The predictor's start on the first frame out of hitlag, from what the game holds on any frame of the hitlag (`on_hit`: the
+/// launch before DI, its hitstun, speed-up, gravity and cap are all set on the hit, 13.0.5), with DI from `stick`. A launch that
+/// doesn't tumble (hitstun under `damage_level3`) takes no DI. The first frame out of hitlag counts hitstun down by the speed-up
+/// factor (or 1) without moving, and DI turns the launch before the next.
+pub fn hitlag_end_from_hit(on_hit: &Launch, stick: (f32, f32)) -> Launch {
+    let tumble = on_hit.hitstun >= COMMON.damage_level3;
+    let (vx, vy) = if tumble { di(on_hit.launch_x, on_hit.launch_y, stick.0, stick.1) } else { (on_hit.launch_x, on_hit.launch_y) };
+    let first = if on_hit.speed_up_max > 0.0 { on_hit.speed_up_max } else { 1.0 };
+    Launch {
+        launch_x: vx,
+        launch_y: vy,
+        fall: 0.0,
+        speed_up: on_hit.speed_up_max,
+        hitstun_left: on_hit.hitstun - first,
+        ..*on_hit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_logged_forward_tilt_by_hand() {
+        // Switch 1, step 4 run p2, rep 81: Mario 134.70% -> 146.78%, Zelda at 49.39%, a fresh 11.5% hitbox, Mario on the ground.
+        let b = HitBox { damage: 11.5, angle: 361, kbg: 68.0, fkb: 0.0, bkb: 72.0, lr: Lr::Forward };
+        let s = HitState { percent_after: 146.78, stale: 1.05, attacker_percent: 49.39, grounded: true };
+        let mario = target("mario").unwrap();
+        let l = launch(&b, &s, &mario, 1.0);
+        assert!((l.knockback - 182.99).abs() < 0.01, "{l:?}");
+        assert!((l.vx - 4.3259).abs() < 2e-4 && (l.vy - 3.4398).abs() < 2e-4, "{l:?}");
+        assert_eq!(l.hitstun, 73.0);
+        assert!((l.speed_up_max - 5.3).abs() < 1e-4);
+    }
+
+    #[test]
+    fn predictor_constants_are_the_files_values() {
+        assert_eq!(crate::predict::LAUNCH_DECAY, COMMON.damage_air_brake);
+        assert_eq!(crate::predict::SPEED_UP_FLOOR, COMMON.damage_fly_speed_up_reaction_frame_min);
+    }
+}

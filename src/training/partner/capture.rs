@@ -3,29 +3,62 @@
 //! as Hitbox Visualization reads them), and where that puts it in the world. Step 5 of SSBU Reversing Agent
 //! docs/DOUBLES_PRACTICE_PARTNER.md: the table of what Zelda's forward air can reach.
 //!
+//! The partner's articles (projectiles and the like: Din's Fire's fireball and blast, the Phantom) are logged too: an `A` line
+//! each per frame with what it is and where, and its hitboxes as `H` lines marked with the article.
+//!
 //! The world position is the bone's position with the offset applied, `ModelModule::joint_global_position_with_offset`.
 //! Its last argument isn't documented, so both values are logged (`w` with it true, `v` false) until pictures of Hitbox
 //! Visualization settle which is right.
 
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use smash::app::{lua_bind::*, BattleObjectModuleAccessor};
+use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::lib::lua_const::*;
 use smash::phx::{Hash40, Vector3f};
 
 use crate::training::frame_counter;
+use crate::training::partner::vector::GameVector;
 use crate::training::partner::{owns, rep};
 
 const NUM_ENTRIES: usize = 4;
 const HITBOXES: i32 = 8;
+// Article ids a fighter can have, as far as any goes.
+const ARTICLES: i32 = 0x25;
 
 static LAST_FRAME: [AtomicU32; NUM_ENTRIES] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+// The battle object id of the partner's last article seen. Weapons' ids are a slot in bits 16 to 23 over the same top byte
+// (Din's Fire's fireball was 0x102a0000 every time, 13.0.5): the other slots are looked through for weapons that aren't anyone's
+// article any more (its blast, once the fireball that made it is gone).
+static LAST_ARTICLE_OBJECT: AtomicU32 = AtomicU32::new(0);
+const WEAPON_SLOTS: u32 = 0x100;
 
+/// The game writes 16 bytes of the position, so it gets one of its own vectors (see `vector`).
 unsafe fn world(boma: &mut BattleObjectModuleAccessor, node: u64, x: f32, y: f32, z: f32, flag: bool) -> Vector3f {
-    let offset = Vector3f { x, y, z };
-    let mut out = Vector3f { x: 0.0, y: 0.0, z: 0.0 };
-    ModelModule::joint_global_position_with_offset(boma, Hash40::new_raw(node), &offset, &mut out, flag);
-    out
+    let offset = GameVector::xyz(x, y, z);
+    let mut out = GameVector::default();
+    ModelModule::joint_global_position_with_offset(boma, Hash40::new_raw(node), offset.as_3f(), out.as_3f_mut(), flag);
+    Vector3f { x: out.x, y: out.y, z: out.z }
+}
+
+/// The partner's grab boxes up this frame: a G line each, with its bone, for timing (their positions come the same way as
+/// hitboxes'; the bindings' position call has the wrong return type).
+unsafe fn grab_lines(boma: &mut BattleObjectModuleAccessor, frame: u32, entry: i32) {
+    for id in 0..4 {
+        if GrabModule::is_grab(boma, id) {
+            rep::note(format!(
+                "G f={} e={} id={} node={:#x} px={:.4} py={:.4} lr={} motion={:#x} mf={:.1}",
+                frame,
+                entry,
+                id,
+                GrabModule::node(boma, id),
+                PostureModule::pos_x(boma),
+                PostureModule::pos_y(boma),
+                PostureModule::lr(boma),
+                MotionModule::motion_kind(boma),
+                MotionModule::frame(boma),
+            ));
+        }
+    }
 }
 
 /// From the fighter hook, while the drill log is on: the partner's hitboxes this frame.
@@ -42,16 +75,70 @@ pub unsafe fn on_fighter_hook(boma: &mut BattleObjectModuleAccessor) {
     if LAST_FRAME[entry as usize].swap(frame, Relaxed) == frame {
         return;
     }
+    grab_lines(boma, frame, entry);
+    hit_lines(boma, frame, entry, None);
+    article_lines(boma, frame, entry, 0, 1);
+    nearby_weapon_lines(frame, entry);
+}
+
+/// Weapons in the other slots of the partner's last article's id range, other than that article: an `A` line each (article 900 and
+/// its object id), then its hitboxes.
+unsafe fn nearby_weapon_lines(frame: u32, entry: i32) {
+    let last = LAST_ARTICLE_OBJECT.load(Relaxed);
+    if last == 0 {
+        return;
+    }
+    for slot in 0..WEAPON_SLOTS {
+        let object = (last & 0xff00_0000) | (slot << 16);
+        if object == last {
+            continue;
+        }
+        if app::sv_battle_object::is_null(object)
+            || !app::sv_battle_object::is_active(object)
+            || app::sv_battle_object::category(object) != *BATTLE_OBJECT_CATEGORY_WEAPON
+        {
+            continue;
+        }
+        let held = app::sv_battle_object::module_accessor(object);
+        if held.is_null() {
+            continue;
+        }
+        let held = &mut *held;
+        rep::note(format!(
+            "A f={} e={} article=900 obj={:#x} kind={} s={} x={:.4} y={:.4} lr={} scale={:.4} motion={:#x} mf={:.2}",
+            frame,
+            entry,
+            object,
+            app::utility::get_kind(held),
+            StatusModule::status_kind(held),
+            PostureModule::pos_x(held),
+            PostureModule::pos_y(held),
+            PostureModule::lr(held),
+            PostureModule::scale(held),
+            MotionModule::motion_kind(held),
+            MotionModule::frame(held),
+        ));
+        hit_lines(held, frame, entry, Some(900));
+    }
+}
+
+/// `boma`'s active hitboxes this frame, an `H` line each; `article` marks one of the partner's articles.
+unsafe fn hit_lines(boma: &mut BattleObjectModuleAccessor, frame: u32, entry: i32, article: Option<i32>) {
     for id in 0..HITBOXES {
         if !AttackModule::is_attack(boma, id, false) {
             continue;
         }
-        let a = *AttackModule::attack_data(boma, id, false);
+        let data = AttackModule::attack_data(boma, id, false);
+        let a = *data;
+        // The bytes after what `AttackData` names, 0x50 to 0xa8 (the decomp's AttackData runs to 0xa7): which way a box sends
+        // isn't named, so it's found by comparing moves whose scripts say.
+        let raw = core::slice::from_raw_parts((data as *const u8).add(0x50), 0x58);
+        let raw: String = raw.iter().map(|b| format!("{:02x}", b)).collect();
         let w = world(boma, a.node, a.x, a.y, a.z, true);
         let v = world(boma, a.node, a.x, a.y, a.z, false);
         let capsule = a.x2 != 0.0 || a.y2 != 0.0 || a.z2 != 0.0;
         let mut line = format!(
-            "H f={} e={} id={} dmg={:.2} ang={} kbg={} fkb={} bkb={} size={:.3} node={:#x} off={:.3},{:.3},{:.3} w={:.4},{:.4},{:.4} v={:.4},{:.4},{:.4} px={:.4} py={:.4} lr={} motion={:#x} mf={:.1}",
+            "H f={} e={} id={} dmg={:.2} ang={} kbg={} fkb={} bkb={} size={:.3} node={:#x} off={:.3},{:.3},{:.3} w={:.4},{:.4},{:.4} v={:.4},{:.4},{:.4} px={:.4} py={:.4} lr={} motion={:#x} mf={:.1} sit={:#x} raw={}",
             frame,
             entry,
             id,
@@ -76,11 +163,57 @@ pub unsafe fn on_fighter_hook(boma: &mut BattleObjectModuleAccessor) {
             PostureModule::lr(boma),
             MotionModule::motion_kind(boma),
             MotionModule::frame(boma),
+            a.target_situation,
+            raw,
         );
+        if let Some(article) = article {
+            line.push_str(&format!(" article={}", article));
+        }
         if capsule {
             let w2 = world(boma, a.node, a.x2, a.y2, a.z2, true);
             line.push_str(&format!(" off2={:.3},{:.3},{:.3} w2={:.4},{:.4},{:.4}", a.x2, a.y2, a.z2, w2.x, w2.y, w2.z));
         }
         rep::note(line);
+    }
+}
+
+/// The partner's articles out this frame: an `A` line each (its kind, status, position, facing, scale and motion frame), then its
+/// hitboxes, then its own articles `depth` levels down (Din's Fire's fireball makes the blast). An article's own are numbered
+/// `base` + 100 x (its parent's id + 1) + its id.
+unsafe fn article_lines(boma: &mut BattleObjectModuleAccessor, frame: u32, entry: i32, base: i32, depth: u32) {
+    for id in 0..=ARTICLES {
+        if !ArticleModule::is_exist(boma, id) {
+            continue;
+        }
+        let article = ArticleModule::get_article(boma, id);
+        if article.is_null() {
+            continue;
+        }
+        let object = Article::get_battle_object_id(article) as u32;
+        LAST_ARTICLE_OBJECT.store(object, Relaxed);
+        let held = app::sv_battle_object::module_accessor(object);
+        if held.is_null() {
+            continue;
+        }
+        let held = &mut *held;
+        rep::note(format!(
+            "A f={} e={} article={} obj={:#x} kind={} s={} x={:.4} y={:.4} lr={} scale={:.4} motion={:#x} mf={:.2}",
+            frame,
+            entry,
+            base + id,
+            object,
+            app::utility::get_kind(held),
+            StatusModule::status_kind(held),
+            PostureModule::pos_x(held),
+            PostureModule::pos_y(held),
+            PostureModule::lr(held),
+            PostureModule::scale(held),
+            MotionModule::motion_kind(held),
+            MotionModule::frame(held),
+        ));
+        hit_lines(held, frame, entry, Some(base + id));
+        if depth > 0 {
+            article_lines(held, frame, entry, base + 100 * (id + 1), depth - 1);
+        }
     }
 }

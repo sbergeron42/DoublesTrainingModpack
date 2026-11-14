@@ -890,6 +890,14 @@ byteflags! {
         pub BACK_AIR = "Back Air",
         pub FAIR_SWEET_SPOT = "Fair Sweet Spot",
         pub BAIR_SWEET_SPOT = "Bair Sweet Spot",
+        pub NEUTRAL_AIR = "Neutral Air",
+        pub UP_AIR = "Up Air",
+        pub DOWN_AIR = "Down Air",
+        pub DAIR_METEOR = "Dair Meteor",
+        pub DINS_FIRE = "Din's Fire",
+        pub PHANTOM_SLASH = "Phantom Slash",
+        pub FARORES_WIND = "Farore's Wind",
+        pub NAYRUS_LOVE = "Nayru's Love",
     }
 }
 

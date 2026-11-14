@@ -1,7 +1,11 @@
 //! The return (step 6 of SSBU Reversing Agent docs/DOUBLES_PRACTICE_PARTNER.md): you hit the opponent, and the partner
-//! jumps and lands an aerial, sending the opponent back toward you. Zelda only, for now. The Return Move row picks the aerial and
+//! jumps and lands an aerial, sending the opponent back toward you. Zelda only, for now: her jumps and her moves come from her kit
+//! file (`training_mod_partner/kits/zelda.kit`, read by `training_mod_partner::kit`). The Return Move row picks the aerial and
 //! the hit: the late hit or the sweet spot, of the forward air (facing you) or the back air (facing away); Auto takes the late hit
-//! of whichever needs no turn.
+//! of whichever needs no turn. The neutral air's last hit sends the opponent away from her, so it returns from between you; the up
+//! and down airs send it up or down, wherever it is. Din's Fire, Phantom Slash, Farore's Wind and Nayru's Love are planned once, from
+//! where she stands, by `training_mod_partner::specials`, and played by `special_frame` (Whole Drill only: At The Hit keeps to the
+//! aerials). Auto takes the best of them where its aerial doesn't reach (`plan_best`).
 //!
 //! Each rep:
 //! 1. Wait for the stimulus the Reaction Stimulus row chose, on frame S. The partner's first input that isn't neutral is
@@ -9,10 +13,14 @@
 //! 2. Once the opponent's launch is final (its second frame out of hitlag with a launch speed), predict its flight and plan
 //!    the return (`training_mod_partner::plan`): when to jump, which way to drift, when to attack. If no plan reaches, the
 //!    partner goes with the closest attempt and the result says the miss was predicted.
+//!    Before that, from the hit itself: its flight for each DI it may get (`DI_FAN`). From the gate until the DI shows, each frame:
+//!    if going on the next frame reaches every DI's flight with the margin plans are wanted with, the same way, the partner goes
+//!    then (in the `partner_shadow_early` build it only logs that it would have). The DI turns the launch by up to 9.74 degrees, which 20 frames on is tens of units: only
+//!    the jump is taken before it shows, and the plan is made again once it does.
 //! 3. Jump when the plan says. Once airborne, plan again every frame from where the partner really is, against the same
 //!    predicted flight, until the attack starts.
-//! 4. Report which hit landed, told by the damage it did (under 10% is the late hit, 10% and up the sweet spot), and which way the
-//!    opponent went.
+//! 4. Report which hit landed, told by the damage it did (each move's range, worked out from the kit file: under 12% is the forward
+//!    air's late hit, 12% and up its sweet spot), and which way the opponent went.
 //!
 //! The target is whichever opponent the pass hits, found when it's hit: with two opponents, the nearest needn't be the one
 //! you're hitting.
@@ -32,14 +40,22 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::Instant;
 
+use once_cell::sync::Lazy;
+
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
 use training_mod_partner::plan::{
-    fall_step, plan_costed, with_double, Capsule, Cost, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Target, DEFAULT_HURT,
-    STICK_FROM,
+    fall_step, plan_costed, plan_on, with_double, Capsule, Cost, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
+    DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
+use training_mod_partner::kit::{kit_file, Aerial, FighterKit, Hit};
+use training_mod_partner::knockback::{hitlag_end_from_hit, DI_FAN};
 use training_mod_partner::predict::{predict, Contact, Point};
+use training_mod_partner::specials::{plan_best_air, plan_best_moving, plan_best_over, plan_best_over_air, plan_best_over_moving, plan_one,
+    plan_one_air, Aloft, 
+    hit_name, last_box_on, plan_best, plan_dins, plan_farores, plan_nayru, plan_phantom, Special, SpecialPlan, FW_STICK_UNTIL,
+};
 use training_mod_partner::zelda::*;
 use training_mod_sync::*;
 
@@ -54,6 +70,9 @@ const NEUTRAL: Buttons = Buttons::FLICK_JUMP;
 const JUMP: Buttons = Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::JUMP.bits());
 const ATTACK: Buttons =
     Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::ATTACK.bits() | Buttons::ATTACK_RAW.bits());
+// As the capture passes pressed it for Zelda's specials (Switch 1, 2026-11-12 and 13).
+const SPECIAL: Buttons =
+    Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::SPECIAL.bits() | Buttons::SPECIAL_RAW.bits());
 const STICK: i8 = 127;
 // Held through the jump squat, for a full hop.
 const JUMP_HOLD_FRAMES: u32 = 6;
@@ -68,8 +87,8 @@ const NO_LAUNCH_FRAMES: u32 = 30;
 const NO_STIMULUS_FRAMES: u32 = 240;
 // After a hit, how long to wait to see which way the opponent went.
 const SENT_WAIT_FRAMES: u32 = 30;
-// The attack's last active frame is its 10th: this leaves room for the hit to show.
-const ATTACK_DONE_FRAMES: u32 = 13;
+// After the move's last active frame (the forward air's 10th, the down air's 24th), room for the hit to show.
+const ATTACK_DONE_AFTER: u32 = 3;
 const MAX_FRAMES: u32 = 420;
 // At The Hit, a plan that says no is tried again this many frames later: the partner's AI may have moved it into reach.
 const PLAN_EVERY: u32 = 3;
@@ -84,6 +103,13 @@ const FREE_FALL_TOLERANCE: f32 = 0.01;
 const HOLD_FOR_LAUNCH_FRAMES: u32 = 20;
 // With fewer frames than this left to hit the target in, there's no return to wait for. The fastest return on the Switch took 11.
 const MIN_RETURN_FRAMES: u32 = 11;
+/// At The Hit: slower than this along x (units a frame), she counts as standing still. A walk is 0.3 or more.
+const STANDING_SPEED: f32 = 0.05;
+/// At The Hit: a special from the ground is planned from a walk up to this fast (her `walk_speed_max`, 0.914), slowing to a stop
+/// (`specials::plan_best_moving`); not from a dash or a run, which no capture has had.
+const SPECIAL_WALK_MAX: f32 = 0.92;
+/// Her air brake across (`air_brake_x`): her fall ahead for a special (`specials::Aloft`) is with the stick let go.
+const AIR_BRAKE_X: f32 = 0.006;
 // Another fighter on the ground this close ahead stops a run: the two shove each other. Switch, 13.0.5: Zelda's dash fell from 1.958 to
 // under 1 a frame within about 7.5 of Mario, and missed twice in 5 runs. A wider fighter reaches further, so this has room to spare.
 const RUN_CLEARANCE: f32 = 10.0;
@@ -93,9 +119,50 @@ const DOUBLE_FROM_AIR: u32 = 4;
 // The game's record of who last hit a fighter: P1 is 0 and a CPU 8. On the Switch it told 104 of P1's hits from 34 of the
 // partner's AI, every one right.
 const P1_ATTACKER_COLOR: i32 = 0;
+// Nayru's Love: a rise in the target's damage under this is a multi-hit, not its last hit.
+const NAYRU_MULTI_BELOW: f32 = 3.0;
+// Farore's Wind: how far either side the floor is probed for, every this many units, by a ray this far above and below.
+const FLOOR_REACH: f32 = 150.0;
+const FLOOR_STEP: f32 = 5.0;
+const FLOOR_PROBE: f32 = 6.0;
 
-const KIT: Kit<'static> = ZELDA_KIT;
+// The partner's kit, read once from its kit file (one capture pass on the Switch): its jumps, its aerials' boxes and the moves
+// worked out from them. What a pass doesn't measure (the jump squat, ground movement, the double jump's earliest frames and speed
+// across, how an early attack cuts the hop's rise) is still Zelda's, from `zelda.rs`.
+static PARTNER_KIT: Lazy<FighterKit> =
+    Lazy::new(|| FighterKit::parse(kit_file("zelda").unwrap_or_default()).expect("the partner's kit file reads"));
+// Before a rep's move is chosen.
+const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead };
+const NO_HIT: Hit = Hit {
+    aerial: Aerial::Fair,
+    sends: Sends::Ahead,
+    tier: 0,
+    tiers: 1,
+    damage: (0.0, 0.0),
+    wanted_from: 0.0,
+    wanted_below: f32::MAX,
+    dealt_clear: true,
+};
+
+/// The planner's kit from the partner's kit file, before the rep's move and jumps are set.
+fn base_kit() -> Kit<'static> {
+    let kit: &'static FighterKit = &PARTNER_KIT;
+    kit.kit(NO_MOVE, &ZELDA_KIT)
+}
 const NO_COST: Cost = Cost { us: [0; 4], setup_us: 0, arcs: [0; 4], trials: [0; 4], skipped: [0; 4], checks: [0; 4] };
+
+/// One DI's flight, from the frame after the hit: the target where it was through the rest of the hitlag, then flying. Hitstun
+/// left on the same frames, and the index it lands on.
+struct FanFlight {
+    path: Vec<(f32, f32)>,
+    stun: Vec<f32>,
+    lands: Option<usize>,
+}
+
+/// The plan, if it reaches.
+fn reaches(p: Option<Planned>) -> Option<Plan> {
+    p.filter(|p| p.miss.is_none()).map(|p| p.plan)
+}
 
 struct Rep {
     stimulus: PartnerStimulus,
@@ -145,11 +212,16 @@ struct Rep {
     // Already in the air when taken: its own fall from there, as heights above where it was, in place of the hop.
     from_air: bool,
     air_hop: Vec<f32>,
+    // At The Hit, a special from the air: her fall ahead as places (`specials::Aloft`), and that the special was taken from the air.
+    air_path: Vec<(f32, f32)>,
+    special_air: bool,
     // The jumps the Return Jump row allows. Once the jump is under way: whether it's a short hop, the airborne frame its double
     // jump shows on (0 for none yet) and the stick it had, and the heights it's following when they aren't the full hop's.
     jumps: Jumps,
-    // The Return Move row, and the move this exchange plans with: the one it was taken for, or the last tried.
+    // The Return Move row, and the move this exchange plans with: the one it was taken for, or the last tried. `attack` is the
+    // planner's move for it.
     moves: PartnerMove,
+    chosen: Hit,
     attack: Move<'static>,
     short: bool,
     double_on: u32,
@@ -168,6 +240,8 @@ struct Rep {
     stun: Vec<f32>,
     // Its real hurtboxes on the same frames, where remembered for the animation it's in (`hurt`), and that animation.
     shapes: Vec<Option<Vec<Capsule>>>,
+    // Where they came from: "file", "memory", or "" before the launch is final.
+    shapes_from: &'static str,
     target_motion: u64,
     scratch: Vec<Capsule>,
     target_percent: f32,
@@ -194,6 +268,7 @@ struct Rep {
     hit: Option<(u32, f32)>,
     stopped_since_hit: bool,
     sent_x: Option<f32>,
+    sent_y: Option<f32>,
     predict_us: u32,
     plan_us: u32,
     replan_us: u32,
@@ -206,7 +281,42 @@ struct Rep {
     // timer's stream.
     plan_tick: u64,
     replan_tick: u64,
+    // From the hit, before its DI shows: the frame it connected (`fan[k].path[i]` is on that frame + 1 + i) and the flight for each
+    // stick of `DI_FAN`; the hitlag frames the game held on the hit, and the first frame out of it as seen; how many frames it checked
+    // going straight away and the last check, a letter a DI (y: reaches, t: with less than the wanted margin, n: doesn't, -: not
+    // checked); whether that's over; and the frame the partner's first input was applied before the DI showed (in the shadow build,
+    // would have been).
+    fan_hit: u32,
+    fan: Vec<FanFlight>,
+    hitlag_read: i64,
+    hitlag_end: Option<u32>,
+    fan_checks: u32,
+    fan_last: [u8; 9],
+    fan_decided: bool,
+    early: Option<u32>,
+    fan_us: u32,
+    fan_plan_us: u32,
+    // Once the launch is final: how far the nearest of the fan's flights is from the flight read then, 20 frames on, and which.
+    fan_err20: f32,
+    fan_di: i64,
     result: &'static str,
+    // The Return Move row's special, if it chose one (not At The Hit), and its plan, made once.
+    special: Option<Special>,
+    special_plan: Option<SpecialPlan>,
+    // Nayru's Love: its multi-hits that landed before the last hit (`hit` is the last hit's), and where the floor ran for Farore's
+    // Wind's plan.
+    multi_hits: u32,
+    floor: (f32, f32),
+    // Auto: how long planning its specials took.
+    special_us: u32,
+    // Auto took a special over an aerial that reached (`plan_best_over`): the aerial's plan is still `first`.
+    over_air: bool,
+    // The target's x on the frame a special's hit landed: which way it went, if its launch isn't read in time (Nayru's Love's last
+    // hit, on the Switch: 0 of 60 read, while the target flew 27 toward you in 12 frames).
+    hit_target_x: f32,
+    // The target's FIGHTER_INSTANCE_WORK_ID_INT_SUCCEED_ATTACKER_ENTRY_ID (a bit per entry that hit it) on the last frame its damage
+    // rose after the return's attack started.
+    hit_attackers: i32,
 }
 
 impl Rep {
@@ -247,9 +357,12 @@ impl Rep {
             run_hold: false,
             from_air: false,
             air_hop: Vec::new(),
+            air_path: Vec::new(),
+            special_air: false,
             jumps: Jumps::Auto,
             moves: PartnerMove::AUTO,
-            attack: FAIR_LATE,
+            attack: NO_MOVE,
+            chosen: NO_HIT,
             short: false,
             double_on: 0,
             double_stick: 0,
@@ -261,6 +374,7 @@ impl Rep {
             path: Vec::new(),
             stun: Vec::new(),
             shapes: Vec::new(),
+            shapes_from: "",
             target_motion: 0,
             scratch: Vec::new(),
             target_percent: 0.0,
@@ -284,6 +398,7 @@ impl Rep {
             hit: None,
             stopped_since_hit: false,
             sent_x: None,
+            sent_y: None,
             predict_us: 0,
             plan_us: 0,
             replan_us: 0,
@@ -292,7 +407,27 @@ impl Rep {
             replan_cost: NO_COST,
             plan_tick: 0,
             replan_tick: 0,
+            fan_hit: 0,
+            fan: Vec::new(),
+            hitlag_read: -1,
+            hitlag_end: None,
+            fan_checks: 0,
+            fan_last: [b'-'; 9],
+            fan_decided: false,
+            early: None,
+            fan_us: 0,
+            fan_plan_us: 0,
+            fan_err20: -1.0,
+            fan_di: -1,
             result: "",
+            special: None,
+            special_plan: None,
+            multi_hits: 0,
+            floor: (0.0, 0.0),
+            special_us: 0,
+            over_air: false,
+            hit_target_x: 0.0,
+            hit_attackers: 0,
         }
     }
 
@@ -315,15 +450,22 @@ impl Rep {
     /// the heights it's following replace the hop; already in the air when taken, its own fall does. Nothing cuts those short, and
     /// after a double jump the attack comes after it.
     fn kit(&self) -> Kit<'_> {
-        let (allow, attack) = (self.jumps, self.attack);
+        let (allow, attack, base) = (self.jumps, self.attack, base_kit());
         if self.short || self.double_on > 0 {
-            let first_attack = if self.from_air { 1 } else if self.short { KIT.short_first_attack } else { KIT.first_attack };
-            Kit { hop: &self.hop_table, cut_rise: &[], first_attack: first_attack.max(self.double_on + 1), allow, attack, ..KIT }
+            let first_attack = if self.from_air { 1 } else if self.short { base.short_first_attack } else { base.first_attack };
+            Kit { hop: &self.hop_table, cut_rise: &[], first_attack: first_attack.max(self.double_on + 1), allow, attack, ..base }
         } else if self.from_air {
-            Kit { hop: &self.air_hop, cut_rise: &[], first_attack: 1, allow, attack, ..KIT }
+            Kit { hop: &self.air_hop, cut_rise: &[], first_attack: 1, allow, attack, ..base }
         } else {
-            Kit { allow, attack, ..KIT }
+            Kit { allow, attack, ..base }
         }
+    }
+
+    /// Plans with this move from now on.
+    fn set_hit(&mut self, hit: Hit) {
+        let kit: &'static FighterKit = &PARTNER_KIT;
+        self.chosen = hit;
+        self.attack = kit.attack(&hit);
     }
 
     /// The earliest airborne frame its double jump could show on, if it has one left (0 if not).
@@ -335,9 +477,9 @@ impl Rep {
         } else if self.from_air {
             DOUBLE_FROM_AIR
         } else if self.short {
-            KIT.double_after_short
+            base_kit().double_after_short
         } else {
-            KIT.double_after_full
+            base_kit().double_after_full
         }
     }
 
@@ -349,12 +491,30 @@ impl Rep {
         in_stun.min(until_landing) as u32
     }
 
+    /// DI flight `k` from `now` on, as `target_from`: before the launch is final, without the remembered hurtboxes.
+    fn fan_target(&self, k: usize, now: u32) -> Target<'_> {
+        let f = &self.fan[k];
+        let shift = (now.saturating_sub(self.fan_hit) as usize).min(f.path.len());
+        Target {
+            path: &f.path[shift..],
+            lands: f.lands.map(|l| l.saturating_sub(shift)),
+            you_x: self.p1_x,
+            stun: &f.stun[shift..],
+            percent: self.target_percent,
+            weight: self.target_weight,
+            shapes: &[],
+            hurt: DEFAULT_HURT,
+            grow: 0.0,
+        }
+    }
+
     /// The predicted flight from `now` on: `target[i]` on now + 1 + i, and the index it lands on.
     fn target_from(&self, now: u32) -> Target<'_> {
         let shift = self.launch_final.map_or(0, |f| now.saturating_sub(f) as usize).min(self.path.len());
         Target {
             path: &self.path[shift..],
             lands: self.lands.map(|l| l.saturating_sub(shift)),
+            you_x: self.p1_x,
             stun: &self.stun[shift.min(self.stun.len())..],
             percent: self.target_percent,
             weight: self.target_weight,
@@ -377,6 +537,12 @@ fn pad(buttons: Buttons, stick_x: i8) -> MappedInputs {
     let mut input = MappedInputs::empty();
     input.buttons = buttons;
     input.lstick_x = stick_x;
+    input
+}
+
+fn pad_xy(buttons: Buttons, stick_x: i8, stick_y: i8) -> MappedInputs {
+    let mut input = pad(buttons, stick_x);
+    input.lstick_y = stick_y;
     input
 }
 
@@ -423,7 +589,7 @@ pub fn begin() {
         PartnerJump::DOUBLE_JUMP => Jumps::Double,
         _ => Jumps::Auto,
     };
-    let moves = read_with(&MENU, |m| m.partner_move);
+    let moves = read_with(&MENU, |m| m.partner_return_moves);
     if let Ok(mut r) = REP.lock() {
         let (mut path, mut stun) = (core::mem::take(&mut r.path), core::mem::take(&mut r.stun));
         let (mut shapes, scratch) = (core::mem::take(&mut r.shapes), core::mem::take(&mut r.scratch));
@@ -440,9 +606,22 @@ pub fn begin() {
         r.hop_table = hop_table;
         r.jumps = jumps;
         r.moves = moves;
+        r.set_hit(fallback_hit());
         r.stimulus = if stimulus == PartnerStimulus::empty() { PartnerStimulus::MOVE_START } else { stimulus };
         r.reaction = reaction.into_delay();
         r.planning = PLANNING.load(Relaxed);
+        r.special = forced_special(moves);
+    }
+}
+
+/// The special the Return Move row forces, if it's one.
+fn forced_special(moves: PartnerMove) -> Option<Special> {
+    match moves {
+        PartnerMove::DINS_FIRE => Some(Special::DinsFire),
+        PartnerMove::PHANTOM_SLASH => Some(Special::Phantom),
+        PartnerMove::FARORES_WIND => Some(Special::FaroresWind),
+        PartnerMove::NAYRUS_LOVE => Some(Special::NayrusLove),
+        _ => None,
     }
 }
 
@@ -457,6 +636,7 @@ pub fn on_running() {
 pub fn watch(partner: i32) {
     if let Ok(mut r) = REP.lock() {
         r.watch = true;
+        r.special = None;
         r.partner = partner;
         r.began = Some(frame_counter::ingame_frames());
     }
@@ -522,6 +702,12 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
         r.target = Some(entry);
         r.contact = Some(now);
         r.launch_final = None;
+        r.fan.clear();
+        r.fan_checks = 0;
+        r.fan_last = [b'-'; 9];
+        r.hitlag_end = None;
+        r.fan_decided = false;
+        r.early = None;
         r.target_was_launched = false;
         r.target_landed_at = None;
         r.busy_frames = 0;
@@ -544,8 +730,53 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
     let launched = (launch_x != 0.0 || launch_y != 0.0) && !stopped;
     let was_launched = core::mem::replace(&mut r.target_was_launched, launched);
 
-    if rose && r.attack_frame.is_some() && r.hit.is_none() && (!r.watch || partner_hit) {
-        r.hit = Some((now, rose_by));
+    // On the hit (hitlag, with the launch already set): the flight for each DI it may get, to plan on before the DI shows.
+    if r.planning && r.contact.is_some() && r.launch_final.is_none() && r.fan.is_empty() && stopped && (launch_x != 0.0 || launch_y != 0.0) {
+        let start = Instant::now();
+        let on_hit = flight::read_launch(boma);
+        let hold = flight::hitlag_left(boma);
+        r.hitlag_read = hold as i64;
+        r.fan_hit = now;
+        r.target_percent = damage;
+        r.target_weight = WorkModule::get_param_float(boma, hash40("weight"), 0);
+        for stick in DI_FAN {
+            let flown = predict(&hitlag_end_from_hit(&on_hit, stick), PREDICT_FRAMES, |from, to| flight::ground(boma, from, to));
+            let mut f = FanFlight { path: Vec::with_capacity(hold as usize + flown.frames.len()), stun: Vec::new(), lands: None };
+            for _ in 0..hold {
+                f.path.push((on_hit.x, on_hit.y));
+                f.stun.push(on_hit.hitstun);
+            }
+            f.path.extend(flown.frames.iter().map(|p| (p.x, p.y)));
+            f.stun.extend(flown.frames.iter().map(|p| p.hitstun_left));
+            f.lands = match flown.contact {
+                Some((n, Contact::Floor)) => Some(hold as usize + n - 1),
+                _ => None,
+            };
+            r.fan.push(f);
+        }
+        r.fan_us = us_since(start);
+    }
+    if !r.fan.is_empty() && r.hitlag_end.is_none() && !stopped {
+        r.hitlag_end = Some(now);
+    }
+
+    // At The Hit, a hit is the return's only if the partner made it: her own attack connected, or (the Phantom, Din's Fire: a
+    // weapon's hit isn't hers) the game credits it to her entry. On the Switch the Phantom's kick landed on its planned frame in 19
+    // of 19 reps that counted none of them (`ath-nayru`, 2026-11-14).
+    let attackers = WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_SUCCEED_ATTACKER_ENTRY_ID);
+    let weapon = matches!(r.special, Some(Special::Phantom) | Some(Special::DinsFire));
+    let by_partner = partner_hit || (weapon && (0..8).contains(&r.partner) && attackers & (1 << r.partner) != 0);
+    if rose && r.attack_frame.is_some() {
+        r.hit_attackers = attackers;
+    }
+    if rose && r.attack_frame.is_some() && r.hit.is_none() && (!r.watch || by_partner) {
+        // Nayru's Love's multi-hits (2%, 2.1 fresh) come before its last hit (5% or 4%): the last is the return's.
+        if r.special == Some(Special::NayrusLove) && rose_by < NAYRU_MULTI_BELOW {
+            r.multi_hits += 1;
+        } else {
+            r.hit = Some((now, rose_by));
+            r.hit_target_x = PostureModule::pos_x(boma);
+        }
     }
     // Its hurtboxes for each animation frame of its flight, to plan against next time it's in this animation.
     let in_hitstun = WorkModule::get_float(boma, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME) > 0.0;
@@ -557,6 +788,7 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
         r.stopped_since_hit |= stopped && now > hit_frame;
         if r.sent_x.is_none() && r.stopped_since_hit && launched && was_launched {
             r.sent_x = Some(launch_x);
+            r.sent_y = Some(launch_y);
         }
         return;
     }
@@ -575,7 +807,7 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
             _ => None,
         };
         // Its animation changes when hitstun ends, so remembered hurtboxes only stand for the frames before that.
-        hurt::ahead(boma, r.path.len(), &mut r.shapes);
+        r.shapes_from = hurt::ahead(boma, r.path.len(), &mut r.shapes).name();
         for i in 0..r.shapes.len().min(r.stun.len()) {
             if r.stun[i] <= 0.0 {
                 r.shapes[i] = None;
@@ -584,6 +816,15 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
         r.target_motion = MotionModule::motion_kind(boma);
         r.launch_final = Some(now);
         r.predict_us = us_since(start);
+        // How well the fan held the flight: its nearest member 20 frames on (path[19] is on now + 20).
+        if let Some(&(x, y)) = r.path.get(19) {
+            let i = (now + 20).wrapping_sub(r.fan_hit + 1) as usize;
+            let nearest = r.fan.iter().enumerate().filter_map(|(k, f)| f.path.get(i).map(|p| (((p.0 - x).powi(2) + (p.1 - y).powi(2)).sqrt(), k)));
+            if let Some((d, k)) = nearest.fold(None, |best: Option<(f32, usize)>, c| if best.map_or(true, |b| c.0 < b.0) { Some(c) } else { best }) {
+                r.fan_err20 = d;
+                r.fan_di = k as i64;
+            }
+        }
     }
 }
 
@@ -594,40 +835,48 @@ fn publish(input: MappedInputs, air_kind: Option<i32>, r: &mut Rep, now: u32) {
     partner::publish(input, air_kind);
 }
 
-fn miss_message(miss: Miss) -> (&'static str, String) {
+fn miss_message(miss: Miss, hit: &Hit) -> (&'static str, String) {
     match miss {
         Miss::TooLate(frames) => ("too_late", format!("Missed: too late by {}f (predicted)", frames)),
         Miss::OutOfReach(units) => ("out_of_reach", format!("Missed: out of reach by {:.0} (predicted)", units.max(1.0))),
-        Miss::WrongHitbox => ("wrong_hitbox", "Missed: only the sweet spot reached (predicted)".to_string()),
+        Miss::WrongHitbox => ("wrong_hitbox", format!("Missed: only {} reached (predicted)", other_boxes(hit))),
         Miss::WrongWay => ("wrong_way", "Missed: it would have gone the wrong way (predicted)".to_string()),
     }
 }
 
 /// How a rep that's over ended: the result for the log and the notice.
 fn outcome(r: &mut Rep) -> (&'static str, String) {
+    if let Some(p) = r.special_plan {
+        return special_outcome(r, p);
+    }
     let reacted = match (r.first_input, r.stimulus_frame()) {
         (Some(input), Some(s)) => format!(" (+{}f)", input as i64 - s as i64),
         _ => String::new(),
     };
     let (result, message) = if let Some((_, dealt)) = r.hit {
         if dealt < r.attack.wanted_from || dealt >= r.attack.wanted_below {
-            let which = if dealt >= SWEET_DAMAGE { "the sweet spot" } else { "the late hit" };
-            ("wrong_hitbox", format!("Wrong hitbox: {}", which))
+            ("wrong_hitbox", format!("Wrong hitbox: {}", other_boxes(&r.chosen)))
         } else {
-            let toward = r.sent_x.map(|sx| (sx > 0.0) == (r.p1_x > r.target_x));
-            let way = match toward {
-                Some(true) => ", toward you",
-                Some(false) => ", away from you",
-                None => "",
+            let way = match r.attack.sends {
+                Sends::Up | Sends::Down => match r.sent_y {
+                    Some(sy) if sy > 0.0 => ", up",
+                    Some(_) => ", down",
+                    None => "",
+                },
+                _ => match r.sent_x.map(|sx| (sx > 0.0) == (r.p1_x > r.target_x)) {
+                    Some(true) => ", toward you",
+                    Some(false) => ", away from you",
+                    None => "",
+                },
             };
-            ("hit", format!("{}{}{}", move_name(&r.attack).1, way, reacted))
+            ("hit", format!("{}{}{}", move_name(&r.chosen).1, way, reacted))
         }
     } else if r.blind && !r.planning {
         ("unplanned", "Missed (planning off)".to_string())
     } else if r.blind {
         ("no_pass", "No pass landed".to_string())
     } else if let Some(miss) = r.plan_miss {
-        miss_message(miss)
+        miss_message(miss, &r.chosen)
     } else if landed_first(r) {
         ("target_landed", "Missed: the target landed".to_string())
     } else {
@@ -660,15 +909,14 @@ enum Watched {
     Take,
 }
 
-fn no_return(miss: Option<Miss>) -> String {
+fn no_return(miss: Option<Miss>, hit: &Hit) -> String {
     match miss {
-        Some(Miss::TooLate(_)) => "No return: too late",
-        Some(Miss::OutOfReach(_)) => "No return: out of reach",
-        Some(Miss::WrongHitbox) => "No return: only the sweet spot reached",
-        Some(Miss::WrongWay) => "No return: it wouldn't have gone your way",
-        None => "No return",
+        Some(Miss::TooLate(_)) => "No return: too late".to_string(),
+        Some(Miss::OutOfReach(_)) => "No return: out of reach".to_string(),
+        Some(Miss::WrongHitbox) => format!("No return: only {} reached", other_boxes(hit)),
+        Some(Miss::WrongWay) => "No return: it wouldn't have gone your way".to_string(),
+        None => "No return".to_string(),
     }
-    .to_string()
 }
 
 /// At The Hit, while the partner is still a CPU: whether this is the moment to take it for the return.
@@ -680,9 +928,17 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     }
     let away = (r.p1_x - x) * lr <= 0.0;
     let options = choices(r.moves, away);
+    // A special the Return Move row forces: only it is planned (no aerial, no going before the DI shows). From the row: At The Hit
+    // keeps `special` unset until it takes one (`watch`).
+    let forced = forced_special(r.moves);
     // Every move the row allows needs a turn from here: in the air that won't change.
     let wrong_round = options.iter().flatten().all(|&(_, turn)| turn);
     let Some(launched) = r.launch_final else {
+        if !r.fan.is_empty() && forced.is_none() {
+            if let Some(w) = watch_before_di(r, boma, now, x, vx, lr, status, options) {
+                return w;
+            }
+        }
         // A hit that doesn't launch gives nothing to plan on.
         let waited = now.wrapping_sub(contact);
         if waited > NO_LAUNCH_FRAMES {
@@ -699,7 +955,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             "facing" if away => ("facing_away", "No return: facing away".to_string()),
             "facing" => ("facing_away", "No return: facing you".to_string()),
             "status" => ("busy", "No return: busy".to_string()),
-            "plan" => ("no_plan", no_return(r.refused)),
+            "plan" => ("no_plan", no_return(r.refused, &r.chosen)),
             _ => ("no_window", "No return: too late".to_string()),
         };
         return Watched::Over(result, message);
@@ -750,15 +1006,28 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     let mut cost = NO_COST;
     let mut planned: Option<Planned> = None;
     let (mut turn, mut facing) = (0, lr);
-    let mut first_try: Option<(Move<'static>, Option<Planned>)> = None;
-    for &(attack, turns) in usable.iter().flatten() {
+    let mut first_try: Option<(Hit, Option<Planned>)> = None;
+    for &(hit, turns) in usable.iter().flatten().filter(|_| forced.is_none()) {
         // The jump can't be applied until the turn is showing.
         turn = if turns { turn_frames } else { 0 };
         facing = if turns { -lr } else { lr };
         let from = air_from.unwrap_or(Partner::Moving { x, y, vx, turning: turn > 0, run_room: run_room(r.partner, x, facing, status) });
-        r.attack = attack;
+        r.set_hit(hit);
         let p = {
             let kit = r.kit();
+            // Turning around from the ground, a slingshot may do it: a run the way she faces now, turned around into the jump
+            // (`plan::Step::Sling`), as far as her lane that way is clear.
+            let kit = if turns && air_from.is_none() {
+                Kit {
+                    sling_room: run_room(r.partner, x, -facing, status),
+                    run_turn_brake: ZELDA_RUN_TURN_BRAKE,
+                    run_turn_speed: ZELDA_RUN_TURN_SPEED,
+                    sling_min_run: ZELDA_SLING_MIN_RUN,
+                    ..kit
+                }
+            } else {
+                kit
+            };
             plan_costed(&kit, from, facing, &r.target_from(now), turn + 1, &mut cost)
         };
         if p.as_ref().map_or(false, |p| p.miss.is_none()) {
@@ -766,13 +1035,13 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             break;
         }
         if first_try.is_none() {
-            first_try = Some((attack, p));
+            first_try = Some((hit, p));
         }
     }
     // None landed: the first move's answer is the one kept.
     if planned.is_none() {
-        if let Some((attack, p)) = first_try {
-            r.attack = attack;
+        if let Some((hit, p)) = first_try {
+            r.set_hit(hit);
             planned = p;
         }
     }
@@ -783,6 +1052,78 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         r.plan_tick = tick;
         r.plan_cost = cost;
         r.plan_outside_us = took.saturating_sub(cost.setup_us + cost.us.iter().sum::<u32>());
+    }
+    // Auto: her specials too, as in Whole Drill: on the ground standing or from a walk (her slide modelled: `plan_best_moving`), or
+    // falling in the air at any speed across (`Aloft`). From the air only over the floor: her fall ahead has to meet it
+    // (`fall_ahead`), so a special there never leaves her off the stage. Not from a turn (its brake isn't modelled for a special).
+    // Taken where no aerial reaches (`plan_best`), or over one that does when surer, or as sure and sooner (`plan_best_over`). No
+    // turn for one: Din's Fire and the Phantom only if she faces you, and in the air she can't turn anyway.
+    let aloft = start == Start::Air && r.air_hop.len() < MAX_FALL_FRAMES;
+    let walking = start == Start::Ground && vx.abs() <= SPECIAL_WALK_MAX && (vx.abs() < STANDING_SPEED || status != *FIGHTER_STATUS_KIND_TURN);
+    if (r.moves == PartnerMove::AUTO || forced.is_some())
+        && (walking || aloft)
+        && WorkModule::is_enable_transition_term(boma, *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_SPECIAL_N)
+    {
+        let facing_you = (r.p1_x - x) * lr > 0.0;
+        let floor_y = if aloft {
+            // Her fall ahead with the stick let go: across, her speed loses the air brake each frame.
+            r.air_path.clear();
+            let (way, mut speed, mut px) = (vx.signum(), vx.abs(), x);
+            for (i, &h) in r.air_hop.iter().enumerate() {
+                if i > 0 {
+                    speed = (speed - AIR_BRAKE_X).max(0.0);
+                    px += way * speed;
+                }
+                r.air_path.push((px, y + h));
+            }
+            floor_height(boma, x, y + r.air_hop.last().copied().unwrap_or(0.0))
+        } else {
+            y
+        };
+        r.floor = floor_span(boma, x, floor_y);
+        let air = planned.as_ref().filter(|p| p.miss.is_none()).map(|p| p.plan);
+        let started = Instant::now();
+        let special = {
+            let target = r.target_from(now);
+            if aloft {
+                let al = Aloft { path: &r.air_path, floor_y };
+                match (forced, air) {
+                    (Some(f), _) => plan_one_air(f, &al, lr, &target, 1, r.floor, facing_you),
+                    (None, Some(a)) => plan_best_over_air(&al, lr, &target, 1, r.floor, facing_you, &a),
+                    (None, None) => plan_best_air(&al, lr, &target, 1, r.floor, facing_you),
+                }
+            } else {
+                // The slide's speed holds through offset 1 (the stick let go now reaches it then), unless it was let go already: held,
+                // her AI stopped, it brakes from offset 1.
+                let vx = if r.held { vx.signum() * (vx.abs() - base_kit().ground_brake).max(0.0) } else { vx };
+                match (forced, air) {
+                    (Some(f), _) => plan_one(f, x, y, vx, lr, &target, 1, r.floor, facing_you),
+                    (None, Some(a)) => plan_best_over_moving(x, y, vx, lr, &target, 1, r.floor, facing_you, &a),
+                    (None, None) => plan_best_moving(x, y, vx, lr, &target, 1, r.floor, facing_you),
+                }
+            }
+        };
+        r.special_us = r.special_us.max(us_since(started));
+        if let Some(sp) = special.filter(|sp| sp.miss.is_none()) {
+            // The aerial's answer stays in the log (`first`), as in Whole Drill.
+            r.first = planned.as_ref().map(|p| (p.plan, p.miss));
+            r.over_air = air.is_some();
+            r.special_air = aloft;
+            r.special = Some(sp.plan.special);
+            r.special_plan = Some(sp.plan);
+            r.plan = None;
+            r.plan_miss = None;
+            r.plan_frame = now;
+            r.start_vx = vx;
+            r.run_way = lr;
+            r.taken_lr = lr;
+            r.turn_frames = 0;
+            r.turn_stick = 0;
+            r.start_x = x;
+            r.taken = Some(now);
+            partner::set_owner(Some(r.partner));
+            return Watched::Take;
+        }
     }
     match planned {
         Some(p) if p.miss.is_none() => {
@@ -810,9 +1151,16 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     r.taken_lr = facing;
     r.turn_frames = turn;
     r.turn_stick = if turn > 0 { facing.signum() as i8 * TURN_STICK } else { 0 };
+    if let Some(p) = r.plan.filter(|p| p.sling > 0) {
+        // A slingshot runs the way she faces now; the run's own turn faces her the plan's way once airborne (until then she faces
+        // the other way, which isn't her AI turning her).
+        r.run_way = -facing;
+        r.turn_frames = p.jump_on + base_kit().jump_squat + 1;
+        r.turn_stick = 0;
+    }
     if start == Start::Air {
         // The airborne code counts from a jump: this makes the frame it's taken on airborne frame 1 of its own fall.
-        r.jump_frame = Some(now - KIT.jump_squat - 1);
+        r.jump_frame = Some(now - base_kit().jump_squat - 1);
         r.base_y = y;
         r.start_x = x;
         r.last_stick = stick_sign(boma);
@@ -938,37 +1286,117 @@ fn frames_to_turn(start: Start, status: i32) -> u32 {
     }
 }
 
-/// The moves to plan with, in order, each with whether it has to turn around first. `away` is that it faces away from you. A
-/// forward air sends the way it faces, so it has to face you; a back air sends behind it, so it has to face away. Auto takes the
-/// late hit of the one that needs no turn, and facing away on the ground, if the back air has no plan, the forward air after a turn
-/// (the return before back airs).
-fn choices(moves: PartnerMove, away: bool) -> [Option<(Move<'static>, bool)>; 2] {
+/// The weakest of an aerial's moves, by damage: its late hit, or its only one.
+fn weakest(aerial: Aerial) -> Option<Hit> {
+    PARTNER_KIT.hits_of(aerial).copied().min_by(|a, b| a.damage.0.total_cmp(&b.damage.0))
+}
+
+/// The strongest of an aerial's moves, if it has more than one: its sweet spot or meteor.
+fn strongest(aerial: Aerial) -> Option<Hit> {
+    PARTNER_KIT.hits_of(aerial).nth(1)?;
+    PARTNER_KIT.hits_of(aerial).copied().max_by(|a, b| a.damage.1.total_cmp(&b.damage.1))
+}
+
+/// The move a rep starts with, until the row's is chosen: the forward air's late hit.
+fn fallback_hit() -> Hit {
+    weakest(Aerial::Fair).unwrap_or(PARTNER_KIT.hits[0])
+}
+
+/// Whether a move has to turn around first. One that sends ahead has to face you, and one that sends behind has to face away. One
+/// that sends away from the partner, up or down needn't.
+fn turns(hit: Hit, away: bool) -> bool {
+    match hit.sends {
+        Sends::Ahead => away,
+        Sends::Behind => !away,
+        _ => false,
+    }
+}
+
+/// The moves to plan with, in order, each with whether it has to turn around first. `away` is that it faces away from you. Each
+/// aerial's weakest move is its late hit, and its strongest its sweet spot or meteor. Auto takes the late hit of the forward or
+/// back air that needs no turn, and facing away on the ground, if the back air has no plan, the forward air after a turn (the
+/// return before back airs).
+fn choices(moves: PartnerMove, away: bool) -> [Option<(Hit, bool)>; 2] {
+    let with_turn = |hit: Option<Hit>| hit.map(|h| (h, turns(h, away)));
     match moves {
-        PartnerMove::FORWARD_AIR => [Some((FAIR_LATE, away)), None],
-        PartnerMove::FAIR_SWEET_SPOT => [Some((FAIR_SWEET, away)), None],
-        PartnerMove::BACK_AIR => [Some((BAIR_LATE, !away)), None],
-        PartnerMove::BAIR_SWEET_SPOT => [Some((BAIR_SWEET, !away)), None],
-        _ if away => [Some((BAIR_LATE, false)), Some((FAIR_LATE, true))],
-        _ => [Some((FAIR_LATE, false)), None],
+        PartnerMove::FORWARD_AIR => [with_turn(weakest(Aerial::Fair)), None],
+        PartnerMove::FAIR_SWEET_SPOT => [with_turn(strongest(Aerial::Fair)), None],
+        PartnerMove::BACK_AIR => [with_turn(weakest(Aerial::Bair)), None],
+        PartnerMove::BAIR_SWEET_SPOT => [with_turn(strongest(Aerial::Bair)), None],
+        PartnerMove::NEUTRAL_AIR => [with_turn(weakest(Aerial::Nair)), None],
+        PartnerMove::UP_AIR => [with_turn(weakest(Aerial::Uair)), None],
+        PartnerMove::DOWN_AIR => [with_turn(weakest(Aerial::Dair)), None],
+        PartnerMove::DAIR_METEOR => [with_turn(strongest(Aerial::Dair)), None],
+        _ if away => [with_turn(weakest(Aerial::Bair)), with_turn(weakest(Aerial::Fair))],
+        _ => [with_turn(weakest(Aerial::Fair)), None],
     }
 }
 
 /// The aerial the move is, for the attack input.
-unsafe fn air_kind(attack: &Move) -> i32 {
-    if attack.sends < 0.0 {
-        *FIGHTER_COMMAND_ATTACK_AIR_KIND_B
-    } else {
-        *FIGHTER_COMMAND_ATTACK_AIR_KIND_F
+unsafe fn air_kind(hit: &Hit) -> i32 {
+    match hit.aerial {
+        Aerial::Fair => *FIGHTER_COMMAND_ATTACK_AIR_KIND_F,
+        Aerial::Bair => *FIGHTER_COMMAND_ATTACK_AIR_KIND_B,
+        Aerial::Nair => *FIGHTER_COMMAND_ATTACK_AIR_KIND_N,
+        Aerial::Uair => *FIGHTER_COMMAND_ATTACK_AIR_KIND_HI,
+        Aerial::Dair => *FIGHTER_COMMAND_ATTACK_AIR_KIND_LW,
     }
 }
 
-/// The move's name, for the log and the notice.
-fn move_name(attack: &Move) -> (&'static str, &'static str) {
-    match (attack.sends < 0.0, attack.wanted_from >= SWEET_DAMAGE) {
-        (false, false) => ("fair", "Late forward air"),
-        (false, true) => ("fair_sweet", "Forward air sweet spot"),
-        (true, false) => ("bair", "Late back air"),
-        (true, true) => ("bair_sweet", "Back air sweet spot"),
+/// Where a move stands among its aerial's.
+#[derive(Clone, Copy, PartialEq)]
+enum Rank {
+    Only,
+    Late,
+    Strong,
+    Between,
+}
+
+fn rank(hit: &Hit) -> Rank {
+    match strongest(hit.aerial) {
+        None => Rank::Only,
+        Some(s) if s == *hit => Rank::Strong,
+        _ if weakest(hit.aerial) == Some(*hit) => Rank::Late,
+        _ => Rank::Between,
+    }
+}
+
+/// The move's name, for the log and the notice. An aerial with one move goes by the aerial's name. With more, its weakest is the late
+/// hit (the bare name in the log) and its strongest the sweet spot, or the meteor if it sends down.
+fn move_name(hit: &Hit) -> (&'static str, &'static str) {
+    let names = match hit.aerial {
+        Aerial::Nair => [("nair", "Neutral air"), ("nair", "Late neutral air"), ("nair_sweet", "Neutral air sweet spot"), ("nair_meteor", "Neutral air meteor")],
+        Aerial::Fair => [("fair", "Forward air"), ("fair", "Late forward air"), ("fair_sweet", "Forward air sweet spot"), ("fair_meteor", "Forward air meteor")],
+        Aerial::Bair => [("bair", "Back air"), ("bair", "Late back air"), ("bair_sweet", "Back air sweet spot"), ("bair_meteor", "Back air meteor")],
+        Aerial::Uair => [("uair", "Up air"), ("uair", "Late up air"), ("uair_sweet", "Up air sweet spot"), ("uair_meteor", "Up air meteor")],
+        Aerial::Dair => [("dair", "Down air"), ("dair", "Late down air"), ("dair_sweet", "Down air sweet spot"), ("dair_meteor", "Down air meteor")],
+    };
+    match rank(hit) {
+        Rank::Only | Rank::Between => names[0],
+        Rank::Late => names[1],
+        Rank::Strong if hit.sends == Sends::Down => names[3],
+        Rank::Strong => names[2],
+    }
+}
+
+/// The boxes of the aerial it doesn't want, for the notice: what reached instead.
+fn other_boxes(hit: &Hit) -> &'static str {
+    let holds = PARTNER_KIT.boxes.iter().any(|b| b.aerial == hit.aerial && b.in_air() && b.holds());
+    match rank(hit) {
+        Rank::Strong => "the late hit",
+        Rank::Late if strongest(hit.aerial).map_or(false, |s| s.sends == Sends::Down) => "the meteor",
+        Rank::Late => "the sweet spot",
+        Rank::Only if holds => "a multi-hit",
+        _ => "another hit",
+    }
+}
+
+/// The move's wanted damage range, for the log.
+fn wanted(hit: &Hit) -> String {
+    if hit.wanted_below == f32::MAX {
+        format!("{}-up", hit.wanted_from)
+    } else {
+        format!("{}-{}", hit.wanted_from, hit.wanted_below)
     }
 }
 
@@ -1024,6 +1452,27 @@ unsafe fn fall_ahead(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, x: f32,
     }
 }
 
+/// The floor's height under `x`, found between `last_y` (her fall ahead's last place in the air, `fall_ahead`) and a fall cap's
+/// step below, to 0.03: the height of the places a special from the air must stay above.
+unsafe fn floor_height(boma: &mut BattleObjectModuleAccessor, x: f32, last_y: f32) -> f32 {
+    let meets = |boma: &mut BattleObjectModuleAccessor, hi: f32, lo: f32| {
+        matches!(flight::ground(boma, Point { x, y: hi }, Point { x, y: lo }), Some(Contact::Floor))
+    };
+    let (mut hi, mut lo) = (last_y, last_y - 1.5);
+    if !meets(boma, hi, lo) {
+        return last_y;
+    }
+    for _ in 0..6 {
+        let mid = (hi + lo) / 2.0;
+        if meets(boma, hi, mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hi
+}
+
 /// From the partner's fighter hook, once a frame: plans, then plays the return. Returns how the rep ended, once it has.
 pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<(&'static str, String)> {
     let now = frame_counter::ingame_frames();
@@ -1060,20 +1509,27 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         return None;
     }
 
+    if r.special.is_some() {
+        return special_frame(r, boma, now, x, lr);
+    }
+
     let Some(jumped) = r.jump_frame else {
         if r.plan.is_none() {
             let gate = r.gate().unwrap_or(now);
             let away = (r.p1_x - x) * lr <= 0.0;
             // The row's first move. One that has to turn around first is planned at the gate: the turn is its first input.
-            let (attack, turns) = choices(r.moves, away)[0].unwrap_or((FAIR_LATE, false));
+            let (hit, turns) = choices(r.moves, away)[0].unwrap_or((fallback_hit(), false));
             let turn = if turns { frames_to_turn(Start::Ground, StatusModule::status_kind(boma)) } else { 0 };
-            if r.launch_final.is_some() && (!turns || (turn > 0 && now + 1 >= gate)) {
+            if r.launch_final.is_none() && !r.fan.is_empty() && !turns && !r.fan_decided {
+                plan_before_di(r, now, x, PostureModule::pos_y(boma), lr, gate, hit);
+            }
+            if r.plan.is_none() && r.launch_final.is_some() && (!turns || (turn > 0 && now + 1 >= gate)) {
                 // The launch is final: plan the whole return from here.
                 let earliest = if turns { turn + 1 } else { gate.saturating_sub(now).max(1) };
                 let facing = if turns { -lr } else { lr };
                 let y = PostureModule::pos_y(boma);
                 let from = if turns { Partner::Moving { x, y, vx: 0.0, turning: true, run_room: 0.0 } } else { Partner::Standing { x, y } };
-                r.attack = attack;
+                r.set_hit(hit);
                 let start = Instant::now();
                 let tick = system_tick();
                 let mut cost = NO_COST;
@@ -1098,13 +1554,44 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
                     r.turn_frames = turn;
                     r.turn_stick = if turn > 0 { facing.signum() as i8 * TURN_STICK } else { 0 };
                 }
+                // Auto (Whole Drill): the best of her specials takes over where no aerial reaches (`plan_best`), or where it
+                // ranks above the aerial that does (`plan_best_over`: more surely, or as surely and sooner). No turn for one: Din's
+                // Fire and the Phantom only if she faces you.
+                if r.moves == PartnerMove::AUTO && !r.watch && !turns && r.plan.is_some() {
+                    let facing_you = (r.p1_x - x) * lr > 0.0;
+                    r.floor = floor_span(boma, x, y);
+                    let air = r.plan.filter(|_| r.plan_miss.is_none());
+                    let start = Instant::now();
+                    let special = {
+                        let target = r.target_from(now);
+                        match air {
+                            Some(a) => plan_best_over(x, y, lr, &target, earliest, r.floor, facing_you, &a),
+                            None => plan_best(x, y, lr, &target, earliest, r.floor, facing_you),
+                        }
+                    };
+                    r.special_us = us_since(start);
+                    if let Some(sp) = special.filter(|sp| sp.miss.is_none()) {
+                        r.over_air = air.is_some();
+                        r.special = Some(sp.plan.special);
+                        r.special_plan = Some(sp.plan);
+                        r.plan = None;
+                        r.plan_miss = None;
+                        r.plan_frame = now;
+                        r.taken_lr = lr;
+                        r.turn_frames = 0;
+                        r.start_x = x;
+                        // Its first input goes out now, as it would have with the special chosen: a press planned for the next
+                        // frame is published on this one (on the Switch, returning here instead lost every press, 49 of 49).
+                        return special_frame(r, boma, now, x, lr);
+                    }
+                }
             }
             let stimulus = r.stimulus_frame();
             let waited = |since: Option<u32>, frames: u32| since.map_or(false, |s| now.wrapping_sub(s) > frames);
             let gate_open = r.gate().map_or(false, |g| now + 1 >= g);
             let straight_up = Some(Plan {
-                jump_on: 1, run: 0, short: false, double_on: 0, stick: 0, attack_on: KIT.first_attack, hit_on: 0, hit_frame: 0, margin: 0.0,
-                robust: false, deep: false,
+                jump_on: 1, run: 0, short: false, double_on: 0, stick: 0, attack_on: base_kit().first_attack, hit_on: 0, hit_frame: 0, margin: 0.0,
+                robust: false, deep: false, sling: 0,
             });
             if r.plan.is_none() && gate_open && (!r.planning || (r.contact.is_none() && waited(stimulus, NO_PASS_FRAMES))) {
                 // The pass missed (or planning is off). The partner goes anyway, straight up, as soon as it may.
@@ -1134,16 +1621,26 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
                 r.short = p.short;
                 if p.short {
                     r.hop_table.clear();
-                    r.hop_table.extend_from_slice(KIT.short_hop);
+                    r.hop_table.extend_from_slice(base_kit().short_hop);
                 }
-                r.run_hold = p.run > 0 && p.stick as f32 == r.run_way;
-                let stick = if r.run_hold { p.stick * STICK } else { 0 };
+                r.run_hold = p.sling == 0 && p.run > 0 && p.stick as f32 == r.run_way;
+                // A slingshot jumping the frame after the flick still has the stick back then (its second frame).
+                let stick = if p.sling == 1 { -(r.run_way as i8) * STICK } else if r.run_hold { p.stick * STICK } else { 0 };
                 r.last_stick = stick.signum();
                 publish(pad(JUMP, stick), None, r, now);
                 return None;
             }
-            // A run: full stick right up to the jump. Facing away, this dashes the other way and turns it around as it goes.
-            if p.run > 0 && now + 1 >= r.plan_frame + p.jump_on - p.run {
+            // A slingshot: full stick along the run for `run` frames, then back for 2 (the flick), then let go until the jump.
+            if p.sling > 0 {
+                let flick = r.plan_frame + p.jump_on - p.sling;
+                let on = now + 1;
+                if on + p.run >= flick {
+                    let way = if on >= flick + 2 { 0 } else if on >= flick { -(r.run_way as i8) } else { r.run_way as i8 };
+                    publish(pad(NEUTRAL, way * STICK), None, r, now);
+                    return None;
+                }
+            } else if p.run > 0 && now + 1 >= r.plan_frame + p.jump_on - p.run {
+                // A run: full stick right up to the jump. Facing away, this dashes the other way and turns it around as it goes.
                 publish(pad(NEUTRAL, r.run_way as i8 * STICK), None, r, now);
                 return None;
             }
@@ -1155,7 +1652,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
 
     // The airborne frame shown now: 1 is the first, 0 and below are the jump squat. A jump applied on frame A shows in its
     // squat from A + 1 (see `training_mod_partner::plan`).
-    let airborne = now as i64 - (jumped as i64 + KIT.jump_squat as i64);
+    let airborne = now as i64 - (jumped as i64 + base_kit().jump_squat as i64);
     let in_air = StatusModule::situation_kind(boma) == *SITUATION_KIND_AIR;
     if is_in_hitstun(boma) || (airborne >= 1 && !in_air && r.attack_frame.is_none()) {
         return end(r, "interrupted", "Interrupted");
@@ -1167,10 +1664,11 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             r.attack_seen = Some(now);
         }
         let stick = r.plan.map_or(0, |p| p.stick) * STICK;
-        let kind = air_kind(&r.attack);
+        let kind = air_kind(&r.chosen);
         publish(pad(held, stick), Some(kind), r, now);
         r.last_stick = stick.signum();
-        if now.wrapping_sub(attacked) >= ATTACK_DONE_FRAMES || (!in_air && now > attacked + 1) {
+        let last_box = r.attack.boxes.iter().map(|b| b.frame).max().unwrap_or(0);
+        if now.wrapping_sub(attacked) >= last_box + ATTACK_DONE_AFTER || (!in_air && now > attacked + 1) {
             partner::publish(MappedInputs::empty(), None);
             return Some(outcome(r));
         }
@@ -1180,12 +1678,13 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     // Between the double jump's press and its first frame the plan stays as it is: planned again from here, the next frame would
     // be the double jump's, which sets the speed across, and a plan from the air doesn't know of one already pressed.
     let double_pending = r.double_on > 0 && airborne + 1 == r.double_on as i64;
-    if airborne >= 1 && !r.blind && !double_pending {
+    // Jumped before the DI showed: the plan holds until it does.
+    if airborne >= 1 && !r.blind && !double_pending && r.launch_final.is_some() {
         // Plan again from where the partner really is, against the same predicted flight. On the frame its double jump shows, it
         // moved with its old speed across, and the double jump has just set the new one: that's what the next frame moves with.
         let start = Instant::now();
         let tick = system_tick();
-        let vx = if r.double_on > 0 && airborne as u32 == r.double_on { KIT.double_speed * r.double_stick as f32 } else { vx };
+        let vx = if r.double_on > 0 && airborne as u32 == r.double_on { base_kit().double_speed * r.double_stick as f32 } else { vx };
         let partner = Partner::Airborne {
             x,
             vx,
@@ -1226,7 +1725,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     // The double jump: the jump button for one frame, timed to show when planned. From then on the plan follows its heights.
     if p.double_on > 0 && r.double_on == 0 && shows_on == p.double_on && p.attack_on > p.double_on {
         let base = r.kit().hop.to_vec();
-        with_double(&KIT, &base, p.double_on, &mut r.hop_table);
+        with_double(&base_kit(), &base, p.double_on, &mut r.hop_table);
         r.double_on = p.double_on;
         r.double_stick = stick.signum();
         publish(pad(JUMP, stick), None, r, now);
@@ -1235,12 +1734,111 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     if shows_on >= p.attack_on {
         r.attack_frame = Some(now + 1);
         let buttons = Buttons::from_bits_truncate(ATTACK.bits() | held.bits());
-        let kind = air_kind(&r.attack);
+        let kind = air_kind(&r.chosen);
         publish(pad(buttons, stick), Some(kind), r, now);
     } else {
         publish(pad(held, stick), None, r, now);
     }
     None
+}
+
+/// Before the target's DI shows, from the gate on: whether going on the next frame (the jump, or a run's first frame) reaches every
+/// DI's flight with the margin plans are wanted with, the same way (full or short hop, a run or not), which is all going commits to
+/// before the DI shows. If so, the no-DI plan, and it's decided (`early`). It stops at the first DI that fails. One quick plan a DI
+/// (`plan_on`: one jump frame), each frame until the DI shows.
+fn check_going_now(r: &mut Rep, now: u32, from: Partner, lr: f32, hit: Hit) -> Option<Plan> {
+    let start = Instant::now();
+    r.set_hit(hit);
+    r.fan_checks += 1;
+    r.fan_last = [b'-'; 9];
+    let mut cost = NO_COST;
+    let mut first: Option<Plan> = None;
+    let mut all = true;
+    for k in 0..r.fan.len() {
+        let planned = {
+            let kit = r.kit();
+            plan_on(&kit, from, lr, &r.fan_target(k, now), 1, &mut cost)
+        };
+        let got = reaches(planned);
+        let same = match (first, got) {
+            (Some(a), Some(b)) => a.short == b.short && (a.run > 0) == (b.run > 0),
+            _ => true,
+        };
+        r.fan_last[k] = match got {
+            Some(p) if p.margin >= WANTED_MARGIN && same => b'y',
+            Some(_) => b't',
+            None => b'n',
+        };
+        if r.fan_last[k] != b'y' {
+            all = false;
+            break;
+        }
+        first = first.or(got);
+    }
+    r.fan_plan_us = r.fan_plan_us.max(us_since(start));
+    if !all {
+        return None;
+    }
+    r.fan_decided = true;
+    r.early = Some(now + 1);
+    first
+}
+
+/// Whole Drill, before the target's DI shows: goes now if `check_going_now` says so. The plan is made again once the DI shows, in the
+/// air.
+fn plan_before_di(r: &mut Rep, now: u32, x: f32, y: f32, lr: f32, gate: u32, hit: Hit) {
+    if now + 1 < gate {
+        return;
+    }
+    let Some(plan) = check_going_now(r, now, Partner::Standing { x, y }, lr, hit) else { return };
+    if cfg!(feature = "partner_shadow_early") {
+        return;
+    }
+    r.first = Some((plan, None));
+    r.plan = Some(plan);
+    r.plan_miss = None;
+    r.plan_frame = now;
+    r.run_way = lr;
+    r.taken_lr = lr;
+    r.turn_frames = 0;
+    r.turn_stick = 0;
+}
+
+/// At The Hit, before the target's DI shows: from a ground start, with the row's first move that needs no turn, its AI held, takes it
+/// now if `check_going_now` says so. None: hold and wait, as before.
+unsafe fn watch_before_di(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, status: i32,
+                          usable: [Option<(Hit, bool)>; 2]) -> Option<Watched> {
+    if r.hold_over || r.fan_decided || app::utility::get_kind(boma) != *FIGHTER_KIND_ZELDA {
+        return None;
+    }
+    let gate = r.gate()?;
+    if now + 1 < gate || can_start(boma, status, 0.0, 0.0) != Some(Start::Ground) {
+        return None;
+    }
+    let Some(&(hit, _)) = usable.iter().flatten().find(|(_, turns)| !turns) else {
+        r.fan_decided = true;
+        return None;
+    };
+    let y = PostureModule::pos_y(boma);
+    let from = Partner::Moving { x, y, vx, turning: false, run_room: run_room(r.partner, x, lr, status) };
+    let plan = check_going_now(r, now, from, lr, hit)?;
+    if cfg!(feature = "partner_shadow_early") {
+        return None;
+    }
+    r.first = Some((plan, None));
+    r.plan_miss = None;
+    r.plan = Some(plan);
+    r.plan_frame = now;
+    r.status_decided = status;
+    r.start_vx = vx;
+    r.run_way = lr;
+    r.taken_lr = lr;
+    r.turn_frames = 0;
+    r.turn_stick = 0;
+    r.tries += 1;
+    r.taken = Some(now);
+    partner::set_owner(Some(r.partner));
+    Some(Watched::Take)
 }
 
 /// A pass-by-pass figure for the drill log: full hop/short hop/running start/double jump.
@@ -1271,13 +1869,16 @@ pub fn detail() -> String {
     };
     format!(
         "mode=return planning={} start_x={:.3} stim={} react={} began={} move_start={} first_hitbox={} contact={} gate={} launch_final={} lands={} \
-         first_input={} jump={} attack={} attack_seen={} jump_on={} run={} run_hold={} short={} double_on={} jumps={} short_done={} double_done={} \
+         first_input={} jump={} attack={} attack_seen={} jump_on={} run={} sling={} run_hold={} short={} double_on={} jumps={} short_done={} double_done={} \
          stick={} attack_on={} hit_on={} hit_frame={} margin={:.3} robust={} deep={} miss={} \
-         last_miss={} last_stick={} last_attack_on={} replans={} blind={} hit={} dealt={:.2} sent_x={:.4} p1_x={:.3} \
-         target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} motion={:#x} shapes={}/{} hit_shape={} \
+         last_miss={} last_stick={} last_attack_on={} replans={} blind={} hit={} dealt={:.2} sent_x={:.4} sent_y={:.4} p1_x={:.3} \
+         target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} motion={:#x} shapes={}/{} shapes_from={} hit_shape={} \
          remembered={} predict_us={} plan_us={} replan_us={} cost_us={} cost_setup={} cost_outside={} cost_arcs={} cost_trials={} cost_skipped={} cost_checks={} \
          recost_us={} recost_arcs={} recost_trials={} recost_skipped={} recost_checks={} plan_tick={} replan_tick={} watch={} target_entry={} taken={} busy={} why={} decided_status={} \
-         attacker_color={} from_air={} start_vx={:.4} tries={} turn={} held_at={} let_go_at={} status_at_hit={} move={} moves={} result={}",
+         attacker_color={} from_air={} start_vx={:.4} tries={} turn={} held_at={} let_go_at={} status_at_hit={} move={} wanted={} moves={} \
+         fan_hit={} hitlag_read={} hitlag_end={} fan_checks={} fan_last={} early={} early_mode={} fan_us={} fan_plan_us={} fan_err20={:.3} fan_di={} \
+         special={} press_on={} second_on={} steer={} age_charge={} special_hit_on={} special_id={} special_damage={:.2} \
+         special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} result={}",
         r.planning as i32,
         r.start_x,
         match r.stimulus {
@@ -1299,6 +1900,7 @@ pub fn detail() -> String {
         opt(r.attack_seen),
         plan.map_or(-1, |p| p.jump_on as i64),
         plan.map_or(0, |p| p.run),
+        plan.map_or(0, |p| p.sling),
         r.run_hold as i32,
         plan.map_or(0, |p| p.short as i32),
         plan.map_or(0, |p| p.double_on),
@@ -1326,6 +1928,7 @@ pub fn detail() -> String {
         opt(r.hit.map(|h| h.0)),
         r.hit.map_or(0.0, |h| h.1),
         r.sent_x.unwrap_or(0.0),
+        r.sent_y.unwrap_or(0.0),
         r.p1_x,
         r.target_x,
         opt(r.target_landed_at),
@@ -1335,6 +1938,7 @@ pub fn detail() -> String {
         r.target_motion,
         r.shapes.iter().filter(|s| s.is_some()).count(),
         r.shapes.len(),
+        if r.shapes_from.is_empty() { "none" } else { r.shapes_from },
         plan.map_or(-1, |p| {
             let i = (p.hit_on as usize + r.plan_frame.saturating_sub(r.launch_final.unwrap_or(0)) as usize).saturating_sub(1);
             r.shapes.get(i).map_or(-1, |s| s.is_some() as i64)
@@ -1371,14 +1975,207 @@ pub fn detail() -> String {
         opt(r.held_at),
         opt(r.let_go_at),
         r.status_at_hit,
-        move_name(&r.attack).0,
+        match r.special_plan {
+            Some(p) => hit_name(&p, r.hit.map_or(0.0, |h| h.1)).0,
+            None => move_name(&r.chosen).0,
+        },
+        wanted(&r.chosen),
         match r.moves {
             PartnerMove::FORWARD_AIR => "fair",
             PartnerMove::BACK_AIR => "bair",
             PartnerMove::FAIR_SWEET_SPOT => "fair_sweet",
             PartnerMove::BAIR_SWEET_SPOT => "bair_sweet",
+            PartnerMove::NEUTRAL_AIR => "nair",
+            PartnerMove::UP_AIR => "uair",
+            PartnerMove::DOWN_AIR => "dair",
+            PartnerMove::DAIR_METEOR => "dair_meteor",
+            PartnerMove::DINS_FIRE => "dins_fire",
+            PartnerMove::PHANTOM_SLASH => "phantom_slash",
+            PartnerMove::FARORES_WIND => "farores_wind",
+            PartnerMove::NAYRUS_LOVE => "nayrus_love",
             _ => "auto",
         },
+        if r.fan.is_empty() { -1 } else { r.fan_hit as i64 },
+        r.hitlag_read,
+        opt(r.hitlag_end),
+        r.fan_checks,
+        String::from_utf8_lossy(&r.fan_last[..r.fan.len().max(1).min(9)]),
+        opt(r.early),
+        if cfg!(feature = "partner_shadow_early") { "shadow" } else { "live" },
+        r.fan_us,
+        r.fan_plan_us,
+        r.fan_err20,
+        r.fan_di,
+        match r.special {
+            Some(Special::DinsFire) => "dins_fire",
+            Some(Special::Phantom) => "phantom_slash",
+            Some(Special::FaroresWind) => "farores_wind",
+            Some(Special::NayrusLove) => "nayrus_love",
+            None => "none",
+        },
+        r.special_plan.map_or(-1, |p| p.press_on as i64),
+        r.special_plan.map_or(-1, |p| p.second_on as i64),
+        r.special_plan.map_or(0, |p| p.steer),
+        r.special_plan.map_or(-1, |p| p.age_or_charge as i64),
+        r.special_plan.map_or(-1, |p| p.hit_on as i64),
+        r.special_plan.map_or(-1, |p| p.id as i64),
+        r.special_plan.map_or(0.0, |p| p.damage),
+        r.special_plan.map_or(0.0, |p| p.margin),
+        r.special_plan.map_or(0, |p| p.robust as i32),
+        r.special_plan.map_or(0, |p| p.deep as i32),
+        r.special_plan.map_or(0, |p| p.stick.0),
+        r.special_plan.map_or(0, |p| p.stick.1),
+        r.multi_hits,
+        r.floor.0,
+        r.floor.1,
+        r.special_us,
+        r.over_air as i32,
+        r.special_air as i32,
+        r.hit_target_x,
+        r.hit_attackers,
         r.result,
     )
+}
+
+/// The return with a special (the Return Move row's Din's Fire or Phantom Slash), from standing: planned once, when the launch is
+/// final and the reaction time has passed (`training_mod_partner::specials`), turning around first if it faces away from you (both
+/// send the way it faces), then its inputs as planned. The hit is whatever the target takes after the press (`on_opponent_frame`).
+unsafe fn special_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, lr: f32) -> Option<(&'static str, String)> {
+    let special = r.special?;
+    if r.special_plan.is_none() {
+        let gate = r.gate().unwrap_or(now);
+        let gate_open = r.gate().map_or(false, |g| now + 1 >= g);
+        // Din's Fire and the Phantom send the way she faces: facing away from you, she turns first. Farore's Wind and Nayru's Love send
+        // away from her, whichever way she faces.
+        let away = matches!(special, Special::DinsFire | Special::Phantom) && (r.p1_x - x) * lr <= 0.0;
+        let turn = if away { frames_to_turn(Start::Ground, StatusModule::status_kind(boma)) } else { 0 };
+        if r.planning && r.launch_final.is_some() && (!away || now + 1 >= gate) {
+            let earliest = if away { turn + 1 } else { gate.saturating_sub(now).max(1) };
+            if special == Special::FaroresWind {
+                let ground_y = PostureModule::pos_y(boma);
+                r.floor = floor_span(boma, x, ground_y);
+            }
+            let facing = if away { -lr } else { lr };
+            let y = PostureModule::pos_y(boma);
+            let start = Instant::now();
+            let tick = system_tick();
+            let planned = {
+                let target = r.target_from(now);
+                match special {
+                    Special::DinsFire => plan_dins(x, y, facing, &target, earliest),
+                    Special::Phantom => plan_phantom(x, y, facing, &target, earliest),
+                    Special::FaroresWind => plan_farores(x, y, facing, &target, earliest, r.floor),
+                    Special::NayrusLove => plan_nayru(x, y, facing, &target, earliest),
+                }
+            };
+            r.plan_us = us_since(start);
+            r.plan_tick = tick;
+            if let Some(p) = planned {
+                r.special_plan = Some(p.plan);
+                r.plan_miss = p.miss;
+                r.plan_frame = now;
+                r.taken_lr = facing;
+                r.turn_frames = turn;
+                r.turn_stick = if turn > 0 { facing.signum() as i8 * TURN_STICK } else { 0 };
+                r.start_x = x;
+            }
+        }
+        if r.special_plan.is_none() {
+            let stimulus = r.stimulus_frame();
+            let waited = |since: Option<u32>, frames: u32| since.map_or(false, |s| now.wrapping_sub(s) > frames);
+            if gate_open && !r.planning {
+                return end(r, "unplanned", "Missed (planning off)");
+            }
+            if gate_open && r.contact.is_none() && waited(stimulus, NO_PASS_FRAMES) {
+                r.blind = true;
+                return end(r, "no_pass", "No pass landed");
+            }
+            if gate_open && waited(r.contact, NO_LAUNCH_FRAMES) {
+                return end(r, "too_late", "Missed: too late (no launch)");
+            }
+            if stimulus.is_none() && r.began.map_or(false, |b| now.wrapping_sub(b) > NO_STIMULUS_FRAMES) {
+                return end(r, "no_pass", "No pass landed");
+            }
+            publish(pad(NEUTRAL, 0), None, r, now);
+            return None;
+        }
+    }
+    let Some(p) = r.special_plan else { return None };
+    // What's published now is applied on this offset of the plan.
+    let on = (now + 1).wrapping_sub(r.plan_frame);
+    if on > last_box_on(&p) + ATTACK_DONE_AFTER {
+        partner::publish(MappedInputs::empty(), None);
+        return Some(outcome(r));
+    }
+    if is_in_hitstun(boma) {
+        return end(r, "interrupted", "Interrupted");
+    }
+    let forward = r.taken_lr.signum() as i8 * STICK;
+    let input = if on < p.press_on {
+        pad(NEUTRAL, if now < r.plan_frame + r.turn_frames { r.turn_stick } else { 0 })
+    } else {
+        match p.special {
+            // Pressed with the stick forward, held (steering it up or down) until the let-go.
+            Special::DinsFire if on == p.press_on => pad_xy(SPECIAL, forward, 0),
+            Special::DinsFire if on < p.second_on => pad_xy(SPECIAL, 0, p.steer * STICK),
+            // Pressed with the stick down; pressed again for one frame to send the Phantom.
+            Special::Phantom if on == p.press_on => pad_xy(SPECIAL, 0, -STICK),
+            Special::Phantom if p.second_on > 0 && on == p.second_on => pad_xy(SPECIAL, 0, 0),
+            // Pressed with the stick up; then the stick the warp goes by, held past the warp's start.
+            Special::FaroresWind if on == p.press_on => pad_xy(SPECIAL, 0, STICK),
+            Special::FaroresWind if on <= p.press_on + FW_STICK_UNTIL => pad_xy(NEUTRAL, p.stick.0, p.stick.1),
+            Special::NayrusLove if on == p.press_on => pad_xy(SPECIAL, 0, 0),
+            _ => pad(NEUTRAL, 0),
+        }
+    };
+    if on == p.press_on {
+        r.attack_frame = Some(now + 1);
+    }
+    publish(input, None, r, now);
+    None
+}
+
+/// How far the floor runs either side of `x` at height `y`, for Farore's Wind's reappear: a ray down through `y` every `FLOOR_STEP`
+/// units out to `FLOOR_REACH`, stopping at the first that meets no floor.
+unsafe fn floor_span(boma: &mut BattleObjectModuleAccessor, x: f32, y: f32) -> (f32, f32) {
+    let mut floor_at = |px: f32| {
+        matches!(flight::ground(boma, Point { x: px, y: y + FLOOR_PROBE }, Point { x: px, y: y - FLOOR_PROBE }), Some(Contact::Floor))
+    };
+    let (mut lo, mut hi) = (x, x);
+    while lo - FLOOR_STEP >= x - FLOOR_REACH && floor_at(lo - FLOOR_STEP) {
+        lo -= FLOOR_STEP;
+    }
+    while hi + FLOOR_STEP <= x + FLOOR_REACH && floor_at(hi + FLOOR_STEP) {
+        hi += FLOOR_STEP;
+    }
+    (lo, hi)
+}
+
+/// How a rep with a special ended: which of its hits landed (by the damage it did) and which way the target went, or why not.
+fn special_outcome(r: &mut Rep, p: SpecialPlan) -> (&'static str, String) {
+    let reacted = match (r.first_input, r.stimulus_frame()) {
+        (Some(input), Some(s)) => format!(" (+{}f)", input as i64 - s as i64),
+        _ => String::new(),
+    };
+    let (result, message) = if let Some((_, dealt)) = r.hit {
+        // Its launch once read; if not, where it went since the hit.
+        let moved = r.target_x - r.hit_target_x;
+        let sent = r.sent_x.or(if moved.abs() > 1.0 { Some(moved) } else { None });
+        let way = match sent.map(|sx| (sx > 0.0) == (r.p1_x > r.hit_target_x)) {
+            Some(true) => ", toward you",
+            Some(false) => ", away from you",
+            None => "",
+        };
+        ("hit", format!("{}{}{}", hit_name(&p, dealt).1, way, reacted))
+    } else if r.multi_hits > 0 {
+        ("multi_only", format!("Missed: only {} of the multi-hit", r.multi_hits))
+    } else if let Some(miss) = r.plan_miss {
+        miss_message(miss, &r.chosen)
+    } else if r.target_landed_at.map_or(false, |l| l <= r.plan_frame + last_box_on(&p)) {
+        ("target_landed", "Missed: the target landed".to_string())
+    } else {
+        ("out_of_reach", "Missed: out of reach".to_string())
+    };
+    r.result = result;
+    (result, message)
 }

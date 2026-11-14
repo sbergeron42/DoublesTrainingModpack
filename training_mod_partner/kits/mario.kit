@@ -1,0 +1,103 @@
+# Mario's kit for the practice partner's planner, from one capture pass on 13.0.5 (SSBU Reversing Agent .lab/partner/kit/runs/k-mario,
+# scenario 32), written by .lab/partner/kit/kit_file.py. Each item's reps: full_hop 6 of 6 alike, short_hop 6 of 6 alike, double_jump 6 of 6 alike, nair 6 of 6 alike, fair 6 of 6 alike, bair 6 of 6 alike, uair 6 of 6 alike, dair 5 of 5 alike.
+#
+# full_hop, short_hop, double_jump: height above takeoff on each airborne frame, from 1. The double jump is pressed during a
+#   full hop; it shows on airborne frame `shows`, in status `status`.
+# box <aerial>: one hitbox on one attack frame (`f`, the attack's first frame is 1): its id, offset from the fighter
+#   (`x` forward along its facing, `y` up), a capsule's other end from there (`to`), radius, damage, angle, knockback growth,
+#   fixed and base knockback, send mode (the game's ATTACK_LR_CHECK_*), the situations it hits (`sit`: 0x1 ground, 0x2 air)
+#   and the fighter's status on that frame (`status`: an aerial's own is 54).
+fighter mario kind=0
+full_hop 6.9545 12.603 16.9453 19.9815 21.6246 23.1807 24.6498 26.0319 27.327 28.5351 29.6562 30.6903 31.6375 32.4976 33.2707 33.9568 34.5559 35.068 35.4931 35.8312 36.0823 36.2464 36.3235 36.3136 36.2167 36.0328 35.7619 35.404 34.9591 34.4272 33.8084 33.1025 32.3096 31.4297 30.4628 29.4089 28.268 27.0401 25.7252 24.3233 22.8344 21.3344 19.8344 18.3344 16.8344 15.3344 13.8344 12.3344 10.8344 9.3344 7.8344 6.3344 4.8344 3.3344 1.8344 0.3344
+short_hop 1.7035 3.32 4.8495 6.2919 7.6474 8.9159 10.0974 11.1919 12.1994 13.1199 13.9533 14.6998 15.3593 15.9318 16.4173 16.8158 17.1273 17.3517 17.4892 17.5397 17.5032 17.3797 17.1692 16.8717 16.4871 16.0156 15.4571 14.8116 14.0791 13.2596 12.3531 11.3595 10.279 9.1115 7.857 6.5155 5.087 3.587 2.087 0.587
+double_jump shows=18 status=12 6.9545 12.603 16.9453 19.9815 21.6246 23.1807 24.6498 26.0319 27.327 28.5351 29.6562 30.6903 31.6375 32.4976 33.2707 33.9568 34.5559 35.068 37.5387 39.9225 42.2192 44.429 46.5517 48.5874 50.5362 52.3979 54.1727 55.8604 57.4612 58.9749 60.4016 61.7414 62.9941 64.1599 65.2386 66.2304 67.1351 67.9529 68.6836 69.3273 69.8841 70.3538 70.7366 71.0323 71.2411 71.3628 71.3975 71.3453 71.206 70.9798 70.6665 70.2663 69.779 69.2048 68.5435 67.7952 66.96 66.0377 65.0285 63.9322 62.749 61.4787 60.1214 58.6772 57.1772 55.6772 54.1772 52.6772 51.1772 49.6772 48.1772 46.6772 45.1772 43.6772 42.1772 40.6772 39.1772 37.6772 36.1772 34.6772 33.1772 31.6772 30.1772 28.6772 27.1772 25.6772 24.1772 22.6772 21.1772 19.6772 18.1772 16.6772 15.1772 13.6772 12.1772 10.6772 9.1772 7.6772 6.1772 4.6772 3.1772 1.6772 0.1772
+box nair f=3 id=0 x=-0.865 y=3.192 to=0,0 r=4 dmg=8 ang=361 kbg=100 fkb=0 bkb=20 send=pos sit=0x3 status=54
+box nair f=3 id=1 x=4.009 y=5.185 to=0,0 r=4 dmg=8 ang=361 kbg=100 fkb=0 bkb=20 send=pos sit=0x3 status=54
+box nair f=4 id=0 x=-1.11 y=2.525 to=0,0 r=4 dmg=8 ang=361 kbg=100 fkb=0 bkb=20 send=pos sit=0x3 status=54
+box nair f=4 id=1 x=4.708 y=5.293 to=0,0 r=4 dmg=8 ang=361 kbg=100 fkb=0 bkb=20 send=pos sit=0x3 status=54
+box nair f=5 id=0 x=-0.976 y=2.931 to=0,0 r=4 dmg=8 ang=361 kbg=100 fkb=0 bkb=20 send=pos sit=0x3 status=54
+box nair f=5 id=1 x=4.239 y=5.173 to=0,0 r=4 dmg=8 ang=361 kbg=100 fkb=0 bkb=20 send=pos sit=0x3 status=54
+box nair f=6 id=0 x=-1.107 y=3.889 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=6 id=1 x=3.871 y=5.211 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=7 id=0 x=-1.045 y=3.955 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=7 id=1 x=3.741 y=5.22 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=8 id=0 x=-1.072 y=3.934 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=8 id=1 x=3.788 y=5.185 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=9 id=0 x=-1.116 y=3.899 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=9 id=1 x=3.871 y=5.165 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=10 id=0 x=-1.117 y=3.903 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=10 id=1 x=3.871 y=5.157 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=11 id=0 x=-1.118 y=3.906 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=11 id=1 x=3.871 y=5.152 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=12 id=0 x=-1.119 y=3.909 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=12 id=1 x=3.871 y=5.148 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=13 id=0 x=-1.119 y=3.911 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=13 id=1 x=3.87 y=5.145 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=14 id=0 x=-1.118 y=3.913 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=14 id=1 x=3.87 y=5.142 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=15 id=0 x=-1.117 y=3.915 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=15 id=1 x=3.869 y=5.141 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=16 id=0 x=-1.116 y=3.917 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=16 id=1 x=3.869 y=5.14 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=17 id=0 x=-1.114 y=3.918 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=17 id=1 x=3.868 y=5.141 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=18 id=0 x=-1.112 y=3.919 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=18 id=1 x=3.868 y=5.142 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=19 id=0 x=-1.11 y=3.92 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=19 id=1 x=3.868 y=5.143 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=20 id=0 x=-1.107 y=3.921 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=20 id=1 x=3.868 y=5.145 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=21 id=0 x=-1.105 y=3.922 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=21 id=1 x=3.868 y=5.148 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=22 id=0 x=-1.102 y=3.922 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=22 id=1 x=3.868 y=5.15 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=23 id=0 x=-1.1 y=3.922 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=23 id=1 x=3.869 y=5.154 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=24 id=0 x=-1.097 y=3.922 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=24 id=1 x=3.869 y=5.157 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=25 id=0 x=-1.095 y=3.922 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=25 id=1 x=3.87 y=5.16 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=26 id=0 x=-1.092 y=3.922 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=26 id=1 x=3.871 y=5.163 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=27 id=0 x=-1.09 y=3.922 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box nair f=27 id=1 x=3.871 y=5.166 to=0,0 r=2.8 dmg=5 ang=361 kbg=90 fkb=0 bkb=13 send=pos sit=0x3 status=54
+box fair f=16 id=0 x=4.076 y=12.322 to=0,0 r=3 dmg=12 ang=361 kbg=80 fkb=0 bkb=30 send=forward sit=0x3 status=54
+box fair f=17 id=0 x=2.939 y=8.868 to=0,0 r=4 dmg=14 ang=280 kbg=78 fkb=0 bkb=32 send=forward sit=0x3 status=54
+box fair f=17 id=1 x=8.89 y=12.844 to=0,0 r=4.6 dmg=14 ang=280 kbg=78 fkb=0 bkb=32 send=forward sit=0x3 status=54
+box fair f=18 id=0 x=3.55 y=8.543 to=0,0 r=4 dmg=14 ang=280 kbg=78 fkb=0 bkb=32 send=forward sit=0x3 status=54
+box fair f=18 id=1 x=10.679 y=11.428 to=0,0 r=4.6 dmg=14 ang=280 kbg=78 fkb=0 bkb=32 send=forward sit=0x3 status=54
+box fair f=19 id=0 x=3.947 y=7.975 to=0,0 r=4 dmg=14 ang=280 kbg=78 fkb=0 bkb=32 send=forward sit=0x3 status=54
+box fair f=19 id=1 x=11.54 y=7.323 to=0,0 r=4.6 dmg=14 ang=280 kbg=78 fkb=0 bkb=32 send=forward sit=0x3 status=54
+box fair f=20 id=0 x=4.072 y=7.105 to=0,0 r=4 dmg=14 ang=280 kbg=78 fkb=0 bkb=32 send=forward sit=0x3 status=54
+box fair f=20 id=1 x=10.121 y=2.874 to=0,0 r=4.6 dmg=14 ang=280 kbg=78 fkb=0 bkb=32 send=forward sit=0x3 status=54
+box fair f=21 id=0 x=3.754 y=6.253 to=0,0 r=4 dmg=10 ang=361 kbg=80 fkb=0 bkb=20 send=forward sit=0x3 status=54
+box fair f=21 id=1 x=7.956 y=0.658 to=0,0 r=4.6 dmg=10 ang=361 kbg=80 fkb=0 bkb=20 send=forward sit=0x3 status=54
+box bair f=6 id=0 x=-10.937 y=7.014 to=0,0 r=4.5 dmg=10.5 ang=361 kbg=106 fkb=0 bkb=12 send=back sit=0x3 status=54
+box bair f=6 id=1 x=-3.859 y=6.563 to=0,0 r=5.9 dmg=10.5 ang=361 kbg=106 fkb=0 bkb=12 send=back sit=0x3 status=54
+box bair f=7 id=0 x=-10.816 y=7.12 to=0,0 r=4.5 dmg=10.5 ang=361 kbg=106 fkb=0 bkb=12 send=back sit=0x3 status=54
+box bair f=7 id=1 x=-4.191 y=6.729 to=0,0 r=5.9 dmg=10.5 ang=361 kbg=106 fkb=0 bkb=12 send=back sit=0x3 status=54
+box bair f=8 id=0 x=-10.794 y=6.993 to=0,0 r=4.5 dmg=7 ang=361 kbg=90 fkb=0 bkb=7 send=back sit=0x3 status=54
+box bair f=8 id=1 x=-4.56 y=6.81 to=0,0 r=5.3 dmg=7 ang=361 kbg=90 fkb=0 bkb=7 send=back sit=0x3 status=54
+box bair f=9 id=0 x=-10.459 y=6.744 to=0,0 r=4.5 dmg=7 ang=361 kbg=90 fkb=0 bkb=7 send=back sit=0x3 status=54
+box bair f=9 id=1 x=-4.53 y=6.861 to=0,0 r=5.3 dmg=7 ang=361 kbg=90 fkb=0 bkb=7 send=back sit=0x3 status=54
+box bair f=10 id=0 x=-9.792 y=6.458 to=0,0 r=4.5 dmg=7 ang=361 kbg=90 fkb=0 bkb=7 send=back sit=0x3 status=54
+box bair f=10 id=1 x=-4.262 y=6.916 to=0,0 r=5.3 dmg=7 ang=361 kbg=90 fkb=0 bkb=7 send=back sit=0x3 status=54
+box uair f=4 id=0 x=5.188 y=11.679 to=0,0 r=4.4 dmg=7 ang=75 kbg=135 fkb=0 bkb=10 send=pos sit=0x3 status=54
+box uair f=4 id=1 x=12.704 y=11.868 to=0,0 r=5.5 dmg=7 ang=75 kbg=135 fkb=0 bkb=10 send=pos sit=0x3 status=54
+box uair f=5 id=0 x=3.433 y=13.335 to=0,0 r=4.4 dmg=7 ang=75 kbg=135 fkb=0 bkb=10 send=pos sit=0x3 status=54
+box uair f=5 id=1 x=9.454 y=17.821 to=0,0 r=5.5 dmg=7 ang=75 kbg=135 fkb=0 bkb=10 send=pos sit=0x3 status=54
+box uair f=6 id=0 x=0.663 y=14.095 to=0,0 r=4.4 dmg=7 ang=75 kbg=135 fkb=0 bkb=10 send=pos sit=0x3 status=54
+box uair f=6 id=1 x=2.283 y=21.315 to=0,0 r=5.5 dmg=7 ang=75 kbg=135 fkb=0 bkb=10 send=pos sit=0x3 status=54
+box uair f=7 id=0 x=-2.691 y=13.264 to=0,0 r=4.4 dmg=7 ang=75 kbg=135 fkb=0 bkb=10 send=pos sit=0x3 status=54
+box uair f=7 id=1 x=-8.022 y=18.25 to=0,0 r=5.5 dmg=7 ang=75 kbg=135 fkb=0 bkb=10 send=pos sit=0x3 status=54
+box dair f=5 id=0 x=0 y=-0.5 to=0,0 r=4 dmg=1.4 ang=94 kbg=15 fkb=0 bkb=50 send=pos sit=0x3 status=54
+box dair f=5 id=1 x=0 y=6 to=0,0 r=7 dmg=1.4 ang=94 kbg=15 fkb=0 bkb=25 send=pos sit=0x3 status=54
+box dair f=7 id=0 x=0 y=-0.5 to=0,0 r=4 dmg=1.4 ang=94 kbg=15 fkb=0 bkb=50 send=pos sit=0x3 status=54
+box dair f=7 id=1 x=0 y=6 to=0,0 r=7 dmg=1.4 ang=94 kbg=15 fkb=0 bkb=25 send=pos sit=0x3 status=54
+box dair f=9 id=0 x=0 y=-0.5 to=0,0 r=4 dmg=1.4 ang=94 kbg=15 fkb=0 bkb=50 send=pos sit=0x3 status=54
+box dair f=9 id=1 x=0 y=6 to=0,0 r=7 dmg=1.4 ang=94 kbg=15 fkb=0 bkb=25 send=pos sit=0x3 status=54
+box dair f=11 id=0 x=0 y=-0.5 to=0,0 r=4 dmg=1.4 ang=94 kbg=15 fkb=0 bkb=50 send=pos sit=0x3 status=54
+box dair f=11 id=1 x=0 y=6 to=0,0 r=7 dmg=1.4 ang=94 kbg=15 fkb=0 bkb=25 send=pos sit=0x3 status=54
+box dair f=13 id=0 x=0 y=-0.5 to=0,0 r=4 dmg=1.4 ang=94 kbg=15 fkb=0 bkb=50 send=pos sit=0x3 status=54
+box dair f=13 id=1 x=0 y=6 to=0,0 r=7 dmg=1.4 ang=94 kbg=15 fkb=0 bkb=25 send=pos sit=0x3 status=54
+box dair f=23 id=0 x=0 y=6.8 to=0,0 r=11 dmg=5.5 ang=75 kbg=100 fkb=0 bkb=80 send=pos sit=0x3 status=54

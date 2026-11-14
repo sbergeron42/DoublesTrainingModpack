@@ -72,6 +72,8 @@ layout_arc_from_file = []
 doubles_debug_log = []
 # The practice partner's test script, driven by P1's D-pad. Never in a release build.
 partner_test = []
+# Return decides from the hit, before the DI shows, but only logs what it would have done (`early`) and goes as before.
+partner_shadow_early = []
 # The drill log (partner_reps.log) on from the start, with no test script: for finding out why a hand-played return missed.
 partner_log = []
 # Opt-in pane/material probes; completes on hardware but can stall Eden.

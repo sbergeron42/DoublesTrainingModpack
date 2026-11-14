@@ -1,0 +1,563 @@
+//! A fighter's kit read from a kit file (`kits/`), written from one capture pass on the Switch: its full hop, short hop and double
+//! jump, and every hitbox of its five aerials on every attack frame (SSBU Reversing Agent docs/PARTNER_KIT.md). The return's moves
+//! are worked out from the boxes here instead of being written by hand for each fighter.
+//!
+//! An aerial's moves (`Hit`s) come from its boxes that can hit a target in the air during the aerial itself:
+//! - **Boxes that hold the target in** (`KitBox::holds`) are never wanted: a multi-hit's set or low knockback, or an autolink angle.
+//!   They can still spoil a hit by meeting the target first, as the neutral air's multi-hits do.
+//! - **The other boxes launch.** Each sends one way (`KitBox::sends`), from its send mode (the game's `ATTACK_LR_CHECK_*`) and angle.
+//! - **Damage tiers:** the launching boxes that send the same way split where one damage is at least `TIER_RATIO` times the one
+//!   below it, as a sweet spot does over its late hit. Each tier is a move the partner can return with.
+//!
+//! For Zelda this gives the moves written for her by hand (`zelda.rs`), box for box: the forward and back airs' late hits and sweet
+//! spots, the neutral air's last hit, the up air (17% and 12% together), and the down air's late hit and meteor.
+
+use crate::plan::{Hitbox, Kit, Move, Sends};
+
+/// The kit files built in, by fighter name.
+pub const KIT_FILES: [(&str, &str); 5] = [
+    ("zelda", include_str!("../kits/zelda.kit")),
+    ("mario", include_str!("../kits/mario.kit")),
+    ("kirby", include_str!("../kits/kirby.kit")),
+    ("peach", include_str!("../kits/peach.kit")),
+    ("fox", include_str!("../kits/fox.kit")),
+];
+
+/// A built-in kit file by fighter name.
+pub fn kit_file(name: &str) -> Option<&'static str> {
+    KIT_FILES.iter().find(|(n, _)| *n == name).map(|(_, text)| *text)
+}
+
+/// The status an aerial is in. Boxes in another (a landing hit after Kirby's down air) aren't the aerial's.
+pub const ATTACK_AIR_STATUS: i32 = 54;
+/// The situation bit for a target in the air, in a box's mask (0x1 is a target on the ground).
+const SIT_AIR: u32 = 0x2;
+/// Knockback growth under this holds the target in: Zelda's neutral air multi-hits have 10, Mario's down air 15, Peach's 30, and
+/// Kirby's first two forward air kicks 38 and 39. The lowest of a launching box among the five fighters captured is 65 (Zelda's
+/// meteor).
+pub const HOLD_KBG: f32 = 50.0;
+/// The autolink angles: a box at one of these drags the target along.
+const AUTOLINK: std::ops::RangeInclusive<u32> = 363..=368;
+/// Within this many degrees of straight up or down a hit sends up or down, with no side to check: Zelda's up air at 90 and down air
+/// at 270 and 275, Mario's forward air meteor at 280.
+pub const UP_DOWN_WITHIN: u32 = 20;
+/// The Sakurai angle: sideways and up, by the target's knockback.
+const SAKURAI: u32 = 361;
+/// One damage this many times the next lower one, of boxes sending the same way, starts another tier. Zelda's sweet spots do 5 times
+/// their late hit and her meteor 3.2 times; her up air's 17% and 12% (1.42 times) are one move.
+pub const TIER_RATIO: f32 = 1.5;
+/// An aerial from a short hop deals this much of its damage.
+pub const SHORT_HOP_DAMAGE: f32 = 0.85;
+/// A fresh move deals this much of its damage. Switch, Zelda: her 16% meteor dealt 16.8, her 5% hits 5.2 and her 4% ones 4.2 (SSBU
+/// Reversing Agent `.lab/partner/airs/runs/a-meteor`, `a-nair`).
+pub const FRESH_DAMAGE: f32 = 1.05;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aerial {
+    Nair,
+    Fair,
+    Bair,
+    Uair,
+    Dair,
+}
+
+pub const AERIALS: [Aerial; 5] = [Aerial::Nair, Aerial::Fair, Aerial::Bair, Aerial::Uair, Aerial::Dair];
+
+impl Aerial {
+    pub fn name(self) -> &'static str {
+        match self {
+            Aerial::Nair => "nair",
+            Aerial::Fair => "fair",
+            Aerial::Bair => "bair",
+            Aerial::Uair => "uair",
+            Aerial::Dair => "dair",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Aerial> {
+        AERIALS.iter().copied().find(|a| a.name() == s)
+    }
+
+    fn index(self) -> usize {
+        AERIALS.iter().position(|a| *a == self).unwrap()
+    }
+}
+
+/// How the game decides which side a box sends to: its `ATTACK_LR_CHECK_*` value, the attack data's byte at 0x6a.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendMode {
+    /// By which side of the attacker the target is.
+    Pos,
+    Speed,
+    Lr,
+    /// The way the attacker faces.
+    Forward,
+    /// Behind it.
+    Back,
+    Part,
+    BackSlash,
+    Left,
+    Right,
+}
+
+impl SendMode {
+    fn parse(s: &str) -> Option<SendMode> {
+        Some(match s {
+            "pos" => SendMode::Pos,
+            "speed" => SendMode::Speed,
+            "lr" => SendMode::Lr,
+            "forward" => SendMode::Forward,
+            "back" => SendMode::Back,
+            "part" => SendMode::Part,
+            "back_slash" => SendMode::BackSlash,
+            "left" => SendMode::Left,
+            "right" => SendMode::Right,
+            _ => return None,
+        })
+    }
+}
+
+/// One box of an aerial on one attack frame, as captured.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KitBox {
+    pub aerial: Aerial,
+    pub hitbox: Hitbox,
+    pub angle: u32,
+    /// Fixed knockback: a box with any holds the target where it puts it.
+    pub fkb: f32,
+    pub send: SendMode,
+    /// The situations it hits: 0x1 a target on the ground, 0x2 in the air.
+    pub sit: u32,
+    /// The fighter's status on its frame.
+    pub status: i32,
+}
+
+impl KitBox {
+    /// It can hit a target in the air, during the aerial itself.
+    pub fn in_air(&self) -> bool {
+        self.sit & SIT_AIR != 0 && self.status == ATTACK_AIR_STATUS
+    }
+
+    /// It holds the target in rather than launching it: fixed knockback, an autolink angle, or little knockback growth.
+    pub fn holds(&self) -> bool {
+        self.fkb > 0.0 || AUTOLINK.contains(&self.angle) || self.hitbox.kbg < HOLD_KBG
+    }
+
+    /// Which way it launches the target, or None for a way the planner doesn't check yet: back toward the attacker, or a send mode
+    /// other than by position, forward or back.
+    pub fn sends(&self) -> Option<Sends> {
+        let a = if self.angle == SAKURAI { 45 } else { self.angle };
+        if a >= 360 {
+            return None;
+        }
+        if a.abs_diff(90) <= UP_DOWN_WITHIN {
+            return Some(Sends::Up);
+        }
+        if a.abs_diff(270) <= UP_DOWN_WITHIN {
+            return Some(Sends::Down);
+        }
+        // Its push across, along the way the send mode measures the angle from.
+        let along = !(a > 90 && a < 270);
+        match (self.send, along) {
+            (SendMode::Forward, true) | (SendMode::Back, false) => Some(Sends::Ahead),
+            (SendMode::Forward, false) | (SendMode::Back, true) => Some(Sends::Behind),
+            (SendMode::Pos, true) => Some(Sends::Away),
+            _ => None,
+        }
+    }
+}
+
+/// One move the partner can return with: the launching boxes of one aerial that send one way, in one damage tier.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub aerial: Aerial,
+    pub sends: Sends,
+    /// Its tier among the aerial's tiers sending this way, 0 the weakest, and how many there are.
+    pub tier: u32,
+    pub tiers: u32,
+    /// The least and most damage its boxes do.
+    pub damage: (f32, f32),
+    /// The range the planner wants (`Move::wanted_from`, `wanted_below`): of the aerial's boxes for a target in the air, only this
+    /// hit's do damage in it, halfway to the next damage either side.
+    pub wanted_from: f32,
+    pub wanted_below: f32,
+    /// The damage dealt by every box, fresh (`FRESH_DAMAGE`) and from a short hop as well (`SHORT_HOP_DAMAGE`), stays on the same side
+    /// of that range as the box's own damage: the mod tells which box hit by the damage dealt.
+    pub dealt_clear: bool,
+}
+
+impl Hit {
+    fn wants(&self, damage: f32) -> bool {
+        damage >= self.wanted_from && damage < self.wanted_below
+    }
+}
+
+/// A fighter's kit as read from its kit file, with the moves worked out from it.
+#[derive(Clone, Debug)]
+pub struct FighterKit {
+    pub name: String,
+    /// The game's fighter kind.
+    pub kind: i32,
+    /// Height above takeoff on each airborne frame, from 1.
+    pub full_hop: Vec<f32>,
+    pub short_hop: Vec<f32>,
+    /// A full hop with a double jump, which shows on airborne frame `double_shows` in status `double_status`.
+    pub double_jump: Vec<f32>,
+    pub double_shows: u32,
+    pub double_status: i32,
+    /// Every box captured, as in the file.
+    pub boxes: Vec<KitBox>,
+    /// Each aerial's boxes that can hit a target in the air, in `AERIALS` order, by frame then id.
+    air: [Vec<Hitbox>; 5],
+    /// The moves it can return with, aerial by aerial, then by the way they send and their tier.
+    pub hits: Vec<Hit>,
+    /// The launching boxes no move is made from, and why.
+    pub skipped: Vec<(Aerial, String)>,
+    /// From the double jump: how far it rises on the frame after it shows, and how much less each frame after (`Kit::double_rise`,
+    /// `Kit::air_gravity`). From the full hop: its fastest fall (`Kit::fall_cap`).
+    pub double_rise: f32,
+    pub air_gravity: f32,
+    pub fall_cap: f32,
+    /// The `move` line, when the file has one: the fighter's own movement values (from its params), in place of `kit`'s `rest`.
+    pub movement: Option<Movement>,
+    /// How an aerial early in a full hop cuts its rise (`Kit::cut_rise`), worked out from the full hop and `air_gravity`: an attack
+    /// showing on airborne frame a (2 or 3, while the jump's first push lasts) rises sqrt(2 g (peak - height on a)) - g/2 on the
+    /// next frame, g less each frame after, so the hop still peaks where it would. Switch 1, 13.0.5, 2026-11-12 (the movement pass,
+    /// five fighters): exact for each. One on airborne frame 1 makes it a short hop. Used with a `move` line.
+    pub cut_rise: Vec<(u32, f32)>,
+}
+
+/// A fighter's movement values, from its row in `fighter_param.prc` (the agent repo's `.lab/partner/hurtfiles/gen_kit.py`). Each is
+/// the param named, and Zelda's equal what was measured for her by hand (`ZELDA_KIT`). The dash's (`dash_speed`, `run_speed`,
+/// `ground_brake`, `run_accel`) were checked on five fighters' dashes (Switch 1, 13.0.5, 2026-11-12); the rest only on Zelda.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Movement {
+    /// jump_squat_frame
+    pub jump_squat: u32,
+    /// jump_aerial_speed_x_mul. For a fighter with several midair jumps, fly_data's speed_x_mul, capped at air_speed_x_stable x
+    /// speed_x_max_mul (vl.prc)
+    pub double_speed: f32,
+    /// The drift's acceleration after the double jump: as `drift`'s, or for several midair jumps air_accel_x_mul x speed_x_mul +
+    /// air_accel_x_add
+    pub double_accel: f32,
+    /// air_accel_x_mul + air_accel_x_add (the stick held all the way), air_speed_x_stable, air_brake_x
+    pub drift: crate::plan::Drift,
+    /// ground_brake
+    pub ground_brake: f32,
+    /// jump_speed_x_mul
+    pub jump_keeps: f32,
+    /// dash_speed, run_speed_max, run_accel_add + run_accel_mul
+    pub dash_speed: f32,
+    pub run_speed: f32,
+    pub run_accel: f32,
+}
+
+/// To 4 decimal places, as the capture logs heights.
+fn round4(x: f32) -> f32 {
+    (x * 10000.0).round() / 10000.0
+}
+
+fn floats(words: &[&str]) -> Result<Vec<f32>, String> {
+    words.iter().map(|w| w.parse::<f32>().map_err(|_| format!("not a number: {w}"))).collect()
+}
+
+fn field<'a>(words: &[&'a str], key: &str) -> Result<&'a str, String> {
+    words
+        .iter()
+        .find_map(|w| w.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v))
+        .ok_or_else(|| format!("no {key}="))
+}
+
+fn number<T: std::str::FromStr>(words: &[&str], key: &str) -> Result<T, String> {
+    let v = field(words, key)?;
+    v.parse().map_err(|_| format!("{key}={v} isn't a number"))
+}
+
+fn parse_box(words: &[&str]) -> Result<KitBox, String> {
+    let aerial = words.first().and_then(|a| Aerial::parse(a)).ok_or("no aerial")?;
+    let (tx, ty) = field(words, "to")?.split_once(',').ok_or("to= isn't x,y")?;
+    let sit = field(words, "sit")?;
+    Ok(KitBox {
+        aerial,
+        hitbox: Hitbox {
+            frame: number(words, "f")?,
+            id: number(words, "id")?,
+            forward: number(words, "x")?,
+            up: number(words, "y")?,
+            radius: number(words, "r")?,
+            damage: number(words, "dmg")?,
+            kbg: number(words, "kbg")?,
+            bkb: number(words, "bkb")?,
+            to: (tx.parse().map_err(|_| "to= x")?, ty.parse().map_err(|_| "to= y")?),
+        },
+        angle: number(words, "ang")?,
+        fkb: number(words, "fkb")?,
+        send: SendMode::parse(field(words, "send")?).ok_or("unknown send=")?,
+        sit: u32::from_str_radix(sit.trim_start_matches("0x"), 16).map_err(|_| "sit= isn't hex")?,
+        status: number(words, "status")?,
+    })
+}
+
+impl FighterKit {
+    /// Reads a kit file and works out the fighter's moves.
+    pub fn parse(text: &str) -> Result<FighterKit, String> {
+        let mut kit = FighterKit {
+            name: String::new(),
+            kind: -1,
+            full_hop: Vec::new(),
+            short_hop: Vec::new(),
+            double_jump: Vec::new(),
+            double_shows: 0,
+            double_status: -1,
+            boxes: Vec::new(),
+            air: Default::default(),
+            hits: Vec::new(),
+            skipped: Vec::new(),
+            double_rise: 0.0,
+            air_gravity: 0.0,
+            fall_cap: 0.0,
+            movement: None,
+            cut_rise: Vec::new(),
+        };
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let rest = &words[1..];
+            let numbers = |r: &[&str]| floats(&r.iter().copied().filter(|w| !w.contains('=')).collect::<Vec<_>>());
+            match words[0] {
+                "fighter" => {
+                    kit.name = rest.first().ok_or("no name")?.to_string();
+                    kit.kind = number(rest, "kind")?;
+                }
+                "full_hop" => kit.full_hop = numbers(rest)?,
+                "short_hop" => kit.short_hop = numbers(rest)?,
+                "double_jump" => {
+                    kit.double_shows = number(rest, "shows")?;
+                    kit.double_status = number(rest, "status")?;
+                    kit.double_jump = numbers(rest)?;
+                }
+                "box" => kit.boxes.push(parse_box(rest).map_err(|e| format!("line {}: {e}", n + 1))?),
+                "move" => {
+                    let f = |key: &str| number::<f32>(rest, key).map_err(|e| format!("line {}: {e}", n + 1));
+                    kit.movement = Some(Movement {
+                        jump_squat: number(rest, "jump_squat").map_err(|e| format!("line {}: {e}", n + 1))?,
+                        double_speed: f("double_speed")?,
+                        double_accel: f("double_accel")?,
+                        drift: crate::plan::Drift { accel: f("drift_accel")?, max: f("drift_max")?, brake: f("drift_brake")? },
+                        ground_brake: f("ground_brake")?,
+                        jump_keeps: f("jump_keeps")?,
+                        dash_speed: f("dash_speed")?,
+                        run_speed: f("run_speed")?,
+                        run_accel: f("run_accel")?,
+                    });
+                }
+                other => return Err(format!("line {}: unknown line {other}", n + 1)),
+            }
+        }
+        if kit.full_hop.is_empty() || kit.short_hop.is_empty() {
+            return Err("no full hop or short hop".into());
+        }
+        kit.fall_cap = round4(kit.full_hop.windows(2).map(|w| w[0] - w[1]).fold(0.0, f32::max));
+        let d = kit.double_shows as usize;
+        if d == 0 || d + 2 > kit.double_jump.len() {
+            return Err("no double jump".into());
+        }
+        // Speeds from the frame after it shows, while it still rises: the change between the first and last over that stretch.
+        let rises: Vec<f32> = kit.double_jump[d - 1..].windows(2).map(|w| w[1] - w[0]).take_while(|v| *v > 0.0).collect();
+        if rises.len() < 3 {
+            return Err("double jump rises for too few frames".into());
+        }
+        kit.double_rise = round4(rises[0]);
+        kit.air_gravity = round4((rises[0] - rises[rises.len() - 1]) / (rises.len() - 1) as f32);
+        let peak = kit.full_hop.iter().copied().fold(0.0, f32::max);
+        let g = kit.air_gravity;
+        kit.cut_rise = (2..=3u32)
+            .filter_map(|a| kit.full_hop.get(a as usize - 1).map(|h| (a, round4((2.0 * g * (peak - h)).sqrt() - g / 2.0))))
+            .collect();
+        for a in AERIALS {
+            let mut boxes: Vec<Hitbox> = kit.boxes.iter().filter(|b| b.aerial == a && b.in_air()).map(|b| b.hitbox).collect();
+            boxes.sort_by_key(|b| (b.frame, b.id));
+            kit.air[a.index()] = boxes;
+        }
+        kit.work_out_hits();
+        Ok(kit)
+    }
+
+    /// An aerial's boxes that can hit a target in the air, by frame then id.
+    pub fn air_boxes(&self, aerial: Aerial) -> &[Hitbox] {
+        &self.air[aerial.index()]
+    }
+
+    /// The planner's move for a hit.
+    pub fn attack(&self, hit: &Hit) -> Move<'_> {
+        Move { boxes: self.air_boxes(hit.aerial), wanted_from: hit.wanted_from, wanted_below: hit.wanted_below, sends: hit.sends }
+    }
+
+    /// The hits of one aerial, by the way they send, then tier.
+    pub fn hits_of(&self, aerial: Aerial) -> impl Iterator<Item = &Hit> {
+        self.hits.iter().filter(move |h| h.aerial == aerial)
+    }
+
+    /// The planner's kit: this fighter's jumps and `attack`, its movement values and cut rise if the file has a `move` line, and the
+    /// rest from `rest`: the double jump's earliest frames, the dash's timing, how a turn brakes, and the earliest attack frames.
+    /// Without a `move` line the movement values and the cut rise (`cut_rise`, `gravity`) are `rest`'s too.
+    pub fn kit<'a>(&'a self, attack: Move<'a>, rest: &Kit<'a>) -> Kit<'a> {
+        let base = Kit {
+            // The slingshot: measured for Zelda only (`zelda::ZELDA_RUN_TURN_*`); the mod sets it.
+            sling_room: 0.0,
+            run_turn_brake: 0.0,
+            run_turn_speed: 0.0,
+            sling_min_run: 0,
+            hop: &self.full_hop,
+            short_hop: &self.short_hop,
+            double_rise: self.double_rise,
+            air_gravity: self.air_gravity,
+            fall_cap: self.fall_cap,
+            attack,
+            ..*rest
+        };
+        match self.movement {
+            Some(m) => Kit {
+                jump_squat: m.jump_squat,
+                double_speed: m.double_speed,
+                double_accel: m.double_accel,
+                drift: m.drift,
+                ground_brake: m.ground_brake,
+                jump_keeps: m.jump_keeps,
+                dash_speed: m.dash_speed,
+                run_speed: m.run_speed,
+                run_accel: m.run_accel,
+                cut_rise: &self.cut_rise,
+                gravity: self.air_gravity,
+                ..base
+            },
+            None => base,
+        }
+    }
+
+    fn work_out_hits(&mut self) {
+        const WAYS: [Sends; 5] = [Sends::Ahead, Sends::Behind, Sends::Away, Sends::Up, Sends::Down];
+        for a in AERIALS {
+            let air: Vec<&KitBox> = self.boxes.iter().filter(|b| b.aerial == a && b.in_air()).collect();
+            let launching: Vec<&KitBox> = air.iter().copied().filter(|b| !b.holds()).collect();
+            for b in launching.iter().filter(|b| b.sends().is_none()) {
+                let why = format!("box {} on frame {}: sends {:?} at {}, not planned yet", b.hitbox.id, b.hitbox.frame, b.send, b.angle);
+                self.skipped.push((a, why));
+            }
+            for way in WAYS {
+                let mut damages: Vec<f32> = launching.iter().filter(|b| b.sends() == Some(way)).map(|b| b.hitbox.damage).collect();
+                damages.sort_by(|x, y| x.partial_cmp(y).unwrap());
+                damages.dedup();
+                // Tiers: runs of damages each less than TIER_RATIO times the one before.
+                let mut tiers: Vec<(f32, f32)> = Vec::new();
+                for d in damages {
+                    match tiers.last_mut() {
+                        Some(t) if d < t.1 * TIER_RATIO => t.1 = d,
+                        _ => tiers.push((d, d)),
+                    }
+                }
+                let count = tiers.len() as u32;
+                for (tier, (lo, hi)) in tiers.into_iter().enumerate() {
+                    let mine = |b: &KitBox| b.sends() == Some(way) && !b.holds() && b.hitbox.damage >= lo && b.hitbox.damage <= hi;
+                    if let Some(b) = air.iter().find(|b| !mine(b) && b.hitbox.damage >= lo && b.hitbox.damage <= hi) {
+                        let why = format!("{way:?} {lo}-{hi}%: box {} on frame {} does as much and isn't one of them", b.hitbox.id, b.hitbox.frame);
+                        self.skipped.push((a, why));
+                        continue;
+                    }
+                    let below = air.iter().map(|b| b.hitbox.damage).filter(|d| *d < lo).fold(None, |m: Option<f32>, d| Some(m.map_or(d, |m| m.max(d))));
+                    let above = air.iter().map(|b| b.hitbox.damage).filter(|d| *d > hi).fold(None, |m: Option<f32>, d| Some(m.map_or(d, |m| m.min(d))));
+                    let mut hit = Hit {
+                        aerial: a,
+                        sends: way,
+                        tier: tier as u32,
+                        tiers: count,
+                        damage: (lo, hi),
+                        wanted_from: below.map_or(0.0, |m| (m + lo) / 2.0),
+                        wanted_below: above.map_or(f32::MAX, |m| (hi + m) / 2.0),
+                        dealt_clear: true,
+                    };
+                    hit.dealt_clear = air.iter().all(|b| {
+                        let d = b.hitbox.damage * FRESH_DAMAGE;
+                        hit.wants(b.hitbox.damage) == hit.wants(d) && hit.wants(d) == hit.wants(d * SHORT_HOP_DAMAGE)
+                    });
+                    self.hits.push(hit);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TINY: &str = "\
+# a made-up fighter
+fighter tiny kind=99
+full_hop 2 3.5 4.5 5 5 4.5 3.5 2 0.5
+short_hop 1 1.5 1.5 1 0.5
+double_jump shows=2 status=12 2 3.5 5.5 7.25 8.75 10 11 11.75 12.25 12.5 12.5
+box fair f=3 id=0 x=5 y=4 to=0,0 r=2 dmg=20 ang=361 kbg=90 fkb=0 bkb=20 send=forward sit=0x3 status=54
+box fair f=3 id=1 x=3 y=4 to=0,0 r=3 dmg=4 ang=361 kbg=80 fkb=0 bkb=5 send=forward sit=0x3 status=54
+box fair f=4 id=1 x=3 y=4 to=0,0 r=3 dmg=4 ang=361 kbg=80 fkb=0 bkb=5 send=forward sit=0x3 status=54
+box nair f=2 id=0 x=3 y=3 to=2,0 r=1 dmg=1.5 ang=367 kbg=100 fkb=0 bkb=20 send=pos sit=0x2 status=54
+box nair f=2 id=1 x=3 y=3 to=0,0 r=4 dmg=3 ang=70 kbg=80 fkb=0 bkb=50 send=pos sit=0x1 status=54
+box nair f=6 id=0 x=3 y=3 to=0,0 r=5 dmg=6 ang=361 kbg=100 fkb=0 bkb=30 send=pos sit=0x3 status=54
+box dair f=9 id=0 x=0 y=0 to=0,0 r=5 dmg=2 ang=270 kbg=100 fkb=0 bkb=20 send=pos sit=0x3 status=24
+";
+
+    #[test]
+    fn a_kit_file_reads_its_jumps_and_works_out_the_double_jump() {
+        let k = FighterKit::parse(TINY).unwrap();
+        assert_eq!((k.name.as_str(), k.kind), ("tiny", 99));
+        assert_eq!(k.full_hop.len(), 9);
+        assert_eq!(k.fall_cap, 1.5);
+        // Shows on airborne frame 2 at 3.5, rises 2 on the next, then 0.25 less each frame.
+        assert_eq!((k.double_rise, k.air_gravity), (2.0, 0.25));
+    }
+
+    #[test]
+    fn boxes_that_cant_hit_in_the_air_or_come_after_the_aerial_are_left_out() {
+        let k = FighterKit::parse(TINY).unwrap();
+        assert_eq!(k.air_boxes(Aerial::Nair).iter().map(|b| (b.frame, b.id)).collect::<Vec<_>>(), [(2, 0), (6, 0)]);
+        assert!(k.air_boxes(Aerial::Dair).is_empty());
+    }
+
+    #[test]
+    fn a_sweet_spot_and_a_late_hit_are_two_moves_and_a_multi_hit_none() {
+        let k = FighterKit::parse(TINY).unwrap();
+        let fair: Vec<_> = k.hits_of(Aerial::Fair).collect();
+        assert_eq!(fair.len(), 2);
+        assert_eq!((fair[0].sends, fair[0].tier, fair[0].damage), (Sends::Ahead, 0, (4.0, 4.0)));
+        assert_eq!((fair[1].tier, fair[1].damage, fair[1].wanted_from), (1, (20.0, 20.0), 12.0));
+        let nair: Vec<_> = k.hits_of(Aerial::Nair).collect();
+        assert_eq!(nair.len(), 1);
+        assert_eq!((nair[0].sends, nair[0].wanted_from, nair[0].wanted_below), (Sends::Away, 3.75, f32::MAX));
+        assert!(nair[0].dealt_clear);
+    }
+
+    #[test]
+    fn each_box_sends_by_its_mode_and_angle() {
+        let b = |send, angle| KitBox {
+            aerial: Aerial::Fair,
+            hitbox: Hitbox { frame: 1, id: 0, forward: 0.0, up: 0.0, radius: 1.0, damage: 5.0, kbg: 90.0, bkb: 10.0, to: (0.0, 0.0) },
+            angle,
+            fkb: 0.0,
+            send,
+            sit: 3,
+            status: ATTACK_AIR_STATUS,
+        }
+        .sends();
+        assert_eq!(b(SendMode::Forward, 361), Some(Sends::Ahead));
+        assert_eq!(b(SendMode::Back, 30), Some(Sends::Behind));
+        assert_eq!(b(SendMode::Back, 150), Some(Sends::Ahead));
+        assert_eq!(b(SendMode::Pos, 361), Some(Sends::Away));
+        assert_eq!(b(SendMode::Pos, 132), None);
+        assert_eq!(b(SendMode::Pos, 75), Some(Sends::Up));
+        assert_eq!(b(SendMode::Forward, 280), Some(Sends::Down));
+        assert_eq!(b(SendMode::Lr, 45), None);
+    }
+}

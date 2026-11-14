@@ -17,13 +17,13 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering::R
 use smash::app::{lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
-use smash::phx::Vector2f;
 use training_mod_sync::*;
 
 use crate::common::consts::*;
 use crate::common::input::{Buttons, MappedInputs};
 use crate::common::menu::QUICK_MENU_ACTIVE;
 use crate::common::{is_airborne, is_dead, is_in_clatter, is_in_hitstun, is_in_tech, is_ready_go, try_get_module_accessor, MENU};
+use crate::training::partner::vector::GameVector;
 use crate::training::partner::{self, arrange, rep, returns};
 use crate::training::ui::menu::VANILLA_MENU_ACTIVE;
 use crate::training::ui::notifications;
@@ -337,7 +337,9 @@ unsafe fn start_rep(from_load: bool) {
 }
 
 unsafe fn has_ground(boma: *mut BattleObjectModuleAccessor, x: f32, y: f32) -> bool {
-    GroundModule::ray_check(boma, &Vector2f { x, y: y + 3.0 }, &Vector2f { x: 0.0, y: -8.0 }, true) != 0
+    // The game reads 16 bytes of each vector (see `vector`).
+    let (start, along) = (GameVector::xy(x, y + 3.0), GameVector::xy(0.0, -8.0));
+    GroundModule::ray_check(boma, start.as_2f(), along.as_2f(), true) != 0
 }
 
 /// A spot near `from` where the partner and a target `side` of it both have ground under them.

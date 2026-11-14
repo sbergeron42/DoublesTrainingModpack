@@ -33,6 +33,7 @@ pub mod rep;
 pub mod returns;
 #[cfg(feature = "partner_test")]
 pub mod test_script;
+pub mod vector;
 
 const NONE: i32 = -1;
 

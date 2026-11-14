@@ -15,12 +15,16 @@
 //! rep (Switch: to 0.0000 units over 19 frames). A tumbling Mario gets one of two animations at random, about 85 to 15,
 //! whose hurtboxes differ by up to 9 units. So they're kept by fighter, animation and animation frame, and looked up for
 //! the animation the target is in once its launch is final.
+//!
+//! **Computed from the game's files first:** for a fighter with a hurtbox file (`training_mod_partner::hurtdata`), its hurtboxes
+//! on every frame ahead are computed from its animation, exactly, the first time too. Remembered ones stand in for the rest.
 
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
+use training_mod_partner::hurtdata::FighterHurt;
 use training_mod_partner::plan::Capsule;
 
 const HIT_MODULE: usize = 0xb0;
@@ -120,14 +124,49 @@ pub unsafe fn remember(boma: &mut BattleObjectModuleAccessor, scratch: &mut Vec<
     memory.insert(key, along);
 }
 
-/// The hurtboxes remembered for this fighter `ahead` frames from now, if its animation plays on as it is and they've been
-/// seen. In world coordinates relative to its position, for the facing it has now.
-pub unsafe fn ahead(boma: &mut BattleObjectModuleAccessor, ahead: usize, frames: &mut Vec<Option<Vec<Capsule>>>) {
+/// Each fighter's hurtbox file, read the first time it's asked for (None: no file).
+static FILES: Mutex<BTreeMap<i32, Option<FighterHurt>>> = Mutex::new(BTreeMap::new());
+
+/// Where `ahead` found the hurtboxes.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Source {
+    /// Computed from the fighter's hurtbox file.
+    File,
+    /// Remembered from earlier frames of the same animation.
+    Memory,
+}
+
+impl Source {
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::File => "file",
+            Source::Memory => "memory",
+        }
+    }
+}
+
+/// The hurtboxes for this fighter on each of the `ahead` frames from now, if its animation plays on as it is: computed from its
+/// hurtbox file when it has one with this animation, or else as remembered, where seen. In world coordinates relative to its
+/// position, for the facing it has now.
+pub unsafe fn ahead(boma: &mut BattleObjectModuleAccessor, ahead: usize, frames: &mut Vec<Option<Vec<Capsule>>>) -> Source {
     frames.clear();
     let (kind, motion) = (app::utility::get_kind(boma), MotionModule::motion_kind(boma));
     let (frame, rate, end) = (MotionModule::frame(boma), MotionModule::rate(boma), MotionModule::end_frame(boma));
     let lr = PostureModule::lr(boma);
-    let Ok(memory) = MEMORY.lock() else { return };
+    if let Ok(mut files) = FILES.lock() {
+        let file = files.entry(kind).or_insert_with(|| FighterHurt::built_in(kind));
+        if let Some(file) = file.as_ref().filter(|f| f.animation(motion).is_some()) {
+            let size = PostureModule::scale(boma);
+            for k in 1..=ahead {
+                let later = frame + rate * k as f32;
+                let mut caps = Vec::new();
+                let known = later <= end && file.capsules(motion, later, lr, size, &mut caps);
+                frames.push(known.then_some(caps));
+            }
+            return Source::File;
+        }
+    }
+    let Ok(memory) = MEMORY.lock() else { return Source::Memory };
     for k in 1..=ahead {
         let later = frame + rate * k as f32;
         let shape = if later > end {
@@ -139,6 +178,7 @@ pub unsafe fn ahead(boma: &mut BattleObjectModuleAccessor, ahead: usize, frames:
         };
         frames.push(shape);
     }
+    Source::Memory
 }
 
 /// How many animation frames are remembered, for the log.
