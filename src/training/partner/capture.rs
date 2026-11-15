@@ -86,8 +86,9 @@ unsafe fn hurt_lines(boma: &mut BattleObjectModuleAccessor, frame: u32, entry: i
     for p in &parts {
         text.push_str(&format!("{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4};", p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]));
     }
+    let statuses: String = (0..parts.len()).map(|i| HitModule::get_status(boma, i as i32, 0).to_string()).collect::<Vec<_>>().join(",");
     rep::note(format!(
-        "U3 f={} e={} m={:#x} mf={:.4} rate={:.4} end={:.4} s={} lr={} x={:.4} y={:.4} z={:.4} stop={} rf={:.3} parts={}",
+        "U3 f={} e={} m={:#x} mf={:.4} rate={:.4} end={:.4} s={} lr={} x={:.4} y={:.4} z={:.4} stop={} rf={:.3} st={} parts={}",
         frame,
         entry,
         MotionModule::motion_kind(boma),
@@ -101,8 +102,97 @@ unsafe fn hurt_lines(boma: &mut BattleObjectModuleAccessor, frame: u32, entry: i
         PostureModule::pos_z(boma),
         stop as u8,
         stun,
+        statuses,
         text,
     ));
+    hit_fields_line(boma, frame, entry);
+}
+
+#[cfg(feature = "partner_hurt3d")]
+static LAST_HF: std::sync::Mutex<[Option<String>; NUM_ENTRIES]> = std::sync::Mutex::new([None, None, None, None]);
+
+/// What the game's hit test reads from this fighter's hurtbox sets and shapes: an `HF` line whenever it changes. 13.0.5
+/// `FUN_71003e65d0` tests two collision objects' sets part by part: for each set, parts from its +8 for its +0xc; a part's shape
+/// counts only if its byte +0x84 is set, its box (+0x40..+0x54, x and y) meets the other's, the category filter `FUN_710051d6b0`
+/// passes (its +8 against the other's +0xc), the exact test `FUN_710051d780` passes (skipped when +0x85 is set; radius +0xa0 through
+/// the callback at +0x28, times the scale at +0x100) and the callbacks at +0x30 of both shapes agree. Pointers into main's code as
+/// `t<offset>`. To find which of these turns away Donkey Kong's part 13 (SSBU Reversing Agent docs/PARTNER_JOSTLE.md).
+#[cfg(feature = "partner_hurt3d")]
+unsafe fn hit_fields_line(boma: &mut BattleObjectModuleAccessor, frame: u32, entry: i32) {
+    let base = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+    let rel = |p: usize| -> String {
+        if p >= base && p < base + 0x600_0000 { format!("t{:x}", p - base) } else { format!("{:x}", p) }
+    };
+    let ptr = |p: *const u8, off: usize| -> *const u8 { *(p.add(off) as *const *const u8) };
+    let word = |p: *const u8, off: usize| -> usize { *(p.add(off) as *const usize) };
+    let i32_at = |p: *const u8, off: usize| -> i32 { *(p.add(off) as *const i32) };
+    let u32_at = |p: *const u8, off: usize| -> u32 { *(p.add(off) as *const u32) };
+    let f32_at = |p: *const u8, off: usize| -> f32 { *(p.add(off) as *const f32) };
+    let module = ptr(boma as *const _ as *const u8, 0xb0);
+    if module.is_null() {
+        return;
+    }
+    let record = ptr(module, 0x60);
+    let (sets, count) = (ptr(module, 0x28), i32_at(module, 0x30));
+    let rec_parts = if record.is_null() { 0 } else { *(record.add(6) as *const i16) as i32 };
+    let mut text = format!(
+        "vt={} rec={} sets={} obj=[{:x},{:x},{:x},{},{}]",
+        rel(word(module, 0)),
+        if record.is_null() { String::from("-") } else { format!("{:x},{:x}", u32_at(record, 0), u32_at(record, 4)) },
+        count,
+        u32_at(module, 0x34),
+        u32_at(module, 0x38),
+        word(module, 0x40),
+        *module.add(0x49),
+        *module.add(0x4a),
+    );
+    if !sets.is_null() {
+        for s in 0..count.clamp(0, 4) as usize {
+            let set = sets.add(s * 0x2d0);
+            let (first, n) = (i32_at(set, 8), i32_at(set, 0xc));
+            text.push_str(&format!(
+                " S{}=[{},{},id={:x},t={:.2},use={},k={},c={},{},{},cb={}]",
+                s,
+                first,
+                n,
+                u32_at(set, 0x2a8),
+                f32_at(set, 0x2b0),
+                i32_at(set, 0x2b8),
+                *(set.add(0x2bc) as *const i16),
+                *set.add(0x2be),
+                *set.add(0x2c1),
+                *set.add(0x2c3),
+                rel(word(set, 0x2c8)),
+            ));
+            for i in 0..(first + n).max(rec_parts).clamp(0, 24) as usize {
+                let shape = ptr(set, 0x30 + i * 8);
+                if shape.is_null() {
+                    continue;
+                }
+                text.push_str(&format!(
+                    " p{}=[{:x},{:x},rc={},pc={},ty={},on={},nx={},R={:.3},s={:.3},{:.3},{:.3},vt={}]",
+                    i,
+                    u32_at(shape, 8),
+                    u32_at(shape, 0xc),
+                    rel(word(shape, 0x28)),
+                    rel(word(shape, 0x30)),
+                    i32_at(shape, 0x80),
+                    *shape.add(0x84),
+                    *shape.add(0x85),
+                    f32_at(shape, 0xa0),
+                    f32_at(shape, 0x100),
+                    f32_at(shape, 0x104),
+                    f32_at(shape, 0x108),
+                    rel(word(shape, 0)),
+                ));
+            }
+        }
+    }
+    let Ok(mut last) = LAST_HF.lock() else { return };
+    if last[entry as usize].as_deref() != Some(text.as_str()) {
+        rep::note(format!("HF f={} e={} kind={} {}", frame, entry, app::utility::get_kind(boma), text));
+        last[entry as usize] = Some(text);
+    }
 }
 
 /// Every fighter's jostle box this frame as the game holds it: a `J` line. The area module (accessor + 0xc0) works it out

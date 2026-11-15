@@ -33,6 +33,8 @@ const FLOATS_PER_BONE: usize = 10;
 #[derive(Clone, Debug, PartialEq)]
 pub struct HurtBox {
     pub bone: usize,
+    /// Its part: its index in the fighter's vl.prc hit_data, and so in its hit module (None in a file written before 2026-11-15).
+    pub part: Option<usize>,
     pub a: [f32; 3],
     pub b: [f32; 3],
     pub r: f32,
@@ -119,12 +121,12 @@ impl FighterHurt {
         let mut out_boxes = Vec::with_capacity(boxes);
         for _ in 0..boxes {
             let bone = r.u16()? as usize;
-            r.u16()?;
+            let part = r.u16()? as usize;
             let [ax, ay, az, bx, by, bz, radius] = r.f32s::<7>()?;
             if bone >= bones {
                 return None;
             }
-            out_boxes.push(HurtBox { bone, a: [ax, ay, az], b: [bx, by, bz], r: radius });
+            out_boxes.push(HurtBox { bone, part: part.checked_sub(1), a: [ax, ay, az], b: [bx, by, bz], r: radius });
         }
         let mut out_anims = Vec::with_capacity(animations);
         for _ in 0..animations {
@@ -169,13 +171,15 @@ impl FighterHurt {
     /// to the fighter's position, for facing `lr` and an extra size `size` (the game's own, 1 unless something has grown or shrunk
     /// it). False, with `out` empty, if the motion isn't in the file or the frame is past its end.
     pub fn capsules(&self, motion: u64, frame: f32, lr: f32, size: f32, out: &mut Vec<Capsule>) -> bool {
-        self.pose(motion, frame, lr, size, out, None)
+        self.pose(motion, frame, lr, size, out, None, 0)
     }
 
     /// `capsules`, and the fighter's jostle box at that frame into `jostle` (if asked for, and the file has it): (left, right,
     /// bottom, top) from its position in the world, the box around its jostle bones widened by jostle_front ahead and jostle_back
     /// behind (13.0.5 `FUN_71006b4e80`, the push between fighters: `plan::Jostle`).
-    pub fn pose(&self, motion: u64, frame: f32, lr: f32, size: f32, out: &mut Vec<Capsule>, jostle: Option<&mut Option<[f32; 4]>>) -> bool {
+    /// `off`: parts (bit n for part n) the game has made unhittable (status off, intangible or invincible), left out of `out`.
+    pub fn pose(&self, motion: u64, frame: f32, lr: f32, size: f32, out: &mut Vec<Capsule>, jostle: Option<&mut Option<[f32; 4]>>,
+                off: u64) -> bool {
         out.clear();
         let Some(anim) = self.animation(motion) else { return false };
         if !(0.0..=(anim.frames - 1) as f32).contains(&frame) {
@@ -197,6 +201,9 @@ impl FighterHurt {
         }
         let s = self.scale * size;
         for hb in &self.boxes {
+            if hb.part.map_or(false, |p| p < 64 && off & (1 << p) != 0) {
+                continue;
+            }
             let (a, b) = (point(&hb.a, &world[hb.bone]), point(&hb.b, &world[hb.bone]));
             // The world's depth is minus the model's x, facing either way (Switch 1, 2026-11-14: to 0.0001 against the hit module's
             // own capsules, facing left and right).
