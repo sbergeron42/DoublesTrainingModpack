@@ -170,6 +170,31 @@ pub fn launch(b: &HitBox, s: &HitState, t: &Target, direction: f32) -> LaunchSta
     LaunchStart { knockback: kb, angle, vx: speed * cos * direction, vy, hitstun, tumble, gravity, fall_cap, speed_up_max }
 }
 
+/// A hit on a target already flying (13.0.5 `0x71006c5ab0`). `now` is the damage energy's speed as the hit lands (the frame
+/// before's, less one frame's `damage_air_brake`). When it's at least `damage_speed_composition_speed` (2) and the new launch's
+/// knockback is at most `_rate_max` (0.9) of the flight's (`|now| / damage_speed_mul`), the target keeps its speed and only turns:
+/// toward `now x kb_now + new x kb_new`, or not at all when the new knockback is under `_rate_min` (0.5) of the flight's. The
+/// hitstun left stays too. `None`: the new launch replaces the flight as usual. The game also checks two fields of the hit (an id
+/// against the target's, and a flag) that every logged case passed.
+pub fn compose(now: (f32, f32), new: &LaunchStart) -> Option<(f32, f32)> {
+    let speed = (now.0 * now.0 + now.1 * now.1).sqrt();
+    if speed < COMMON.damage_speed_composition_speed {
+        return None;
+    }
+    let kb_now = speed / COMMON.damage_speed_mul;
+    let rate = new.knockback / kb_now;
+    if rate > COMMON.damage_speed_composition_rate_max {
+        return None;
+    }
+    let w = if rate < COMMON.damage_speed_composition_rate_min { 0.0 } else { new.knockback };
+    let (x, y) = (now.0 * kb_now + new.vx * w, now.1 * kb_now + new.vy * w);
+    let len = (x * x + y * y).sqrt();
+    if len <= 1e-5 {
+        return None;
+    }
+    Some((x / len * speed, y / len * speed))
+}
+
 /// The launch after DI, from the stick (each axis -1 to 1): turned toward the stick by up to `damage_fly_correction_max` degrees,
 /// as much as the stick lies across the launch, and lengthened or shortened by the stick's up or down (`damage_fly_length_mul_max`
 /// / `_min`) unless the new angle is within 25 degrees of straight up or down. Only a tumbling launch takes DI.
@@ -285,6 +310,33 @@ mod tests {
         // Below 60 it's flat; from 87.26 on, capped.
         assert_eq!(launch_angle(&b, 59.9, true), 0.0);
         assert_eq!(launch_angle(&b, 87.5, true), COMMON.damage_angle_ground_max);
+    }
+
+    #[test]
+    fn a_weak_hit_on_a_flying_target_turns_it() {
+        // Switch 1, return runs km-fsweet and fx-fox-fsweet (2026-11-11, 12): Zelda's forward air box 3 (4%, 361, kbg 96, bkb 5)
+        // landing on Mario and Fox mid-flight, sent her way (left). The speed the frame before, and the game's on the hit.
+        let b = HitBox { damage: 4.0, angle: 361, kbg: 96.0, fkb: 0.0, bkb: 5.0, lr: Lr::Forward };
+        let s = HitState { percent_after: 72.60, stale: 1.05, attacker_percent: 0.0, grounded: false };
+        for (name, before, game) in [
+            ("mario", (1.6381f32, 1.3219f32), (0.6366f32, 1.9528f32)),
+            ("fox", (1.6602, 1.8297), (0.6666, 2.3260)),
+            ("fox", (1.3861, 1.5276), (0.2206, 1.9995)),
+        ] {
+            let new = launch(&b, &s, &target(name).unwrap(), -1.0);
+            let m = (before.0 * before.0 + before.1 * before.1).sqrt();
+            let k = (m - COMMON.damage_air_brake) / m;
+            let (x, y) = compose((before.0 * k, before.1 * k), &new).expect("composes");
+            assert!((x - game.0).abs() < 2e-4 && (y - game.1).abs() < 2e-4, "{name}: ({x}, {y}) against {game:?}");
+        }
+        // Too slow to compose, or a hit as strong as the flight (her sweet spot, 20%): the new launch replaces it.
+        let mario = target("mario").unwrap();
+        assert_eq!(compose((1.0, 1.0), &launch(&b, &s, &mario, -1.0)), None);
+        let sweet = HitBox { damage: 20.0, angle: 361, kbg: 95.0, fkb: 0.0, bkb: 24.0, lr: Lr::Forward };
+        assert_eq!(compose((1.6381, 1.3219), &launch(&sweet, &s, &mario, -1.0)), None);
+        // Under half the flight's knockback: no turn at all.
+        let (x, y) = compose((3.0, 2.4), &launch(&b, &s, &mario, -1.0)).unwrap();
+        assert!((y / x - 0.8).abs() < 1e-5);
     }
 
     #[test]

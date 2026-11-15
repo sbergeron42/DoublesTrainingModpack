@@ -33,6 +33,9 @@ pub struct Common {
     pub damage_fly_length_mul_min: f32,
     pub damage_air_brake: f32,
     pub mini_jump_attack_mul: f32,
+    pub damage_speed_composition_speed: f32,
+    pub damage_speed_composition_rate_min: f32,
+    pub damage_speed_composition_rate_max: f32,
 }
 
 pub const COMMON: Common = Common {
@@ -65,6 +68,9 @@ pub const COMMON: Common = Common {
     damage_fly_length_mul_min: 0.92,
     damage_air_brake: 0.051,
     mini_jump_attack_mul: 0.85,
+    damage_speed_composition_speed: 2.0,
+    damage_speed_composition_rate_min: 0.5,
+    damage_speed_composition_rate_max: 0.9,
 };
 
 /// A launched fighter's values: its weight and how it falls (fighter_param.prc).
