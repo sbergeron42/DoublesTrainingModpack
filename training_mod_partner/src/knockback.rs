@@ -171,8 +171,13 @@ pub fn launch(b: &HitBox, s: &HitState, t: &Target, direction: f32) -> LaunchSta
 }
 
 /// `battle_object.prc`'s unnamed list `0x192e58d48b`: how much of a 30-frame hitlag stays, by an entry the game fixes when the
-/// match starts. The drills' matches (three fighters) use entry 1; probably the fighter count less 2, so doubles would use 0.862.
+/// fighter count changes (13.0.5 `0x710155c020`): entry min(fighters, 8) - 2, at least 0. So 1-on-1 keeps it all, the drills
+/// (three fighters) use 0.925 and doubles 0.862.
 pub const HITLAG_KEEP: [f32; 7] = [1.0, 0.925, 0.862, 0.8116, 0.77464, 0.752464, 0.75];
+/// The entry for a match of `fighters`.
+pub fn hitlag_keep(fighters: usize) -> f32 {
+    HITLAG_KEEP[fighters.min(8).saturating_sub(2)]
+}
 /// The entry the drills use (three fighters).
 pub const HITLAG_KEEP_DRILL: f32 = HITLAG_KEEP[1];
 /// `battle_object.prc`'s unnamed `0x23d2d966eb`: hitlag from this many frames on is cut by `HITLAG_KEEP`.
@@ -360,6 +365,7 @@ mod tests {
         assert_eq!(hitlag(5.0, 1.0, HITLAG_KEEP_DRILL), 9);
         assert_eq!(hitlag(100.0, 1.0, HITLAG_KEEP_DRILL), 27);
         assert_eq!(hitlag(100.0, 1.0, HITLAG_KEEP[0]), 30);
+        assert_eq!((hitlag_keep(2), hitlag_keep(3), hitlag_keep(4), hitlag_keep(12)), (1.0, 0.925, 0.862, 0.75));
     }
 
     #[test]
