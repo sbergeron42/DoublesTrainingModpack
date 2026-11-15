@@ -1559,7 +1559,8 @@ fn choices(moves: PartnerMove, away: bool) -> [Option<(Hit, bool)>; CHOICES] {
 
 /// Auto for a partner other than Zelda, whose forward and back air may be slow or send down (Mario's forward air starts on frame 16
 /// and spikes): of each aerial, its weakest move that sends the target toward you (ahead or behind it, after a turn if it must, or
-/// away from the partner), those that need no turn first, then the soonest first (the first frame its boxes are up).
+/// away from the partner), with the stronger tiers above it that send the same way (`with_tiers_above`), those that need no turn
+/// first, then the soonest first (the first frame its boxes are up).
 fn auto_any(away: bool) -> [Option<(Hit, bool)>; CHOICES] {
     let kit = partner_kit();
     let mut found: Vec<(Hit, bool, u32)> = AERIALS
@@ -1570,6 +1571,7 @@ fn auto_any(away: bool) -> [Option<(Hit, bool)>; CHOICES] {
                 .copied()
                 .filter(|h| matches!(h.sends, Sends::Ahead | Sends::Behind | Sends::Away))
                 .min_by(|x, y| x.damage.0.total_cmp(&y.damage.0))?;
+            let hit = with_tiers_above(hit);
             let first = kit
                 .air_boxes(a)
                 .iter()
@@ -1583,6 +1585,25 @@ fn auto_any(away: bool) -> [Option<(Hit, bool)>; CHOICES] {
     let mut out = [None; CHOICES];
     for (slot, (hit, turn, _)) in out.iter_mut().zip(found) {
         *slot = Some((hit, turn));
+    }
+    out
+}
+
+/// A move widened to the stronger tiers of its aerial that send the same way, as long as their wanted damages run on with no other
+/// box's between (a move has one range): for Auto, any of them returns the target, and threading the weakest between the others is
+/// what missed. Box, 2026-11-15 (SSBU Reversing Agent docs/PARTNER_CAST.md): Kirby's neutral air, its late 4% wanted, was met first
+/// by its 6% in 23 of 30 reps against Jigglypuff; Mario's clean 8% met Donkey Kong before the late 5% in 4 of 30.
+fn with_tiers_above(hit: Hit) -> Hit {
+    let mut tiers: Vec<Hit> = partner_kit().hits_of(hit.aerial).copied().filter(|h| h.sends == hit.sends).collect();
+    tiers.sort_by(|x, y| x.wanted_from.total_cmp(&y.wanted_from));
+    let mut out = hit;
+    for t in tiers.iter().filter(|t| t.wanted_from >= hit.wanted_below) {
+        if (t.wanted_from - out.wanted_below).abs() > 1e-3 {
+            break;
+        }
+        out.wanted_below = t.wanted_below;
+        out.damage.1 = t.damage.1;
+        out.dealt_clear = out.dealt_clear && t.dealt_clear;
     }
     out
 }
