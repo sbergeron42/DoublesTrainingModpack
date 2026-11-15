@@ -128,7 +128,7 @@ fn mario_shape() -> Vec<training_mod_partner::plan::Capsule> {
         (1.08, 7.01, -0.36, 6.70, 1.1), (-2.01, 8.01, -3.75, 7.78, 1.1),
     ]
     .iter()
-    .map(|&(ax, ay, bx, by, r)| training_mod_partner::plan::Capsule { ax, ay, bx, by, r })
+    .map(|&(ax, ay, bx, by, r)| training_mod_partner::plan::Capsule { ax, ay, bx, by, r, az: 0.0, bz: 0.0 })
     .collect()
 }
 

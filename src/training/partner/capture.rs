@@ -61,18 +61,67 @@ unsafe fn grab_lines(boma: &mut BattleObjectModuleAccessor, frame: u32, entry: i
     }
 }
 
+/// The frame each fighter was last in hitstun or hitlag (the `U3` lines go on for `HURT_AFTER` frames after).
+#[cfg(feature = "partner_hurt3d")]
+static LAST_STUN: [AtomicU32; NUM_ENTRIES] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+#[cfg(feature = "partner_hurt3d")]
+const HURT_AFTER: u32 = 20;
+
+/// Another fighter's hurtboxes this frame, while it's in hitstun or hitlag and for `HURT_AFTER` frames after: a `U3` line with each
+/// part's ends in world coordinates with their depth (x, y, z), its radius from the bounding box's x and y, and from its z. Whether
+/// the game's hits are 3D, and the pose after a tumble's hitstun: SSBU Reversing Agent docs/PARTNER_MOVE.md, "Depth". Feature
+/// `partner_hurt3d`.
+#[cfg(feature = "partner_hurt3d")]
+unsafe fn hurt_lines(boma: &mut BattleObjectModuleAccessor, frame: u32, entry: i32) {
+    let stun = WorkModule::get_float(boma, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME);
+    let stop = StopModule::is_stop(boma);
+    if stun > 0.0 || stop {
+        LAST_STUN[entry as usize].store(frame, Relaxed);
+    } else if frame > LAST_STUN[entry as usize].load(Relaxed) + HURT_AFTER {
+        return;
+    }
+    let mut parts = Vec::with_capacity(24);
+    crate::training::partner::hurt::read_world(boma, &mut parts);
+    let mut text = String::with_capacity(parts.len() * 64);
+    for p in &parts {
+        text.push_str(&format!("{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4};", p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]));
+    }
+    rep::note(format!(
+        "U3 f={} e={} m={:#x} mf={:.4} rate={:.4} end={:.4} s={} lr={} x={:.4} y={:.4} z={:.4} stop={} rf={:.3} parts={}",
+        frame,
+        entry,
+        MotionModule::motion_kind(boma),
+        MotionModule::frame(boma),
+        MotionModule::rate(boma),
+        MotionModule::end_frame(boma),
+        StatusModule::status_kind(boma),
+        PostureModule::lr(boma),
+        PostureModule::pos_x(boma),
+        PostureModule::pos_y(boma),
+        PostureModule::pos_z(boma),
+        stop as u8,
+        stun,
+        text,
+    ));
+}
+
 /// From the fighter hook, while the drill log is on: the partner's hitboxes this frame.
 pub unsafe fn on_fighter_hook(boma: &mut BattleObjectModuleAccessor) {
     if !rep::logging() {
         return;
     }
     let entry = WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
-    if !(0..NUM_ENTRIES as i32).contains(&entry) || !owns(entry) {
+    if !(0..NUM_ENTRIES as i32).contains(&entry) {
         return;
     }
     // The hook repeats when a status changes: the first call each frame counts.
     let frame = frame_counter::ingame_frames();
     if LAST_FRAME[entry as usize].swap(frame, Relaxed) == frame {
+        return;
+    }
+    if !owns(entry) {
+        #[cfg(feature = "partner_hurt3d")]
+        hurt_lines(boma, frame, entry);
         return;
     }
     grab_lines(boma, frame, entry);

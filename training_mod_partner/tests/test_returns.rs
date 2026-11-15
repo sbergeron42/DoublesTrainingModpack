@@ -325,7 +325,7 @@ fn cost_of_the_reach_map_with_real_hurtboxes() {
         (1.97, 4.35, 0.47, 3.18, 1.4), (1.23, 4.90, -0.75, 4.67, 1.4), (0.88, 7.26, 1.06, 7.07, 0.9), (-0.93, 7.75, -1.44, 8.03, 0.9),
         (1.08, 7.01, -0.36, 6.70, 1.1), (-2.01, 8.01, -3.75, 7.78, 1.1),
     ];
-    let shape: Vec<Capsule> = mario.iter().map(|&(ax, ay, bx, by, r)| Capsule { ax, ay, bx, by, r }).collect();
+    let shape: Vec<Capsule> = mario.iter().map(|&(ax, ay, bx, by, r)| Capsule { ax, ay, bx, by, r, az: 0.0, bz: 0.0 }).collect();
     let flights = load();
     for allow in [Jumps::Full, Jumps::Auto] {
         let kit = Kit { allow, ..ZELDA_KIT };
@@ -369,7 +369,7 @@ fn cost_with_real_hurtboxes() {
         (1.08, 7.01, -0.36, 6.70, 1.1),
         (-2.01, 8.01, -3.75, 7.78, 1.1),
     ];
-    let shape: Vec<Capsule> = mario.iter().map(|&(ax, ay, bx, by, r)| Capsule { ax, ay, bx, by, r }).collect();
+    let shape: Vec<Capsule> = mario.iter().map(|&(ax, ay, bx, by, r)| Capsule { ax, ay, bx, by, r, az: 0.0, bz: 0.0 }).collect();
     let kit = ZELDA_KIT;
     let (mut total, mut slowest, mut n) = (0f64, 0f64, 0);
     for fl in load() {

@@ -167,7 +167,9 @@ impl FighterHurt {
         let s = self.scale * size;
         for hb in &self.boxes {
             let (a, b) = (point(&hb.a, &world[hb.bone]), point(&hb.b, &world[hb.bone]));
-            out.push(Capsule { ax: lr * a[2] * s, ay: a[1] * s, bx: lr * b[2] * s, by: b[1] * s, r: hb.r * s });
+            // The world's depth is minus the model's x, facing either way (Switch 1, 2026-11-14: to 0.0001 against the hit module's
+            // own capsules, facing left and right).
+            out.push(Capsule { ax: lr * a[2] * s, ay: a[1] * s, bx: lr * b[2] * s, by: b[1] * s, r: hb.r * s, az: -a[0] * s, bz: -b[0] * s });
         }
         true
     }

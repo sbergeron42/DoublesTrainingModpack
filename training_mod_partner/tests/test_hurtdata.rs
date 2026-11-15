@@ -34,6 +34,36 @@ fn ends_off(c: &Capsule, a: (f32, f32), b: (f32, f32)) -> f32 {
     dist(ca, a).max(dist(cb, b)).min(dist(ca, b).max(dist(cb, a)))
 }
 
+/// The game's hits are 3D: the files' depths against the capsules the hit module held, ends and depth alike.
+/// `tests/data/hurt_switch3d.txt`: Mario's tumbles (`damage_fly_n`, `damage_fly_hi`) on Switch 1, 13.0.5, 2026-11-14, runs
+/// `h3-wbair` and `h3-meteor` (test build `hurt3d-test-2d18d377`, `U3` lines): each part's ends relative to his position in x, y
+/// and depth, out of hitlag and not a motion's first frame. And 10 frames past his hitstun (`a-sling`, build
+/// `hurtafter-test-8656aa3f`, `after_hitstun=1`): the tumble plays on to its animation's end, and the file holds there too.
+#[test]
+fn the_files_give_the_depth_the_game_holds() {
+    let f = FighterHurt::built_in(0).unwrap();
+    let (mut worst, mut n, mut facings) = (0f32, 0, std::collections::BTreeSet::new());
+    let mut out = Vec::new();
+    for line in include_str!("data/hurt_switch3d.txt").lines().filter(|l| !l.trim().is_empty()) {
+        let field = |k: &str| line.split_whitespace().find_map(|w| w.strip_prefix(k)).unwrap();
+        let motion = u64::from_str_radix(field("m=").trim_start_matches("0x"), 16).unwrap();
+        let (mf, lr): (f32, f32) = (field("mf=").parse().unwrap(), field("lr=").parse().unwrap());
+        facings.insert(lr as i32);
+        assert!(f.capsules(motion, mf, lr, 1.0, &mut out), "{line}");
+        let parts: Vec<Vec<f32>> = field("parts=").split(';').map(|p| p.split(',').map(|v| v.parse().unwrap()).collect()).collect();
+        assert_eq!(out.len(), parts.len());
+        for (c, p) in out.iter().zip(&parts) {
+            let d = |a: [f32; 3], b: &[f32]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+            let (ca, cb) = ([c.ax, c.ay, c.az], [c.bx, c.by, c.bz]);
+            let off = d(ca, &p[0..3]).max(d(cb, &p[3..6])).min(d(ca, &p[3..6]).max(d(cb, &p[0..3])));
+            worst = worst.max(off);
+            n += 1;
+        }
+    }
+    println!("{n} parts, facings {facings:?}, worst {worst:.5}");
+    assert!(n >= 200 && worst < 0.001, "worst {worst}");
+}
+
 #[test]
 fn marios_file_gives_the_pc_computation() {
     let f = FighterHurt::built_in(0).unwrap();

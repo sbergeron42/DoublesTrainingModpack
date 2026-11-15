@@ -289,6 +289,13 @@ fn parse_box(words: &[&str]) -> Result<KitBox, String> {
             kbg: number(words, "kbg")?,
             bkb: number(words, "bkb")?,
             to: (tx.parse().map_err(|_| "to= x")?, ty.parse().map_err(|_| "to= y")?),
+            depth: match words.iter().find_map(|w| w.strip_prefix("z=")) {
+                Some(z) => {
+                    let (a, b) = z.split_once(',').ok_or("z= isn't a,b")?;
+                    (a.parse().map_err(|_| "z= a")?, b.parse().map_err(|_| "z= b")?)
+                }
+                None => (0.0, 0.0),
+            },
         },
         angle: number(words, "ang")?,
         fkb: number(words, "fkb")?,
@@ -543,7 +550,7 @@ box dair f=9 id=0 x=0 y=0 to=0,0 r=5 dmg=2 ang=270 kbg=100 fkb=0 bkb=20 send=pos
     fn each_box_sends_by_its_mode_and_angle() {
         let b = |send, angle| KitBox {
             aerial: Aerial::Fair,
-            hitbox: Hitbox { frame: 1, id: 0, forward: 0.0, up: 0.0, radius: 1.0, damage: 5.0, kbg: 90.0, bkb: 10.0, to: (0.0, 0.0) },
+            hitbox: Hitbox { frame: 1, id: 0, forward: 0.0, up: 0.0, radius: 1.0, damage: 5.0, kbg: 90.0, bkb: 10.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             angle,
             fkb: 0.0,
             send,

@@ -806,11 +806,18 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
             Some((n, Contact::Floor)) => Some(n - 1),
             _ => None,
         };
-        // Its animation changes when hitstun ends, so remembered hurtboxes only stand for the frames before that.
-        r.shapes_from = hurt::ahead(boma, r.path.len(), &mut r.shapes).name();
-        for i in 0..r.shapes.len().min(r.stun.len()) {
-            if r.stun[i] <= 0.0 {
-                r.shapes[i] = None;
+        // Its tumble plays on past its hitstun, to the animation's end, and the hurtboxes worked out for those frames are the game's
+        // (Switch 1, 2026-11-14: 5 frames past hitstun, to 0.0000; SSBU Reversing Agent docs/PARTNER_SLINGSHOT.md). `ahead` stops
+        // at the animation's end. Past it the target changes animation into one the file doesn't have: with hurtboxes from a file,
+        // those frames count as out of reach (an empty shape) instead of the guess, which reached 4 above a real Mario there and
+        // planned 30 slingshots that all missed. Remembered hurtboxes keep the guess where none was seen, as before.
+        let source = hurt::ahead(boma, r.path.len(), &mut r.shapes);
+        r.shapes_from = source.name();
+        if source == hurt::Source::File {
+            if let Some(last) = r.shapes.iter().rposition(|s| s.is_some()) {
+                for s in r.shapes.iter_mut().skip(last + 1) {
+                    *s = Some(Vec::new());
+                }
             }
         }
         r.target_motion = MotionModule::motion_kind(boma);
@@ -1936,12 +1943,13 @@ pub fn detail() -> String {
         r.target_weight,
         r.stun.first().copied().unwrap_or(-1.0),
         r.target_motion,
-        r.shapes.iter().filter(|s| s.is_some()).count(),
+        // Known hurtboxes: not the empty ones past a file's animation (out of reach).
+        r.shapes.iter().filter(|s| s.as_ref().map_or(false, |v| !v.is_empty())).count(),
         r.shapes.len(),
         if r.shapes_from.is_empty() { "none" } else { r.shapes_from },
         plan.map_or(-1, |p| {
             let i = (p.hit_on as usize + r.plan_frame.saturating_sub(r.launch_final.unwrap_or(0)) as usize).saturating_sub(1);
-            r.shapes.get(i).map_or(-1, |s| s.is_some() as i64)
+            r.shapes.get(i).map_or(-1, |s| s.as_ref().map_or(false, |v| !v.is_empty()) as i64)
         }),
         hurt::remembered(),
         r.predict_us,

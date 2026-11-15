@@ -169,7 +169,8 @@ fn first_contact(boxes: &[Placed], _lr: f32, target: &Target) -> Result<(u32, u3
             if ti >= target.path.len() || target.lands.map_or(false, |l| ti + LAND_MARGIN >= l) {
                 continue;
             }
-            let g = target.gap(ti, b.x, b.y, b.to, b.radius, &[]);
+            // The specials' boxes sit in her own plane: captured at depth 0, or drawn out 0.97 either side of it, radius 5 to 16.
+            let g = target.gap(ti, b.x, b.y, 0.0, (b.to.0, b.to.1, 0.0), b.radius, &[]);
             closest = closest.min(g);
             if g <= 0.0 && first.map_or(true, |(f, _)| b.id < f.id) {
                 first = Some((b, g));
@@ -637,11 +638,11 @@ const FW_ROT: (f32, f32) = (0.192, 9.721);
 pub const FW_STICK_UNTIL: u32 = 20;
 /// The reappear in the air (`SpecialAirHi`): 12% and 8% at 55, sending away from her.
 const FW_REAPPEAR_BOXES: [Hitbox; 2] = [
-    Hitbox { frame: 0, id: 0, forward: 0.0, up: 0.0, radius: 11.0, damage: 12.0, kbg: 94.0, bkb: 80.0, to: (0.0, 0.0) },
-    Hitbox { frame: 0, id: 1, forward: 0.0, up: 0.0, radius: 16.0, damage: 8.0, kbg: 90.0, bkb: 60.0, to: (0.0, 0.0) },
+    Hitbox { frame: 0, id: 0, forward: 0.0, up: 0.0, radius: 11.0, damage: 12.0, kbg: 94.0, bkb: 80.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
+    Hitbox { frame: 0, id: 1, forward: 0.0, up: 0.0, radius: 16.0, damage: 8.0, kbg: 90.0, bkb: 60.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
 ];
 /// The start's box on the ground (`SpecialHiStart`): 6% at 91 on her `top`, from 4 behind to 4 ahead at 6 up (x her scale, 0.97).
-const FW_START_BOX: Hitbox = Hitbox { frame: 0, id: 0, forward: -3.88, up: 5.82, radius: 8.0, damage: 6.0, kbg: 30.0, bkb: 118.0, to: (7.76, 0.0) };
+const FW_START_BOX: Hitbox = Hitbox { frame: 0, id: 0, forward: -3.88, up: 5.82, radius: 8.0, damage: 6.0, kbg: 30.0, bkb: 118.0, to: (7.76, 0.0), depth: (0.0, 0.0) };
 const FW_START_ON: [u32; 2] = [6, 7];
 /// How far in from the floor's ends she must reappear: she falls helpless from there, drifting a little.
 pub const FW_EDGE_ROOM: f32 = 10.0;
@@ -758,10 +759,10 @@ fn farores_from(x: f32, y: f32, vx: f32, lr: f32, target: &Target, earliest: u32
 const NAYRU_MULTI_FROM: u32 = 11;
 const NAYRU_MULTI_UNTIL: u32 = 22;
 const NAYRU_LAST: u32 = 26;
-const NAYRU_MULTI: Hitbox = Hitbox { frame: 0, id: 0, forward: -0.485, up: 6.79, radius: 8.5, damage: 2.0, kbg: 40.0, bkb: 12.0, to: (0.97, 0.0) };
+const NAYRU_MULTI: Hitbox = Hitbox { frame: 0, id: 0, forward: -0.485, up: 6.79, radius: 8.5, damage: 2.0, kbg: 40.0, bkb: 12.0, to: (0.97, 0.0), depth: (0.0, 0.0) };
 const NAYRU_FINISH: [Hitbox; 2] = [
-    Hitbox { frame: 0, id: 0, forward: -3.88, up: 7.76, radius: 7.0, damage: 5.0, kbg: 100.0, bkb: 50.0, to: (7.76, 0.0) },
-    Hitbox { frame: 0, id: 1, forward: -10.67, up: 7.76, radius: 5.0, damage: 4.0, kbg: 100.0, bkb: 40.0, to: (21.34, 0.0) },
+    Hitbox { frame: 0, id: 0, forward: -3.88, up: 7.76, radius: 7.0, damage: 5.0, kbg: 100.0, bkb: 50.0, to: (7.76, 0.0), depth: (0.0, 0.0) },
+    Hitbox { frame: 0, id: 1, forward: -10.67, up: 7.76, radius: 5.0, damage: 4.0, kbg: 100.0, bkb: 40.0, to: (21.34, 0.0), depth: (0.0, 0.0) },
 ];
 
 /// Nayru's Love from standing at (`x`, `y`), pressed on `earliest` or up to `SPECIAL_MAX_WAIT` frames later: the best plan, as `better`
@@ -940,7 +941,7 @@ const DEIN_AIR_UP: f32 = 12.413;
 const ZELDA_GRAVITY: f32 = 0.071;
 const ZELDA_FALL_CAP: f32 = 1.35;
 /// Farore's Wind's start box in the air (`SpecialAirHiStart`): 6% at 80 on her `rot` bone. It sends up, so the plan doesn't want it.
-const FW_AIR_START_BOX: Hitbox = Hitbox { frame: 0, id: 0, forward: 0.0, up: 0.0, radius: 10.5, damage: 6.0, kbg: 100.0, bkb: 60.0, to: (0.0, 0.0) };
+const FW_AIR_START_BOX: Hitbox = Hitbox { frame: 0, id: 0, forward: 0.0, up: 0.0, radius: 10.5, damage: 6.0, kbg: 100.0, bkb: 60.0, to: (0.0, 0.0), depth: (0.0, 0.0) };
 /// How much further than its own size Farore's Wind's start box must stay from the target, from the air. A target flying close past
 /// her pushes her (the fighters' jostle): on Switch 1 (2026-11-14, `air-fw`) Mario passing 2 to 7 under her moved her 0.5 to 1.8
 /// before the warp, and in 3 of 44 the start box hit him (6%, sending up) instead of the planned reappear. Not modelled otherwise.

@@ -64,6 +64,9 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     predict::on_fighter_hook(module_accessor);
     capture::on_fighter_hook(module_accessor);
     feeder::on_fighter_hook(module_accessor);
+    if crate::common::is_training_mode() {
+        hurt::warm(module_accessor);
+    }
 }
 
 /// Hands a CPU to the partner, or gives it back to its CPU Behavior with None. A human can't be handed over.

@@ -54,6 +54,20 @@ static MEMORY: Mutex<BTreeMap<Key, Vec<Capsule>>> = Mutex::new(BTreeMap::new());
 /// The fighter's hurtboxes (group 0) now, relative to its position in world coordinates.
 pub unsafe fn read(boma: &mut BattleObjectModuleAccessor, out: &mut Vec<Capsule>) {
     out.clear();
+    let (x, y, z) = (PostureModule::pos_x(boma), PostureModule::pos_y(boma), PostureModule::pos_z(boma));
+    each_part(boma, |p| out.push(Capsule { ax: p[0] - x, ay: p[1] - y, bx: p[3] - x, by: p[4] - y, r: p[6], az: p[2] - z, bz: p[5] - z }));
+}
+
+/// Test only (the capture log): the fighter's hurtboxes (group 0) as the hit module holds them now, in world coordinates with
+/// their depth: each part's ends (x, y, z), its radius from the bounding box's x and y, and its radius from the box's z.
+pub unsafe fn read_world(boma: &mut BattleObjectModuleAccessor, out: &mut Vec<[f32; 8]>) {
+    out.clear();
+    each_part(boma, |p| out.push(p));
+}
+
+/// Each hurtbox part (group 0): its ends (x, y, z), its radius from the bounding box's x and y (words 16 and 20, 17 and 21), and
+/// from its z (words 18 and 22).
+unsafe fn each_part(boma: &mut BattleObjectModuleAccessor, mut f: impl FnMut([f32; 8])) {
     let module = *((boma as *mut BattleObjectModuleAccessor as *const u8).add(HIT_MODULE) as *const *const u8);
     if module.is_null() || !layout_matches(module) {
         return;
@@ -69,7 +83,6 @@ pub unsafe fn read(boma: &mut BattleObjectModuleAccessor, out: &mut Vec<Capsule>
         return;
     }
     let set = sets.add(index as usize * 0x2d0);
-    let (x, y) = (PostureModule::pos_x(boma), PostureModule::pos_y(boma));
     for part in 0..(parts as usize).min(MAX_PARTS) {
         let shape = *(set.add(0x30 + part * 8) as *const *const u32);
         if shape.is_null() {
@@ -79,10 +92,11 @@ pub unsafe fn read(boma: &mut BattleObjectModuleAccessor, out: &mut Vec<Capsule>
         let centre: CenterFn = core::mem::transmute(*vtable.add(4));
         let c = centre(shape);
         let word = |i: usize| f32::from_bits(*shape.add(i));
-        let (ax, ay) = (word(4), word(5));
-        let (bx, by) = (2.0 * *c - ax, 2.0 * *c.add(1) - ay);
+        let (ax, ay, az) = (word(4), word(5), word(6));
+        let (bx, by, bz) = (2.0 * *c - ax, 2.0 * *c.add(1) - ay, 2.0 * *c.add(2) - az);
         let r = (ax.min(bx) - word(16)).max(word(20) - ax.max(bx));
-        out.push(Capsule { ax: ax - x, ay: ay - y, bx: bx - x, by: by - y, r });
+        let rz = (az.min(bz) - word(18)).max(word(22) - az.max(bz));
+        f([ax, ay, az, bx, by, bz, r, rz]);
     }
 }
 
@@ -120,12 +134,34 @@ pub unsafe fn remember(boma: &mut BattleObjectModuleAccessor, scratch: &mut Vec<
         return;
     }
     let lr = PostureModule::lr(boma);
+    // Depth doesn't flip with the facing (it's minus the model's x either way): only x does.
     let along = scratch.iter().map(|c| Capsule { ax: c.ax * lr, bx: c.bx * lr, ..*c }).collect();
     memory.insert(key, along);
 }
 
 /// Each fighter's hurtbox file, read the first time it's asked for (None: no file).
 static FILES: Mutex<BTreeMap<i32, Option<FighterHurt>>> = Mutex::new(BTreeMap::new());
+
+/// The whole cast's hurtbox files on the SD card, one per fighter kind (`<kind>.bin`, the format of the built-in ones; written by
+/// SSBU Reversing Agent .lab/partner/hurtfiles/cast_factory.py from the game's files). Too large to build in: about 30 MB.
+const SD_FILES: &str = "sd:/ultimate/TrainingModpack/partner/hurt";
+
+/// A fighter's hurtbox file: built in (Mario, Kirby, Fox, Bowser), or else on the SD card.
+fn file_for(kind: i32) -> Option<FighterHurt> {
+    FighterHurt::built_in(kind).or_else(|| {
+        let data = std::fs::read(format!("{}/{}.bin", SD_FILES, kind)).ok()?;
+        FighterHurt::parse(&data).filter(|f| f.kind == kind)
+    })
+}
+
+/// From the fighter hook: reads a fighter's hurtbox file the first time the fighter is seen (at the start of a match), so the
+/// first launch doesn't read the SD card in the frame it plans in.
+pub unsafe fn warm(boma: &mut BattleObjectModuleAccessor) {
+    let kind = app::utility::get_kind(boma);
+    if let Ok(mut files) = FILES.lock() {
+        files.entry(kind).or_insert_with(|| file_for(kind));
+    }
+}
 
 /// Where `ahead` found the hurtboxes.
 #[derive(Clone, Copy, PartialEq)]
@@ -154,7 +190,7 @@ pub unsafe fn ahead(boma: &mut BattleObjectModuleAccessor, ahead: usize, frames:
     let (frame, rate, end) = (MotionModule::frame(boma), MotionModule::rate(boma), MotionModule::end_frame(boma));
     let lr = PostureModule::lr(boma);
     if let Ok(mut files) = FILES.lock() {
-        let file = files.entry(kind).or_insert_with(|| FighterHurt::built_in(kind));
+        let file = files.entry(kind).or_insert_with(|| file_for(kind));
         if let Some(file) = file.as_ref().filter(|f| f.animation(motion).is_some()) {
             let size = PostureModule::scale(boma);
             for k in 1..=ahead {

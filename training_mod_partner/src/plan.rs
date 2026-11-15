@@ -38,6 +38,11 @@ pub struct Hitbox {
     pub bkb: f32,
     /// A capsule's other end, from (`forward`, `up`) the same way: (0, 0) for a circle.
     pub to: (f32, f32),
+    /// Its depth (the world's z, relative to the fighter's), of (`forward`, `up`) and of the other end: the game's hits are 3D.
+    /// Depth is minus the model's x whichever way the fighter faces (facing left mirrors x, not depth), so it doesn't flip with
+    /// the facing. A box with no depth sits in the fighter's own plane. (Switch 1, 2026-11-14: SSBU Reversing Agent
+    /// docs/PARTNER_MOVE.md, "Depth".)
+    pub depth: (f32, f32),
 }
 
 /// Air drift at full stick: speed builds by `accel` a frame up to `max`; with the stick let go it falls by `brake` a frame.
@@ -60,7 +65,10 @@ pub struct Hurt {
 /// above his position at radius 2.5, and `HURT_ENVELOPE`.
 pub const DEFAULT_HURT: Hurt = Hurt { low: 2.0, high: 9.0, radius: 4.0 };
 
-/// One of a fighter's hurtboxes, relative to its position: a capsule from (ax, ay) to (bx, by), radius r.
+/// One of a fighter's hurtboxes, relative to its position: a capsule from (ax, ay, az) to (bx, by, bz), radius r. The depths
+/// (z) are the world's, relative to the fighter's own: minus its model's x, whichever way it faces. The game's hits are 3D: a
+/// hurtbox reaching out in depth is further from a box than it looks side on (Switch 1, 2026-11-14: SSBU Reversing Agent
+/// docs/PARTNER_MOVE.md, "Depth").
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Capsule {
     pub ax: f32,
@@ -68,6 +76,8 @@ pub struct Capsule {
     pub bx: f32,
     pub by: f32,
     pub r: f32,
+    pub az: f32,
+    pub bz: f32,
 }
 
 /// The launched target, as predicted from now.
@@ -482,38 +492,66 @@ pub fn held_run_step(kit: &Kit, speed: f32) -> f32 {
     }
 }
 
-/// How far point (px, py) is from the segment (ax, ay) to (bx, by).
-fn to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let (sx, sy) = (bx - ax, by - ay);
-    let len = sx * sx + sy * sy;
-    let t = if len > 0.0 { (((px - ax) * sx + (py - ay) * sy) / len).clamp(0.0, 1.0) } else { 0.0 };
-    let (dx, dy) = (px - (ax + t * sx), py - (ay + t * sy));
-    (dx * dx + dy * dy).sqrt()
+type V3 = [f32; 3];
+
+fn sub3(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-/// How far apart two segments are: 0 where they cross.
-fn segments(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> f32 {
-    let side = |x0: f32, y0: f32, x1: f32, y1: f32, px: f32, py: f32| (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0);
-    let (d1, d2) = (side(b.0, b.1, b.2, b.3, a.0, a.1), side(b.0, b.1, b.2, b.3, a.2, a.3));
-    let (d3, d4) = (side(a.0, a.1, a.2, a.3, b.0, b.1), side(a.0, a.1, a.2, a.3, b.2, b.3));
-    if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
-        return 0.0;
+fn dot3(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// How far point p is from the segment a to b, in 3D.
+#[inline(always)]
+fn to_segment(p: V3, a: V3, b: V3) -> f32 {
+    let (sx, sy, sz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    let (qx, qy, qz) = (p[0] - a[0], p[1] - a[1], p[2] - a[2]);
+    let len = sx * sx + sy * sy + sz * sz;
+    let t = if len > 0.0 { ((qx * sx + qy * sy + qz * sz) / len).clamp(0.0, 1.0) } else { 0.0 };
+    let (dx, dy, dz) = (qx - t * sx, qy - t * sy, qz - t * sz);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// How far apart two segments are in 3D: 0 where they meet. The closest points of the two (Ericson, Real-Time Collision
+/// Detection, 5.1.9).
+fn segments(p1: V3, q1: V3, p2: V3, q2: V3) -> f32 {
+    let (d1, d2, r) = (sub3(q1, p1), sub3(q2, p2), sub3(p1, p2));
+    let (a, e, f) = (dot3(d1, d1), dot3(d2, d2), dot3(d2, r));
+    const EPS: f32 = 1e-9;
+    if a <= EPS {
+        return to_segment(p1, p2, q2);
     }
-    to_segment(a.0, a.1, b.0, b.1, b.2, b.3)
-        .min(to_segment(a.2, a.3, b.0, b.1, b.2, b.3))
-        .min(to_segment(b.0, b.1, a.0, a.1, a.2, a.3))
-        .min(to_segment(b.2, b.3, a.0, a.1, a.2, a.3))
+    if e <= EPS {
+        return to_segment(p2, p1, q1);
+    }
+    let (b, c) = (dot3(d1, d2), dot3(d1, r));
+    let den = a * e - b * b;
+    let mut s = if den > EPS { ((b * f - c * e) / den).clamp(0.0, 1.0) } else { 0.0 };
+    let mut t = (b * s + f) / e;
+    if t < 0.0 {
+        t = 0.0;
+        s = (-c / a).clamp(0.0, 1.0);
+    } else if t > 1.0 {
+        t = 1.0;
+        s = ((b - c) / a).clamp(0.0, 1.0);
+    }
+    let x = [p1[0] + d1[0] * s - p2[0] - d2[0] * t, p1[1] + d1[1] * s - p2[1] - d2[1] * t, p1[2] + d1[2] * s - p2[2] - d2[2] * t];
+    dot3(x, x).sqrt()
 }
 
-/// How far a hitbox (a circle at (hx, hy), or a capsule on to (hx + to.0, hy + to.1)) is from the target's capsule: negative when
-/// they overlap.
-fn gap(hx: f32, hy: f32, to: (f32, f32), radius: f32, tx: f32, ty: f32, hurt: &Hurt) -> f32 {
-    if to == (0.0, 0.0) {
+/// How far a hitbox (a circle at (hx, hy, hz), or a capsule on to (hx, hy, hz) + `to`) is from the target's guessed capsule, which
+/// sits at depth 0: negative when they overlap.
+fn gap(hx: f32, hy: f32, hz: f32, to: (f32, f32, f32), radius: f32, tx: f32, ty: f32, hurt: &Hurt) -> f32 {
+    if to == (0.0, 0.0, 0.0) {
+        // The capsule is upright at depth 0: its nearest point is straight across at the box's height, clamped to it. (The reach
+        // check runs this for every frame of every timing.)
         let nearest = hy.clamp(ty + hurt.low, ty + hurt.high);
         let (dx, dy) = (hx - tx, hy - nearest);
-        return (dx * dx + dy * dy).sqrt() - (radius + hurt.radius);
+        return (dx * dx + dy * dy + hz * hz).sqrt() - (radius + hurt.radius);
     }
-    segments((hx, hy, hx + to.0, hy + to.1), (tx, ty + hurt.low, tx, ty + hurt.high)) - (radius + hurt.radius)
+    let (low, high) = ([tx, ty + hurt.low, 0.0], [tx, ty + hurt.high, 0.0]);
+    segments([hx, hy, hz], [hx + to.0, hy + to.1, hz + to.2], low, high) - (radius + hurt.radius)
 }
 
 /// A circle around a whole shape: its centre and radius, relative to the fighter's position.
@@ -531,11 +569,12 @@ fn bound(shape: &[Capsule]) -> Bound {
     ((lo_x + hi_x) / 2.0, (lo_y + hi_y) / 2.0, ((hi_x - lo_x).powi(2) + (hi_y - lo_y).powi(2)).sqrt() / 2.0 + r)
 }
 
-/// How far a hitbox (a circle, or a capsule along `to`) is from the nearest of the target's real hurtboxes (each grown by `grow`):
-/// negative when they overlap.
-fn gap_shape(hx: f32, hy: f32, to: (f32, f32), radius: f32, tx: f32, ty: f32, shape: &[Capsule], grow: f32, around: Option<Bound>) -> f32 {
+/// How far a hitbox (a circle, or a capsule along `to`) is from the nearest of the target's real hurtboxes (each grown by `grow`),
+/// in 3D: negative when they overlap.
+fn gap_shape(hx: f32, hy: f32, hz: f32, to: (f32, f32, f32), radius: f32, tx: f32, ty: f32, shape: &[Capsule], grow: f32, around: Option<Bound>) -> f32 {
     let (px, py) = (hx - tx, hy - ty);
     // The circle around the whole shape first: most boxes checked are nowhere near. A capsule counts as a circle around its middle.
+    // Side on (no depth), it's never further than in 3D, so it only skips boxes that are out of reach anyway.
     if let Some((cx, cy, r)) = around {
         let (mx, my) = (px + to.0 / 2.0, py + to.1 / 2.0);
         let half = (to.0 * to.0 + to.1 * to.1).sqrt() / 2.0;
@@ -544,15 +583,13 @@ fn gap_shape(hx: f32, hy: f32, to: (f32, f32), radius: f32, tx: f32, ty: f32, sh
             return far;
         }
     }
-    let circle = to == (0.0, 0.0);
+    let circle = to == (0.0, 0.0, 0.0);
+    let p = [px, py, hz];
     shape
         .iter()
         .map(|c| {
-            let d = if circle {
-                to_segment(px, py, c.ax, c.ay, c.bx, c.by)
-            } else {
-                segments((px, py, px + to.0, py + to.1), (c.ax, c.ay, c.bx, c.by))
-            };
+            let (a, b) = ([c.ax, c.ay, c.az], [c.bx, c.by, c.bz]);
+            let d = if circle { to_segment(p, a, b) } else { segments(p, [px + to.0, py + to.1, hz + to.2], a, b) };
             d - (radius + c.r + grow)
         })
         .fold(f32::MAX, f32::min)
@@ -561,11 +598,11 @@ fn gap_shape(hx: f32, hy: f32, to: (f32, f32), radius: f32, tx: f32, ty: f32, sh
 impl Target<'_> {
     /// How far a hitbox is from the target on frame `ti` of its path: from its real hurtboxes when known. `bounds` are their
     /// shapes' circles, frame by frame.
-    pub(crate) fn gap(&self, ti: usize, hx: f32, hy: f32, to: (f32, f32), radius: f32, bounds: &[Option<Bound>]) -> f32 {
+    pub(crate) fn gap(&self, ti: usize, hx: f32, hy: f32, hz: f32, to: (f32, f32, f32), radius: f32, bounds: &[Option<Bound>]) -> f32 {
         let (tx, ty) = self.path[ti];
         match self.shapes.get(ti) {
-            Some(Some(shape)) => gap_shape(hx, hy, to, radius, tx, ty, shape, self.grow, bounds.get(ti).copied().flatten()),
-            _ => gap(hx, hy, to, radius, tx, ty, &self.hurt),
+            Some(Some(shape)) => gap_shape(hx, hy, hz, to, radius, tx, ty, shape, self.grow, bounds.get(ti).copied().flatten()),
+            _ => gap(hx, hy, hz, to, radius, tx, ty, &self.hurt),
         }
     }
 }
@@ -648,7 +685,7 @@ fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path
             continue;
         }
         let ((px, py), (tx, ty)) = (path[(n - path_from) as usize], target.path[ti]);
-        out.push(gap(px, py, (0.0, 0.0), boxes.reach, tx, ty, &wide));
+        out.push(gap(px, py, 0.0, (0.0, 0.0, 0.0), boxes.reach, tx, ty, &wide));
     }
 }
 
@@ -717,7 +754,7 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
                 high: hurt.high.max(HURT_ENVELOPE.high),
                 radius: hurt.radius.max(HURT_ENVELOPE.radius) + target.grow.max(0.0),
             };
-            let far = gap(px, py, (0.0, 0.0), boxes.reach, tx, ty, &wide);
+            let far = gap(px, py, 0.0, (0.0, 0.0, 0.0), boxes.reach, tx, ty, &wide);
             if far > 0.0 {
                 window_on = window_on.min(offset);
                 closest = closest.min(far);
@@ -741,7 +778,7 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
             }
             let (tx, _) = target.path[ti];
             let hx = px + lr * b.forward;
-            let g = target.gap(ti, hx, py + b.up, (lr * b.to.0, b.to.1), b.radius, bounds);
+            let g = target.gap(ti, hx, py + b.up, b.depth.0, (lr * b.to.0, b.to.1, b.depth.1 - b.depth.0), b.radius, bounds);
             if !kit.attack.wants(b) && first_wanted.map_or(true, |w| b.id < w) {
                 unwanted_gap = unwanted_gap.min(g);
             }
@@ -1188,7 +1225,7 @@ mod tests {
         let path = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let guessed = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&path, None), 1).unwrap();
         assert!(guessed.miss.is_none(), "{guessed:?}");
-        let far = Capsule { ax: 0.0, ay: 60.0, bx: 0.0, by: 61.0, r: 0.5 };
+        let far = Capsule { ax: 0.0, ay: 60.0, bx: 0.0, by: 61.0, r: 0.5, az: 0.0, bz: 0.0 };
         let shapes = vec![Some(vec![far]); 80];
         let known = Target { shapes: &shapes, ..at(&path, None) };
         let p = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &known, 1).unwrap();
@@ -1196,16 +1233,94 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_shape_is_out_of_reach() {
+        // As `real_hurtboxes_are_used_where_known`, but past the frames known the shape is empty: the mod's mark for a frame past a
+        // hurtbox file's animation (SSBU Reversing Agent docs/PARTNER_SLINGSHOT.md). The guess would reach there; nothing does now.
+        let path = vec![(-14.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+        let far = Capsule { ax: 0.0, ay: 60.0, bx: 0.0, by: 61.0, r: 0.5, az: 0.0, bz: 0.0 };
+        let mut shapes = vec![Some(vec![far]); 5];
+        shapes.resize(80, None);
+        let guessed = Target { shapes: &shapes, ..at(&path, None) };
+        assert!(plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &guessed, 1).unwrap().miss.is_none());
+        shapes[5..].iter_mut().for_each(|s| *s = Some(Vec::new()));
+        let marked = Target { shapes: &shapes, ..at(&path, None) };
+        let p = plan(&kit(), Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &marked, 1).unwrap();
+        assert!(matches!(p.miss, Some(Miss::OutOfReach(_))), "{p:?}");
+    }
+
+    #[test]
     fn the_distance_to_a_capsule_is_to_its_nearest_point() {
-        let c = Capsule { ax: 0.0, ay: 0.0, bx: 0.0, by: 10.0, r: 1.0 };
+        let c = Capsule { ax: 0.0, ay: 0.0, bx: 0.0, by: 10.0, r: 1.0, az: 0.0, bz: 0.0 };
+        const NONE: (f32, f32, f32) = (0.0, 0.0, 0.0);
         for around in [None, Some(bound(&[c]))] {
-            assert!((gap_shape(3.0, 5.0, (0.0, 0.0), 1.0, 0.0, 0.0, &[c], 0.0, around) - 1.0).abs() < 1e-5);
-            assert!((gap_shape(0.0, 13.0, (0.0, 0.0), 1.0, 0.0, 0.0, &[c], 0.0, around) - 1.0).abs() < 1e-5);
-            assert!((gap_shape(3.0, 5.0, (0.0, 0.0), 1.0, 0.0, 0.0, &[c], 0.5, around) - 0.5).abs() < 1e-5);
+            assert!((gap_shape(3.0, 5.0, 0.0, NONE, 1.0, 0.0, 0.0, &[c], 0.0, around) - 1.0).abs() < 1e-5);
+            assert!((gap_shape(0.0, 13.0, 0.0, NONE, 1.0, 0.0, 0.0, &[c], 0.0, around) - 1.0).abs() < 1e-5);
+            assert!((gap_shape(3.0, 5.0, 0.0, NONE, 1.0, 0.0, 0.0, &[c], 0.5, around) - 0.5).abs() < 1e-5);
         }
         // Far away, the circle answers: never more than the true distance.
-        assert!(gap_shape(40.0, 5.0, (0.0, 0.0), 1.0, 0.0, 0.0, &[c], 0.0, Some(bound(&[c])))
-            <= gap_shape(40.0, 5.0, (0.0, 0.0), 1.0, 0.0, 0.0, &[c], 0.0, None));
+        assert!(gap_shape(40.0, 5.0, 0.0, NONE, 1.0, 0.0, 0.0, &[c], 0.0, Some(bound(&[c])))
+            <= gap_shape(40.0, 5.0, 0.0, NONE, 1.0, 0.0, 0.0, &[c], 0.0, None));
+    }
+
+    /// The game's hits on Switch 1 against the planner's 3D distance, on every frame of two runs where a box came within 1.5 of a
+    /// hurtbox (13.0.5, 2026-11-14, test build `hurt3d-test-2d18d377`: Whole Drill with the back air forced, `h3-wbair`, and the
+    /// meteor's starts sweep, `h3-meteor`). Each frame: the boxes where the bones put them and the hurtboxes as the hit module
+    /// held them, relative to the target, and whether the game hit. Side on (no depth), 29 back airs overlapped by 0.51 and missed.
+    #[test]
+    fn the_switchs_hits_follow_the_3d_distance() {
+        let (mut frames, mut flat_wrong) = (0, 0);
+        for line in include_str!("../tests/data/contacts3d.txt").lines().filter(|l| !l.trim().is_empty()) {
+            let field = |k: &str| line.split_whitespace().find_map(|w| w.strip_prefix(k)).unwrap();
+            let nums = |s: &str| s.split(',').map(|v| v.parse::<f32>().unwrap()).collect::<Vec<_>>();
+            let hit = field("hit=") == "1";
+            let shape: Vec<Capsule> = field("parts=")
+                .split(';')
+                .map(nums)
+                .map(|p| Capsule { ax: p[0], ay: p[1], az: p[2], bx: p[3], by: p[4], bz: p[5], r: p[6] })
+                .collect();
+            let flat: Vec<Capsule> = shape.iter().map(|c| Capsule { az: 0.0, bz: 0.0, ..*c }).collect();
+            let boxes: Vec<Vec<f32>> = field("boxes=").split(';').map(nums).collect();
+            // A box out the frame before too sweeps from where it was (the game's interpolation): a hit there can come from further.
+            let swept = boxes.iter().any(|b| b[7] > 0.0);
+            let near = |shape: &[Capsule], depth: bool| {
+                boxes
+                    .iter()
+                    .map(|b| {
+                        let (z, tz) = if depth { (b[2], b[5]) } else { (0.0, 0.0) };
+                        gap_shape(b[0], b[1], z, (b[3], b[4], tz), b[6], 0.0, 0.0, shape, 0.0, None)
+                    })
+                    .fold(f32::MAX, f32::min)
+            };
+            let (g, g_flat) = (near(&shape, true), near(&flat, false));
+            if hit && !swept {
+                assert!(g < 0.0, "a hit {g:.3} away: {line}");
+            }
+            if !hit {
+                // The meteor's first frame twice overlapped by 0.05 without hitting: within how far the logged positions can be off.
+                assert!(g > -0.06, "no hit at {g:.3}: {line}");
+            }
+            flat_wrong += ((!hit && g_flat < -0.06) || (hit && !swept && g_flat > 0.0)) as u32;
+            frames += 1;
+        }
+        println!("{frames} frames; side on, {flat_wrong} would be wrong");
+        assert!(frames >= 30 && flat_wrong >= 3, "{frames} {flat_wrong}");
+    }
+
+    #[test]
+    fn depth_counts() {
+        // 3 to the side and 4 deep: 5 away, less the radii.
+        let c = Capsule { ax: 0.0, ay: 0.0, bx: 0.0, by: 10.0, r: 1.0, az: 4.0, bz: 4.0 };
+        const NONE: (f32, f32, f32) = (0.0, 0.0, 0.0);
+        assert!((gap_shape(3.0, 5.0, 0.0, NONE, 1.0, 0.0, 0.0, &[c], 0.0, None) - 3.0).abs() < 1e-5);
+        // A box at the hurtbox's own depth: side on again.
+        assert!((gap_shape(3.0, 5.0, 4.0, NONE, 1.0, 0.0, 0.0, &[c], 0.0, None) - 1.0).abs() < 1e-5);
+        // A box drawn out in depth through the hurtbox's: side on again too.
+        assert!((gap_shape(3.0, 5.0, 0.0, (0.0, 0.0, 8.0), 1.0, 0.0, 0.0, &[c], 0.0, None) - 1.0).abs() < 1e-5);
+        // Segments that cross side on but pass 2 apart in depth.
+        let flat = Capsule { ax: -5.0, ay: 5.0, bx: 5.0, by: 5.0, r: 0.5, az: 2.0, bz: 2.0 };
+        assert!((gap_shape(0.0, 0.0, 0.0, (0.0, 10.0, 0.0), 0.5, 0.0, 0.0, &[flat], 0.0, None) - 1.0).abs() < 1e-5);
+        // The guessed hurtbox sits at depth 0.
+        assert!((gap(3.0, 5.0, 4.0, NONE, 1.0, 0.0, 0.0, &Hurt { low: 0.0, high: 10.0, radius: 1.0 }) - 3.0).abs() < 1e-5);
     }
 
     #[test]
@@ -1658,8 +1773,8 @@ mod tests {
 
     /// One big box around her on frames 6 and 7, sending the given way: a stand-in for the neutral air's last hit or the up air.
     const AROUND: [Hitbox; 2] = [
-        Hitbox { frame: 6, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0) },
-        Hitbox { frame: 7, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0) },
+        Hitbox { frame: 6, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
+        Hitbox { frame: 7, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
     ];
 
     fn around(sends: Sends) -> Kit<'static> {
@@ -1698,8 +1813,8 @@ mod tests {
     fn an_earlier_unwanted_box_spoils_the_hit() {
         // A multi-hit's box, three frames before the last hit, wide enough to meet the target wherever the last hit could: no plan.
         const BOXES: [Hitbox; 2] = [
-            Hitbox { frame: 6, id: 1, forward: 0.0, up: 8.0, radius: 30.0, damage: 2.5, kbg: 10.0, bkb: 30.0, to: (0.0, 0.0) },
-            Hitbox { frame: 9, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0) },
+            Hitbox { frame: 6, id: 1, forward: 0.0, up: 8.0, radius: 30.0, damage: 2.5, kbg: 10.0, bkb: 30.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
+            Hitbox { frame: 9, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
         let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) };
@@ -1714,8 +1829,8 @@ mod tests {
         // A box 10 below her, against a target that only a full hop's last airborne frame (1.18 up) brings it to. A unit higher,
         // the frame before (2.53 up) reaches too, and that's planned. (A double jump falls to other heights.)
         const BELOW: [Hitbox; 2] = [
-            Hitbox { frame: 6, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0) },
-            Hitbox { frame: 7, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0) },
+            Hitbox { frame: 6, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
+            Hitbox { frame: 7, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
         let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
