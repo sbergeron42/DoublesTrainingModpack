@@ -207,6 +207,7 @@ pub fn launch_at_hitlag_end(start: &LaunchStart, x: f32, y: f32, stick: Option<(
         hitstun_left: start.hitstun,
         jostle_x: 0.0,
         jostle_y: 0.0,
+        jostle_parts: None,
     };
     hitlag_end_from_hit(&on_hit, stick.unwrap_or((0.0, 0.0)))
 }

@@ -141,6 +141,7 @@ fn flights_predicted_from_the_hit_follow_the_logged_ones() {
         let jostled = Launch {
             jostle_x: back(l.get("jostle_x").unwrap_or(0.0)),
             jostle_y: back(l.get("jostle_y").unwrap_or(0.0)),
+            jostle_parts: None,
             ..start
         };
         let (x, y) = pts[19];
@@ -202,6 +203,7 @@ fn the_di_fan_from_the_hit_holds_the_logged_flight() {
             hitstun_left: l.f("hitstun"),
             jostle_x: back(l.get("jostle_x").unwrap_or(0.0)),
             jostle_y: back(l.get("jostle_y").unwrap_or(0.0)),
+            jostle_parts: None,
         };
         let at20: Vec<(f32, f32)> = DI_FAN
             .iter()

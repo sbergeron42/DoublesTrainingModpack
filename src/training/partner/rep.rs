@@ -73,6 +73,9 @@ struct Record {
     // The gravity energy object's first GRAVITY_WORDS words, while launched or in hitstun: to find where the game keeps
     // the gravity and fall cap it uses for this flight (it changes them for some launches).
     gravity_raw: Option<[u32; GRAVITY_WORDS]>,
+    // The jostle energy object's first GRAVITY_WORDS words, on the same frames (je=): it holds a normal and a pushed speed, each
+    // with its own brake, which the flight model now reads (training_mod_partner::predict::JostleParts, 2026-11-15).
+    jostle_raw: Option<[u32; GRAVITY_WORDS]>,
     // The other kinetic energies' speeds (x, y), on the same frames: a hit moves its target by something more.
     energies: Option<[f32; ENERGY_SPEEDS]>,
 }
@@ -289,6 +292,17 @@ fn write_rep(header: String, notes: Vec<String>, mut records: Vec<Record>) {
             r.air_accel_y,
             r.fall_speed,
         ));
+        if let Some(words) = &r.jostle_raw {
+            text.pop();
+            text.push_str(" je=");
+            for (i, w) in words.iter().enumerate() {
+                if i > 0 {
+                    text.push(',');
+                }
+                text.push_str(&format!("{:08x}", w));
+            }
+            text.push('\n');
+        }
         if let Some(words) = &r.gravity_raw {
             text.pop();
             text.push_str(" ge=");
@@ -398,6 +412,16 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     let gravity_energy = KineticModule::get_energy(module_accessor, *FIGHTER_KINETIC_ENERGY_ID_GRAVITY) as *const u32;
     let launched = KineticEnergy::get_speed_x(damage_energy) != 0.0 || KineticEnergy::get_speed_y(damage_energy) != 0.0;
     let in_hitstun = WorkModule::get_float(module_accessor, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME) > 0.0;
+    let jostle_energy = KineticModule::get_energy(module_accessor, *FIGHTER_KINETIC_ENERGY_ID_JOSTLE) as *const u32;
+    let jostle_raw = if (launched || in_hitstun) && !jostle_energy.is_null() {
+        let mut words = [0u32; GRAVITY_WORDS];
+        for (i, w) in words.iter_mut().enumerate() {
+            *w = core::ptr::read_volatile(jostle_energy.add(i));
+        }
+        Some(words)
+    } else {
+        None
+    };
     let gravity_raw = if (launched || in_hitstun) && !gravity_energy.is_null() {
         let mut words = [0u32; GRAVITY_WORDS];
         for (i, w) in words.iter_mut().enumerate() {
@@ -467,6 +491,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
         air_accel_y: WorkModule::get_param_float(module_accessor, hash40("air_accel_y"), 0),
         fall_speed: WorkModule::get_param_float(module_accessor, hash40("air_speed_y_stable"), 0),
         gravity_raw,
+        jostle_raw,
         energies,
     };
     if let Ok(mut records) = RECORDS.lock() {

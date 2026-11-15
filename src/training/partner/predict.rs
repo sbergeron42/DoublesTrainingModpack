@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
-use training_mod_partner::predict::{predict, Contact, Launch, Point};
+use training_mod_partner::predict::{predict, Contact, JostleParts, Launch, Point};
 
 use crate::training::frame_counter;
 use crate::training::partner::rep;
@@ -23,6 +23,46 @@ const MAX_FRAMES: usize = 300;
 const GRAVITY_ACCEL: usize = 0x38;
 const GRAVITY_CAP: usize = 0x3c;
 const GRAVITY_EASE: usize = 0x40;
+// The jostle energy's two parts on 13.0.5 (Switch 1, 2026-11-15, its object's words): the normal speed (x, y) and its brake, the
+// pushed speed and its brake.
+const JOSTLE_NORMAL: usize = 0x40;
+const JOSTLE_NORMAL_BRAKE: usize = 0x50;
+const JOSTLE_PUSHED: usize = 0x60;
+const JOSTLE_PUSHED_BRAKE: usize = 0x70;
+
+/// The jostle energy's parts now, if they add up to its speed. A spent part keeps what it last held, so the parts that make up
+/// the speed are found by their sums. None if no combination does (then the flight falls back to the fitted rule).
+unsafe fn jostle_parts(jostle: *const u8, total_x: f32, total_y: f32) -> Option<JostleParts> {
+    if jostle.is_null() {
+        return None;
+    }
+    let (nx, ny, nb) = (read_f32(jostle, JOSTLE_NORMAL), read_f32(jostle, JOSTLE_NORMAL + 4), read_f32(jostle, JOSTLE_NORMAL_BRAKE));
+    let (px, py, pb) = (read_f32(jostle, JOSTLE_PUSHED), read_f32(jostle, JOSTLE_PUSHED + 4), read_f32(jostle, JOSTLE_PUSHED_BRAKE));
+    if !(0.0..1.0).contains(&nb) || !(0.0..1.0).contains(&pb) {
+        return None;
+    }
+    let near = |x: f32, y: f32| (x - total_x).abs() < 1e-3 && (y - total_y).abs() < 1e-3;
+    let (normal_on, pushed_on) = if near(nx + px, ny + py) {
+        (true, true)
+    } else if near(nx, ny) {
+        (true, false)
+    } else if near(px, py) {
+        (false, true)
+    } else if near(0.0, 0.0) {
+        (false, false)
+    } else {
+        return None;
+    };
+    let on = |on: bool, v: f32| if on { v } else { 0.0 };
+    Some(JostleParts {
+        normal_x: on(normal_on, nx),
+        normal_y: on(normal_on, ny),
+        normal_brake: nb,
+        pushed_x: on(pushed_on, px),
+        pushed_y: on(pushed_on, py),
+        pushed_brake: pb,
+    })
+}
 
 static LAST_FRAME: [AtomicU32; NUM_ENTRIES] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 static WAS_LAUNCHED: [AtomicBool; NUM_ENTRIES] =
@@ -52,6 +92,7 @@ pub unsafe fn read_launch(boma: &mut BattleObjectModuleAccessor) -> Launch {
     let gravity = KineticModule::get_energy(boma, *FIGHTER_KINETIC_ENERGY_ID_GRAVITY) as *mut app::KineticEnergy;
     let raw = gravity as *const u8;
     let jostle = KineticModule::get_energy(boma, *FIGHTER_KINETIC_ENERGY_ID_JOSTLE) as *mut app::KineticEnergy;
+    let (jostle_x, jostle_y) = (KineticEnergy::get_speed_x(jostle), KineticEnergy::get_speed_y(jostle));
     Launch {
         x: PostureModule::pos_x(boma),
         y: PostureModule::pos_y(boma),
@@ -67,8 +108,9 @@ pub unsafe fn read_launch(boma: &mut BattleObjectModuleAccessor) -> Launch {
         speed_up_max: WorkModule::get_float(boma, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_SPEED_UP_MAX_MAG),
         hitstun: WorkModule::get_float(boma, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME_LAST),
         hitstun_left: WorkModule::get_float(boma, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME),
-        jostle_x: KineticEnergy::get_speed_x(jostle),
-        jostle_y: KineticEnergy::get_speed_y(jostle),
+        jostle_x,
+        jostle_y,
+        jostle_parts: jostle_parts(jostle as *const u8, jostle_x, jostle_y),
     }
 }
 
@@ -130,6 +172,10 @@ pub unsafe fn on_fighter_hook(boma: &mut BattleObjectModuleAccessor) {
             launch.jostle_x,
             launch.jostle_y,
         );
+        if let Some(p) = &launch.jostle_parts {
+            text.push_str(&format!(" jn={:.4},{:.4} jnb={:.4} jp={:.4},{:.4} jpb={:.4}", p.normal_x, p.normal_y, p.normal_brake, p.pushed_x,
+                                   p.pushed_y, p.pushed_brake));
+        }
         match flight.contact {
             Some((n, Contact::Floor)) => text.push_str(&format!(" contact={} kind=floor", n)),
             Some((n, Contact::Wall)) => text.push_str(&format!(" contact={} kind=wall", n)),

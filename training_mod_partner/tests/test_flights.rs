@@ -42,6 +42,7 @@ fn load() -> Vec<Logged> {
                 hitstun_left: f("hitstun_left"),
                 jostle_x: fields.get("jostle_x").map_or(0.0, |v| v.parse().unwrap()),
                 jostle_y: fields.get("jostle_y").map_or(0.0, |v| v.parse().unwrap()),
+                jostle_parts: None,
             };
             let points = fields["pts"]
                 .split(';')

@@ -13,8 +13,11 @@
 //!   too. A sped-up frame moves as whole frames, each at the speeds of its own end, then the fractional rest: by the rest times
 //!   the speeds a whole frame would give, keeping only the rest of that change.
 //! - **Jostle:** a hit at close range leaves its target overlapping the attacker, and the jostle energy pushes it (1.05
-//!   a frame after Zelda's forward tilt). Once out of hitlag that speed drops by 0.145 a frame down to 0.1944, then by
-//!   0.045 a frame to zero. It isn't sped up, and each frame moves by its new value. Measured from one hit geometry.
+//!   a frame after Zelda's forward tilt). The energy has two parts (`JostleParts`): a normal speed that loses 0.045 a frame
+//!   and a pushed speed that loses 0.1 a frame; a part holding no more than its brake is spent. Its speed is their sum. It
+//!   isn't sped up, and each frame moves by its new value (Switch 1, 2026-11-15: 1,398 frames to 0.00005). Without the
+//!   parts (old logs), the fitted rule: down by 0.145 a frame to 0.1944, then by 0.045 (from one hit geometry; the floor
+//!   really depends on how much of the speed is pushed).
 
 /// Launch speed lost per frame.
 pub const LAUNCH_DECAY: f32 = 0.051;
@@ -51,6 +54,44 @@ pub struct Launch {
     /// The jostle energy's speed: a push away from an overlapping fighter.
     pub jostle_x: f32,
     pub jostle_y: f32,
+    /// Its two parts, when read from the game; `jostle_x`/`jostle_y` are then their sum.
+    pub jostle_parts: Option<JostleParts>,
+}
+
+/// The jostle energy's two parts as the game holds them (13.0.5: the jostle kinetic energy object, the normal speed (x, y) at
+/// +0x40 and its brake at +0x50, the pushed speed at +0x60 and its brake at +0x70). Each frame each part loses its brake while it
+/// holds more than that, else it's spent; the speed is their sum.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JostleParts {
+    pub normal_x: f32,
+    pub normal_y: f32,
+    pub normal_brake: f32,
+    pub pushed_x: f32,
+    pub pushed_y: f32,
+    pub pushed_brake: f32,
+}
+
+impl JostleParts {
+    /// One frame on: each part loses its brake, or is spent.
+    pub fn step(&mut self) {
+        self.normal_x = part_step(self.normal_x, self.normal_brake);
+        self.normal_y = part_step(self.normal_y, self.normal_brake);
+        self.pushed_x = part_step(self.pushed_x, self.pushed_brake);
+        self.pushed_y = part_step(self.pushed_y, self.pushed_brake);
+    }
+
+    pub fn speed(&self) -> (f32, f32) {
+        (self.normal_x + self.pushed_x, self.normal_y + self.pushed_y)
+    }
+}
+
+/// One frame of one part of the jostle speed, for one axis: it loses `brake`, or is spent if it holds no more than that.
+pub fn part_step(v: f32, brake: f32) -> f32 {
+    if v.abs() <= brake {
+        0.0
+    } else {
+        v - brake.copysign(v)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -113,6 +154,7 @@ pub fn predict(launch: &Launch, max_frames: usize, mut ground: impl FnMut(Point,
     let mut factor = launch.speed_up;
     let mut left = launch.hitstun_left;
     let (mut jx, mut jy) = (launch.jostle_x, launch.jostle_y);
+    let mut parts = launch.jostle_parts;
     let ratio = speed_up_ratio(launch.speed_up_max, launch.hitstun);
     let mut frames = Vec::with_capacity(max_frames);
     for i in 1..=max_frames {
@@ -139,8 +181,13 @@ pub fn predict(launch: &Launch, max_frames: usize, mut ground: impl FnMut(Point,
             y += rest * (whole_y + whole_fall);
             (lx, ly, fall) = step_speeds(lx, ly, fall, rest, gravity, cap, launch.ease);
         }
-        jx = jostle_step(jx);
-        jy = jostle_step(jy);
+        if let Some(p) = parts.as_mut() {
+            p.step();
+            (jx, jy) = p.speed();
+        } else {
+            jx = jostle_step(jx);
+            jy = jostle_step(jy);
+        }
         x += jx;
         y += jy;
         frames.push(Frame { x, y, hitstun_left: left });
@@ -156,6 +203,21 @@ pub fn predict(launch: &Launch, max_frames: usize, mut ground: impl FnMut(Point,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The jostle energy's two parts against the game: Switch 1 run `p-mario` (2026-11-15), Mario launched by Captain Falcon, its
+    /// parts on the first frame out of hitlag and the energy's speed on the frames after.
+    #[test]
+    fn jostle_parts_match_the_game() {
+        let mut p =
+            JostleParts { normal_x: 0.2779, normal_y: 0.0, normal_brake: 0.045, pushed_x: 0.2472, pushed_y: 0.0, pushed_brake: 0.1 };
+        for (i, want) in [0.3801, 0.2351, 0.1429, 0.0979, 0.0529, 0.0079, 0.0, 0.0].into_iter().enumerate() {
+            p.step();
+            assert!((p.speed().0 - want).abs() < 2e-4, "frame {}: {:.4} against {want}", i + 1, p.speed().0);
+        }
+        let mut left = JostleParts { normal_x: -0.2779, normal_y: 0.0, normal_brake: 0.045, pushed_x: -0.2472, pushed_y: 0.0, pushed_brake: 0.1 };
+        left.step();
+        assert!((left.speed().0 + 0.3801).abs() < 2e-4);
+    }
 
     /// A sped-up flight against the game: box run `push3-krool` (2026-11-15), K. Rool, no jostle, its plan's P line at f=1315.
     /// Every frame to 0.001 (sub-stepping the rest of a sped-up frame was 0.034 off in y on the first).
@@ -178,6 +240,7 @@ mod tests {
             hitstun_left: 33.712,
             jostle_x: 0.0,
             jostle_y: 0.0,
+            jostle_parts: None,
         };
         let game = [(20.9499, 5.2425), (24.0014, 7.1122), (26.7751, 8.5843), (29.2994, 9.7208), (31.2061, 10.4506), (33.0739, 11.0424),
                     (34.9028, 11.4963), (36.6928, 11.8121)];
@@ -205,6 +268,7 @@ mod tests {
             hitstun_left: 0.0,
             jostle_x: 0.0,
             jostle_y: 0.0,
+            jostle_parts: None,
         }
     }
 
