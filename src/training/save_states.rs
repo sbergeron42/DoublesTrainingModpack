@@ -275,7 +275,7 @@ pub unsafe fn is_loading() -> bool {
     for i in 0..4i32 {
         let ss = save_state_for_entry(i, s);
         if ss.state != NoAction {
-            if entry_is_active(i) {
+            if seen_within(i, LOAD_ABSENT_FRAMES) {
                 return true;
             } else {
                 // Entry not on screen — clear stuck state
@@ -368,6 +368,21 @@ static ENTRY_LAST_SEEN: [std::sync::atomic::AtomicU32; 4] = [
 /// Returns true if save_states() was called for this entry within the last 2 frames.
 /// This distinguishes on-screen fighters from "benched" fighters that exist in memory
 /// but aren't processed by the game (e.g. entry 3 when CPU count < 3).
+/// Frames a loading entry may go unseen before its load is dropped as stuck. A Pokémon Trainer's Pokémon isn't run for 3 or 4
+/// frames while it's KO'd at the start of a load: with 2, its load was dropped there, so it was never moved to its place or given
+/// its percent, and respawned at 0% (Switch 1 load logs, 2026-11-15: Squirtle began every rep at 0% where the others had 60%, and
+/// the partner found no plan where the lighter launch landed too soon).
+const LOAD_ABSENT_FRAMES: u32 = 10;
+
+/// Whether this entry's fighter has run within the last `frames` frames.
+fn seen_within(entry_id: i32, frames: u32) -> bool {
+    if entry_id < 0 || entry_id >= 4 {
+        return false;
+    }
+    let last_seen = ENTRY_LAST_SEEN[entry_id as usize].load(std::sync::atomic::Ordering::Relaxed);
+    frame_counter::ingame_frames().wrapping_sub(last_seen) <= frames
+}
+
 pub fn entry_is_active(entry_id: i32) -> bool {
     if entry_id < 0 || entry_id >= 4 { return false; }
     // Real frames: save_states() runs 2-3 times a frame for a fighter whose status changes. Counting P1's calls made other
