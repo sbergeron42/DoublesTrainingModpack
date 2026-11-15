@@ -88,9 +88,19 @@ pub fn knockback(b: &HitBox, s: &HitState, t: &Target) -> f32 {
     ((inner * b.kbg / 100.0 + b.bkb) * rage(s.attacker_percent)).min(COMMON.reaction_max)
 }
 
-/// Degrees, before the launch's direction along x. 361: on the ground 0 below `damage_angle_ground_reaction_min`, up to
-/// `damage_angle_ground_max` at `_reaction_max` and above, linear between; in the air `damage_angle_air`.
+/// The game's 361 code (13.0.5 `0x7100405f10`) takes a lowest angle and an angle added to the line; both of its callers pass 0
+/// and 1.0 (`fmov s5,wzr` and `fmov s7,1.0`).
+const GROUND_361_MIN: f32 = 0.0;
+const GROUND_361_ADD: f32 = 1.0;
+
+/// Degrees, before the launch's direction along x. 361: in the air `damage_angle_air`. On the ground 0 below
+/// `damage_angle_ground_reaction_min`, else 1 degree plus the straight line from 0 there to `damage_angle_ground_max` at
+/// `_reaction_max`, capped at `damage_angle_ground_max` (from knockback 87.26 on). 0: `damage_angle_zero_damage_angle_max` (32)
+/// from `damage_angle_zero_reaction_min` (120) on, in the air or on the ground (the same game code; not yet seen in a log).
 pub fn launch_angle(b: &HitBox, kb: f32, grounded: bool) -> f32 {
+    if b.angle == 0 && kb >= COMMON.damage_angle_zero_reaction_min {
+        return COMMON.damage_angle_zero_damage_angle_max;
+    }
     if b.angle != 361 {
         return b.angle as f32;
     }
@@ -103,11 +113,9 @@ pub fn launch_angle(b: &HitBox, kb: f32, grounded: bool) -> f32 {
         COMMON.damage_angle_ground_max,
     );
     if kb < lo {
-        0.0
-    } else if kb >= hi {
-        top
+        GROUND_361_MIN
     } else {
-        (kb - lo) / (hi - lo) * top
+        ((kb - lo) / (hi - lo) * (top - GROUND_361_MIN) + GROUND_361_MIN + GROUND_361_ADD).min(top)
     }
 }
 
@@ -260,6 +268,23 @@ mod tests {
         assert!((l.vx - 4.3259).abs() < 2e-4 && (l.vy - 3.4398).abs() < 2e-4, "{l:?}");
         assert_eq!(l.hitstun, 73.0);
         assert!((l.speed_up_max - 5.3).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ground_361_is_one_degree_over_the_line() {
+        // Switch 1, run h2-phantom (2026-11-13): the Phantom's S slash (361) on Mario standing, logged launch (2.1129, 1.3035),
+        // hitstun 32, so tumbling. Taking off the tumble's added y speed leaves the launch along the angle.
+        let mario = target("mario").unwrap();
+        let vx = 2.1129f32;
+        let vy = 1.3035 - COMMON.damage_fly_speed_y_mul * (mario.air_accel_y - COMMON.damage_fly_speed_y_mul_base_accel);
+        let kb = (vx * vx + vy * vy).sqrt() / COMMON.damage_speed_mul;
+        let logged = vy.atan2(vx).to_degrees();
+        let b = HitBox { damage: 0.0, angle: 361, kbg: 0.0, fkb: 0.0, bkb: 0.0, lr: Lr::Forward };
+        assert!((60.0..88.0).contains(&kb), "{kb}");
+        assert!((launch_angle(&b, kb, true) - logged).abs() < 0.02, "kb {kb}, logged {logged}");
+        // Below 60 it's flat; from 87.26 on, capped.
+        assert_eq!(launch_angle(&b, 59.9, true), 0.0);
+        assert_eq!(launch_angle(&b, 87.5, true), COMMON.damage_angle_ground_max);
     }
 
     #[test]
