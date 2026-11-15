@@ -170,6 +170,32 @@ pub fn launch(b: &HitBox, s: &HitState, t: &Target, direction: f32) -> LaunchSta
     LaunchStart { knockback: kb, angle, vx: speed * cos * direction, vy, hitstun, tumble, gravity, fall_cap, speed_up_max }
 }
 
+/// `battle_object.prc`'s unnamed list `0x192e58d48b`: how much of a 30-frame hitlag stays, by an entry the game fixes when the
+/// match starts. The drills' matches (three fighters) use entry 1; probably the fighter count less 2, so doubles would use 0.862.
+pub const HITLAG_KEEP: [f32; 7] = [1.0, 0.925, 0.862, 0.8116, 0.77464, 0.752464, 0.75];
+/// The entry the drills use (three fighters).
+pub const HITLAG_KEEP_DRILL: f32 = HITLAG_KEEP[1];
+/// `battle_object.prc`'s unnamed `0x23d2d966eb`: hitlag from this many frames on is cut by `HITLAG_KEEP`.
+pub const HITLAG_CUT_FROM: i32 = 10;
+
+/// Hitlag in frames (13.0.5 `0x71004067a0`, a normal hit): `damage` as dealt (staled, times the short hop's 0.85), `mul` the
+/// hitbox's hitlag multiplier, `keep` an entry of `HITLAG_KEEP`. On the hit frame one is already spent: the stop flag shows on one
+/// fewer frames from the hit, `StopModule::get_hit_stop_real_frame` reads one fewer there (`predict::hitlag_left`), and the first
+/// frame out of hitlag is the hit frame + this - 1. Electric hits (x 1.5), paralysis and a crouching target's cut are left out.
+pub fn hitlag(damage: f32, mul: f32, keep: f32) -> u32 {
+    if damage <= 0.0 {
+        return 0;
+    }
+    let max = COMMON.hitstop_frame_max;
+    let mut frames = (mul * (COMMON.hitstop_frame_mul * damage + COMMON.hitstop_frame_add)).min(max) as i32;
+    if frames >= HITLAG_CUT_FROM {
+        let f = ((max - frames as f32) / (max - HITLAG_CUT_FROM as f32)).min(1.0).max(0.0);
+        // As the game writes it.
+        frames = (((1.0 - (1.0 - f)) + keep * (1.0 - f)) * frames as f32) as i32;
+    }
+    frames.max(0) as u32
+}
+
 /// A hit on a target already flying (13.0.5 `0x71006c5ab0`). `now` is the damage energy's speed as the hit lands (the frame
 /// before's, less one frame's `damage_air_brake`). When it's at least `damage_speed_composition_speed` (2) and the new launch's
 /// knockback is at most `_rate_max` (0.9) of the flight's (`|now| / damage_speed_mul`), the target keeps its speed and only turns:
@@ -310,6 +336,30 @@ mod tests {
         // Below 60 it's flat; from 87.26 on, capped.
         assert_eq!(launch_angle(&b, 59.9, true), 0.0);
         assert_eq!(launch_angle(&b, 87.5, true), COMMON.damage_angle_ground_max);
+    }
+
+    #[test]
+    fn hitlag_matches_every_logged_hit() {
+        // Switch 1, the return runs (1,195 launches of Zelda's aerials on Mario, Fox, Bowser and Kirby): the hit's damage, staling
+        // 1.05, short hop, the hitbox's hitlag multiplier, and the frames the target's stop flag stayed on (one fewer than hitlag).
+        for (damage, short_hop, mul, stop) in [
+            (20.0f32, false, 1.5f32, 25u32), // forward air sweet spot, 693 hits
+            (16.0, false, 1.0, 14),         // down air, 275
+            (5.0, false, 1.0, 8),           // down air sour, 137
+            (20.0, true, 1.5, 23),          // 41
+            (16.0, true, 1.0, 13),          // 13
+            (4.0, false, 1.0, 7),           // forward air sour, 12
+            (17.0, true, 1.0, 13),          // up air, 10
+            (17.0, false, 1.0, 15),         // 10
+            (12.0, true, 1.0, 10),          // 4
+        ] {
+            let dealt = damage * 1.05 * if short_hop { COMMON.mini_jump_attack_mul } else { 1.0 };
+            assert_eq!(hitlag(dealt, mul, HITLAG_KEEP_DRILL), stop + 1, "{damage} {short_hop} {mul}");
+        }
+        // The cut starts at 10 frames and keeps 0.925 of a 30-frame hitlag.
+        assert_eq!(hitlag(5.0, 1.0, HITLAG_KEEP_DRILL), 9);
+        assert_eq!(hitlag(100.0, 1.0, HITLAG_KEEP_DRILL), 27);
+        assert_eq!(hitlag(100.0, 1.0, HITLAG_KEEP[0]), 30);
     }
 
     #[test]
