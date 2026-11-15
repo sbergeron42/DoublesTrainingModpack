@@ -183,9 +183,20 @@ impl Source {
 
 /// The hurtboxes for this fighter on each of the `ahead` frames from now, if its animation plays on as it is: computed from its
 /// hurtbox file when it has one with this animation, or else as remembered, where seen. In world coordinates relative to its
-/// position, for the facing it has now.
-pub unsafe fn ahead(boma: &mut BattleObjectModuleAccessor, ahead: usize, frames: &mut Vec<Option<Vec<Capsule>>>) -> Source {
+/// position, for the facing it has now. Its jostle boxes on the same frames into `jostle`, from a file that has them (empty
+/// otherwise).
+pub unsafe fn ahead(boma: &mut BattleObjectModuleAccessor, ahead: usize, frames: &mut Vec<Option<Vec<Capsule>>>,
+                    jostle: &mut Vec<Option<[f32; 4]>>) -> Source {
+    ahead_from(boma, ahead, 0, frames, jostle)
+}
+
+/// `ahead`, for a fighter in hitlag with `hold` frames of it left: its animation stays where it is for those, then plays on (on the
+/// first frame out of hitlag it has moved on one step). For the flights planned on before the DI shows (`FanFlight`), whose pose
+/// doesn't depend on the DI.
+pub unsafe fn ahead_from(boma: &mut BattleObjectModuleAccessor, ahead: usize, hold: usize, frames: &mut Vec<Option<Vec<Capsule>>>,
+                         jostle: &mut Vec<Option<[f32; 4]>>) -> Source {
     frames.clear();
+    jostle.clear();
     let (kind, motion) = (app::utility::get_kind(boma), MotionModule::motion_kind(boma));
     let (frame, rate, end) = (MotionModule::frame(boma), MotionModule::rate(boma), MotionModule::end_frame(boma));
     let lr = PostureModule::lr(boma);
@@ -194,17 +205,19 @@ pub unsafe fn ahead(boma: &mut BattleObjectModuleAccessor, ahead: usize, frames:
         if let Some(file) = file.as_ref().filter(|f| f.animation(motion).is_some()) {
             let size = PostureModule::scale(boma);
             for k in 1..=ahead {
-                let later = frame + rate * k as f32;
-                let mut caps = Vec::new();
-                let known = later <= end && file.capsules(motion, later, lr, size, &mut caps);
+                let later = frame + rate * k.saturating_sub(hold) as f32;
+                let (mut caps, mut box_) = (Vec::new(), None);
+                let known = later <= end && file.pose(motion, later, lr, size, &mut caps, Some(&mut box_));
                 frames.push(known.then_some(caps));
+                // Its jostle box, from a version 2 file (the push between it and the partner: `plan::Jostle`).
+                jostle.push(box_);
             }
             return Source::File;
         }
     }
     let Ok(memory) = MEMORY.lock() else { return Source::Memory };
     for k in 1..=ahead {
-        let later = frame + rate * k as f32;
+        let later = frame + rate * k.saturating_sub(hold) as f32;
         let shape = if later > end {
             None
         } else {

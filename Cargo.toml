@@ -76,6 +76,8 @@ partner_test = []
 partner_shadow_early = []
 # With partner_test: each other fighter's hurtboxes in hitstun, with their depth, in the drill log (U3 lines), every frame.
 partner_hurt3d = []
+# With partner_test: every fighter's jostle box (the push between fighters) each frame, as the game holds it (J lines).
+partner_jostle = []
 # The drill log (partner_reps.log) on from the start, with no test script: for finding out why a hand-played return missed.
 partner_log = []
 # Opt-in pane/material probes; completes on hardware but can stall Eden.

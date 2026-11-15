@@ -2,7 +2,9 @@
 //! (SSBU Reversing Agent docs/PARTNER_CAPTURE.md, docs/PARTNER_MOVE.md and docs/PARTNER_AIRS.md); the mod reads her drift from her
 //! fighter params instead.
 
-use crate::plan::{Drift, Hitbox, Kit, Move, Sends};
+use crate::kit::Aerial;
+use crate::plan::{Drift, Hitbox, Jostle, Kit, Move, Sends};
+use crate::zelda_jostle_data::*;
 
 /// Jump squat frames before a jump leaves the ground.
 pub const ZELDA_JUMP_SQUAT: u32 = 3;
@@ -206,6 +208,30 @@ pub const ZELDA_RUN_TURN_SPEED: f32 = 1.7847;
 pub const ZELDA_SLING_MIN_RUN: u32 = 18;
 
 /// The slingshot is off in the kit, as in one from her kit file: the mod turns it on with these and the room it has (`plan::Kit`).
+/// Her jostle boxes (the push between fighters, `Jostle`) for a forward jump from the ground and her forward air: the mod sets the
+/// attack's to the move's (`attack_jostle`), and the jump's to the motion she's in when it plans in the air.
+pub const ZELDA_JOSTLE: Jostle<'static> = Jostle {
+    jump: &ZELDA_JOSTLE_JUMP_F,
+    fall: &ZELDA_JOSTLE_FALL,
+    double: &ZELDA_JOSTLE_DOUBLE_F,
+    attack: &ZELDA_JOSTLE_FAIR,
+    jump_from: 0.0,
+    speed_now: 0.0,
+    way_now: 0.0,
+    double_on: 0,
+};
+
+/// Her jostle box on each frame of an aerial.
+pub fn attack_jostle(aerial: Aerial) -> &'static [[f32; 4]] {
+    match aerial {
+        Aerial::Nair => &ZELDA_JOSTLE_NAIR,
+        Aerial::Fair => &ZELDA_JOSTLE_FAIR,
+        Aerial::Bair => &ZELDA_JOSTLE_BAIR,
+        Aerial::Uair => &ZELDA_JOSTLE_UAIR,
+        Aerial::Dair => &ZELDA_JOSTLE_DAIR,
+    }
+}
+
 pub const ZELDA_KIT: Kit<'static> = Kit {
     sling_room: 0.0,
     run_turn_brake: 0.0,
@@ -222,6 +248,7 @@ pub const ZELDA_KIT: Kit<'static> = Kit {
     double_after_short: 2,
     allow: crate::plan::Jumps::Auto,
     attack: FAIR_LATE,
+    jostle: ZELDA_JOSTLE,
     drift: ZELDA_DRIFT,
     cut_rise: &[(2, 1.68), (3, 1.51)],
     gravity: 0.0725,

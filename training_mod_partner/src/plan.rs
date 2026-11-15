@@ -99,6 +99,135 @@ pub struct Target<'a> {
     pub hurt: Hurt,
     /// Added to each known hurtbox's radius: positive for a larger one, negative for a smaller one.
     pub grow: f32,
+    /// Its jostle box on each frame of `path`, where known: (left, right, bottom, top) from its position, in the world. Empty: the
+    /// push between it and the partner isn't modelled (`Jostle`).
+    pub jostle: &'a [Option<[f32; 4]>],
+}
+
+/// The push between the partner and the target (jostle). The game pushes two fighters in the air apart while their jostle boxes
+/// overlap: each its collision box widened by jostle_front ahead and jostle_back behind (13.0.5 `FUN_71006b4e80`), the collision box
+/// being its six jostle bones' box but never less than `JOSTLE_MIN_HALF` either side of its position, from its position up. Both move
+/// the same amount (`push_speed`). Not modelled, it left big targets 3.6 units further from Zelda at the hit than planned, and her
+/// forward air's sweet spot took the hit planned for its late hit (Switch 1, 13.0.5, 2026-11-15: Donkey Kong 54 of 70). Exact against
+/// the game's own boxes on the box (2026-11-15): SSBU Reversing Agent docs/PARTNER_JOSTLE.md.
+///
+/// The partner's boxes are (back, front, low, high) from its position along its facing, by frame: its jump motion's from the frame
+/// it leaves the ground (`jump`), then its fall's (`fall`, which loops), its double jump's from the frame it shows (`double`), and
+/// its attack's by game frame from 1 (`attack`). Empty tables: no push.
+#[derive(Clone, Copy, Debug)]
+pub struct Jostle<'a> {
+    pub jump: &'a [[f32; 4]],
+    pub fall: &'a [[f32; 4]],
+    pub double: &'a [[f32; 4]],
+    pub attack: &'a [[f32; 4]],
+    /// The jump motion's frame on airborne frame 1: 0 from the ground; for a plan made in the air, the frame its motion was on then
+    /// less the airborne frames since.
+    pub jump_from: f32,
+    /// The push speed each fighter already has when the plan is made, and which way it moves the partner (-1 or 1; 0 for none).
+    pub speed_now: f32,
+    pub way_now: f32,
+    /// The arc's double jump (set by the planner for each arc it tries).
+    pub double_on: u32,
+}
+
+pub const NO_JOSTLE: Jostle<'static> =
+    Jostle { jump: &[], fall: &[], double: &[], attack: &[], jump_from: 0.0, speed_now: 0.0, way_now: 0.0, double_on: 0 };
+
+/// The most each fighter is pushed in a frame (battle_object.prc jostle_weight_min_speed; both in the air, jostle_weight_mul_aa is 0,
+/// so their weights don't share it out).
+pub const JOSTLE_MAX_SPEED: f32 = 0.4;
+/// common.prc jostle_brake: what a push loses each frame once the boxes stop overlapping, and what sets its speed (`push_speed`).
+pub const JOSTLE_BRAKE: f32 = 0.045;
+/// A collision box is never narrower than this either side of the fighter's position.
+pub const JOSTLE_MIN_HALF: f32 = 2.0;
+/// The most attack frames the push is followed through.
+const PUSH_FRAMES: usize = 64;
+
+/// The speed each fighter is pushed with into the next frame, from how much their jostle boxes overlap this frame (across, up) and
+/// its push this frame: while they overlap, the speed that braking at `JOSTLE_BRAKE` a frame carries each half the overlap across,
+/// sqrt(brake x overlap), up to `JOSTLE_MAX_SPEED`; otherwise the push less `JOSTLE_BRAKE`. On the box against the game's own boxes
+/// (Donkey Kong, Jigglypuff, 2026-11-15): 122 of 140 pushed frames to 0.002; the rest a hit's frames, or one of the two on the ground
+/// (no push).
+pub fn push_speed(across: f32, up: f32, last: f32) -> f32 {
+    if across > 0.0 && up > 0.0 {
+        (JOSTLE_BRAKE * across).sqrt().min(JOSTLE_MAX_SPEED)
+    } else {
+        (last - JOSTLE_BRAKE).max(0.0)
+    }
+}
+
+impl Jostle<'_> {
+    fn on(&self) -> bool {
+        !self.jump.is_empty() && !self.attack.is_empty()
+    }
+
+    /// The partner's box on airborne frame `n` before its attack, with its double jump showing on `double_on` (0 for none).
+    fn air(&self, n: u32, double_on: u32) -> [f32; 4] {
+        if double_on > 0 && n >= double_on && !self.double.is_empty() {
+            return self.double[((n - double_on) as usize).min(self.double.len() - 1)];
+        }
+        let i = (self.jump_from + (n as f32 - 1.0)).max(0.0) as usize;
+        if i < self.jump.len() || self.fall.is_empty() {
+            self.jump[i.min(self.jump.len() - 1)]
+        } else {
+            self.fall[(i - self.jump.len()) % self.fall.len()]
+        }
+    }
+
+    /// The partner's box on game frame `k` (from 1) of its attack.
+    fn attack_box(&self, k: u32) -> [f32; 4] {
+        self.attack[(k.max(1) as usize - 1).min(self.attack.len() - 1)]
+    }
+}
+
+/// How far the push has moved each fighter by a frame, its speed coming into the frame, and which way it moves the partner (-1 or 1;
+/// 0 before any push).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Push {
+    pub moved: f32,
+    pub speed: f32,
+    pub way: f32,
+}
+
+impl Push {
+    /// How much further along x the partner sits from the target than the paths say: both fighters moved apart.
+    fn shift(&self) -> f32 {
+        2.0 * self.way * self.moved
+    }
+
+    /// The next frame's push, from this frame's boxes overlapping (the push on a frame comes from the frame before's boxes): the
+    /// partner at (px, py) on its path, facing `lr`, with box `b`, and the target on frame `ti` of its path.
+    fn step(self, b: [f32; 4], px: f32, py: f32, lr: f32, target: &Target, ti: usize) -> Push {
+        let (Some(Some(t)), Some(&(tx, ty))) = (target.jostle.get(ti), target.path.get(ti)) else {
+            let speed = push_speed(0.0, 0.0, self.speed);
+            return Push { moved: self.moved + speed, speed, ..self };
+        };
+        let (zx, tx) = (px + self.way * self.moved, tx - self.way * self.moved);
+        let (z0, z1) = if lr > 0.0 { (zx - b[0], zx + b[1]) } else { (zx - b[1], zx + b[0]) };
+        let (t0, t1) = (tx + t[0], tx + t[1]);
+        let speed = push_speed(z1.min(t1) - z0.max(t0), (py + b[3]).min(ty + t[3]) - (py + b[2]).max(ty + t[2]), self.speed);
+        if speed <= 0.0 {
+            return Push { speed: 0.0, ..self };
+        }
+        let way = if self.way != 0.0 { self.way } else if z0 + z1 >= t0 + t1 { 1.0 } else { -1.0 };
+        Push { moved: self.moved + speed, speed, way }
+    }
+}
+
+/// The push before the attack, along an arc from airborne frame `path_from`: `out[i]` is the push coming into airborne frame
+/// `path_from + i`. Empty if the push isn't modelled.
+fn push_before(kit: &Kit, lr: f32, path: &[(f32, f32)], path_from: u32, path_offset: u32, double_on: u32, target: &Target, out: &mut Vec<Push>) {
+    out.clear();
+    if !kit.jostle.on() || target.jostle.is_empty() {
+        return;
+    }
+    let mut p = Push { moved: kit.jostle.speed_now, speed: kit.jostle.speed_now, way: kit.jostle.way_now };
+    for (i, &(px, py)) in path.iter().enumerate() {
+        out.push(p);
+        let n = path_from + i as u32;
+        let ti = (path_offset + i as u32) as usize - 1;
+        p = p.step(kit.jostle.air(n, double_on), px, py, lr, target, ti);
+    }
 }
 
 /// The hitstun a hitbox gives a target at this percent and weight: Ultimate's knockback formula, with the hit's damage
@@ -187,6 +316,8 @@ pub struct Kit<'a> {
     pub double_after_short: u32,
     pub allow: Jumps,
     pub attack: Move<'a>,
+    /// The partner's jostle boxes, for the push between it and the target (`NO_JOSTLE`: not modelled).
+    pub jostle: Jostle<'a>,
     pub drift: Drift,
     /// An attack starting early in the jump cuts its rise short: `(a, v)` means an attack showing on airborne frame a
     /// rises v on the next frame, then `gravity` less each frame, falling no faster than `fall_cap`. An attack starting
@@ -670,22 +801,41 @@ impl Boxes {
 /// For each airborne frame of `path` (from `path_from`, on offset `path_offset`), how far the partner is from the target for any of
 /// its boxes: what `try_attack` works out first on each frame, before looking at single boxes. NaN where the target isn't there to
 /// hit (past its predicted flight, or landing). With the hop's own heights: not for an attack that cuts a full hop's rise short.
-fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path_offset: u32, target: &Target, out: &mut Vec<f32>) {
+/// How far the furthest a box reaches (`reach`, from the partner at (px, py)) stays from the target on frame `ti`, at least: from the
+/// circle around its real hurtboxes where they're known (`bounds`), else from the guess grown to `HURT_ENVELOPE`. Never more than the
+/// real gap, so a frame it calls out of reach is. The envelope alone missed big fighters: Donkey Kong's hurtboxes reach well past it,
+/// so his frame 6 was skipped as out of reach, and the forward air's sweet spot hit him there, a frame before the late hit planned on
+/// frame 7 with 4.8 to spare (box, 2026-11-15: SSBU Reversing Agent docs/PARTNER_JOSTLE.md).
+fn far_gap(px: f32, py: f32, reach: f32, target: &Target, ti: usize, bounds: &[Option<Bound>]) -> f32 {
+    let (tx, ty) = target.path[ti];
+    match (target.shapes.get(ti), bounds.get(ti).copied().flatten()) {
+        (Some(Some(shape)), _) if shape.is_empty() => f32::MAX,
+        (Some(Some(_)), Some((cx, cy, r))) => {
+            ((px - tx - cx).powi(2) + (py - ty - cy).powi(2)).sqrt() - r - reach - target.grow.max(0.0)
+        }
+        _ => {
+            let hurt = &target.hurt;
+            let wide = Hurt {
+                low: hurt.low.min(HURT_ENVELOPE.low),
+                high: hurt.high.max(HURT_ENVELOPE.high),
+                radius: hurt.radius.max(HURT_ENVELOPE.radius) + target.grow.max(0.0),
+            };
+            gap(px, py, 0.0, (0.0, 0.0, 0.0), reach, tx, ty, &wide)
+        }
+    }
+}
+
+fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path_offset: u32, target: &Target, bounds: &[Option<Bound>],
+             out: &mut Vec<f32>) {
     out.clear();
-    let hurt = &target.hurt;
-    let wide = Hurt {
-        low: hurt.low.min(HURT_ENVELOPE.low),
-        high: hurt.high.max(HURT_ENVELOPE.high),
-        radius: hurt.radius.max(HURT_ENVELOPE.radius) + target.grow.max(0.0),
-    };
     for n in path_from..=kit.hop.len() as u32 {
         let ti = (path_offset + (n - path_from)) as usize - 1;
         if ti >= target.path.len() || target.lands.map_or(false, |l| ti + LAND_MARGIN >= l) {
             out.push(f32::NAN);
             continue;
         }
-        let ((px, py), (tx, ty)) = (path[(n - path_from) as usize], target.path[ti]);
-        out.push(gap(px, py, 0.0, (0.0, 0.0, 0.0), boxes.reach, tx, ty, &wide));
+        let (px, py) = path[(n - path_from) as usize];
+        out.push(far_gap(px, py, boxes.reach, target, ti, bounds));
     }
 }
 
@@ -724,8 +874,8 @@ fn out_of_reach(kit: &Kit, boxes: &Boxes, map: &[f32], path_from: u32, path_offs
 /// One attack starting on airborne frame `attack_on`, with the partner on `path` (airborne frame `path_from` first, on
 /// offset `path_offset`).
 fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from: u32, path_offset: u32, attack_on: u32,
-              target: &Target, bounds: &[Option<Bound>]) -> Trial {
-    let (lands, hurt) = (target.lands, &target.hurt);
+              target: &Target, bounds: &[Option<Bound>], push: &[Push]) -> Trial {
+    let lands = target.lands;
     let mut closest = f32::MAX;
     let mut window_on = u32::MAX;
     // The path has the uncut hop's heights: an early attack changes them.
@@ -734,6 +884,23 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
         let (x, y) = path[(n - path_from) as usize];
         (x, y - kit.hop[n as usize - 1] + hop[n as usize - 1])
     };
+    // The push between the fighters on each attack frame (`Jostle`): carried on from the push coming into the attack, with the
+    // attack's own boxes.
+    let mut shifts = [0.0f32; PUSH_FRAMES];
+    if let Some(&start) = push.get((attack_on - path_from) as usize) {
+        let mut p = start;
+        for k in 1..(boxes.frames.len() as u32).min(PUSH_FRAMES as u32) {
+            let n = attack_on + k - 1;
+            if n >= kit.hop.len() as u32 {
+                break;
+            }
+            shifts[k as usize] = p.shift();
+            let (px, py) = at(n);
+            // A new motion's first frame keeps the pose before it (as the game's collision box does, on the box: 2026-11-15).
+            let b = if k == 1 { kit.jostle.air(n, kit.jostle.double_on) } else { kit.jostle.attack_box(k) };
+            p = p.step(b, px, py, lr, target, (path_offset + (n - path_from)) as usize - 1);
+        }
+    }
     for k in 1..boxes.frames.len() as u32 {
         let on_frame = &boxes.frames[k as usize];
         let n = attack_on + k - 1;
@@ -747,14 +914,9 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
         let landed = |ti: usize| lands.map_or(false, |l| ti + LAND_MARGIN >= l);
         if ti < target.path.len() && !landed(ti) && !on_frame.is_empty() {
             // Too far for any box: skip checking each (most of the search).
-            let ((px, py), (tx, ty)) = (at(n), target.path[ti]);
-            // Known hurtboxes may reach further than the guess: check against the larger of it and the envelope.
-            let wide = Hurt {
-                low: hurt.low.min(HURT_ENVELOPE.low),
-                high: hurt.high.max(HURT_ENVELOPE.high),
-                radius: hurt.radius.max(HURT_ENVELOPE.radius) + target.grow.max(0.0),
-            };
-            let far = gap(px, py, 0.0, (0.0, 0.0, 0.0), boxes.reach, tx, ty, &wide);
+            let (px, py) = at(n);
+            let px = px + shifts[k as usize];
+            let far = far_gap(px, py, boxes.reach, target, ti, bounds);
             if far > 0.0 {
                 window_on = window_on.min(offset);
                 closest = closest.min(far);
@@ -767,6 +929,7 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
         // boxes have higher ids and can't take the hit from it.
         let mut first: Option<(&Hitbox, f32, f32, usize)> = None; // the box, gap, how far the target is past it the way it sends, index
         let (px, py) = at(n);
+        let px = px + shifts[k as usize];
         let mut unwanted_gap = f32::MAX;
         let first_wanted = on_frame.iter().filter(|w| kit.attack.wants(w)).map(|w| w.id).min();
         for b in on_frame.iter() {
@@ -937,6 +1100,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
     // Switch 2, 2026-11-10: 95% of exchanges' slowest plan took 2.2 ms with the short hop and double jump passes, most of it trying
     // attacks with every frame out of reach. The map works that out once a frame of the arc instead of once an attack.
     let mut reach = Vec::new();
+    let mut push = Vec::new();
     let boxes = Boxes::new(kit);
     let bounds: Vec<Option<Bound>> = target.shapes.iter().map(|s| s.as_deref().map(bound)).collect();
     let earliest = earliest.max(1);
@@ -1080,13 +1244,15 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                 hop: if double_on > 0 { &heights } else { base },
                 cut_rise: if short || double_on > 0 { &[] } else { kit.cut_rise },
                 first_attack,
+                jostle: Jostle { double_on, ..kit.jostle },
                 ..*kit
             };
             let kit = &vk;
             arc(kit, arc_x, arc_vx, from, base_y, before, stick, stick_from, double_on, &mut path);
             cost.arcs[pi] += 1;
+            push_before(kit, lr, &path, from, path_offset, double_on, target, &mut push);
             if !exhaustive {
-                reach_map(kit, &boxes, &path, from, path_offset, target, &mut reach);
+                reach_map(kit, &boxes, &path, from, path_offset, target, &bounds, &mut reach);
             }
             for attack_on in attack_from.max(from).max(kit.first_attack)..=kit.hop.len() as u32 {
                 if first_box_on(attack_on) > horizon && earliest_window != u32::MAX {
@@ -1100,7 +1266,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                 } else {
                     cost.trials[pi] += 1;
                 }
-                let t = shortcut.unwrap_or_else(|| try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, target, &bounds));
+                let t = shortcut.unwrap_or_else(|| try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, target, &bounds, &push));
                 let candidate = |hit_on, hit_frame, margin| Plan {
                     jump_on, run, short, double_on, stick, attack_on, hit_on, hit_frame, margin, robust: false, deep: false, sling,
                 };
@@ -1120,7 +1286,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                             Some((b, _)) => rank(q).partial_cmp(&rank(&b)) == Some(core::cmp::Ordering::Less),
                         };
                         let good_with = |hurt: Hurt, grow: f32| {
-                            let t = try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, &Target { hurt, grow, ..*target }, &bounds);
+                            let t = try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, &Target { hurt, grow, ..*target }, &bounds, &push);
                             matches!(t.hit, Some((_, _, _, Hit::Good)))
                         };
                         let p = candidate(hit_on, hit_frame, margin);
@@ -1215,7 +1381,7 @@ mod tests {
     }
 
     fn at(path: &[(f32, f32)], lands: Option<usize>) -> Target<'_> {
-        Target { path, lands, you_x: -1000.0, stun: &[], percent: 40.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0 }
+        Target { path, lands, you_x: -1000.0, stun: &[], percent: 40.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0, jostle: &[] }
     }
 
     #[test]

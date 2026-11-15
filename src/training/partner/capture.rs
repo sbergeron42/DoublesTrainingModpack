@@ -105,6 +105,71 @@ unsafe fn hurt_lines(boma: &mut BattleObjectModuleAccessor, frame: u32, entry: i
     ));
 }
 
+/// Every fighter's jostle box this frame as the game holds it: a `J` line. The area module (accessor + 0xc0) works it out
+/// (13.0.5 `FUN_71006b4e80`): its collision shape's box (`shape`, two corners at +0x40 and +0x50 of the object at +0x28 of the
+/// container) widened by the fighter's jostle_front ahead and jostle_back behind, times its scale, written as two corners at +0x40 and
+/// +0x50 (and an offset pair at +0x60, +0x68) of the object at +0x98 (`area`). Logged raw, to check that reading against the
+/// fighters' positions. Feature `partner_jostle`.
+#[cfg(feature = "partner_jostle")]
+unsafe fn jostle_line(boma: &mut BattleObjectModuleAccessor, frame: u32, entry: i32) {
+    let read_ptr = |p: *const u8, off: usize| -> *const u8 { if p.is_null() { p } else { *(p.add(off) as *const *const u8) } };
+    let module = read_ptr(boma as *const _ as *const u8, 0xc0);
+    let container = read_ptr(read_ptr(module, 0x18), 0x18);
+    let (shape, area) = (read_ptr(container, 0x28), read_ptr(container, 0x98));
+    if shape.is_null() || area.is_null() {
+        rep::note(format!("J f={} e={} missing module={} container={}", frame, entry, !module.is_null(), !container.is_null()));
+        return;
+    }
+    let floats = |p: *const u8, off: usize, n: usize| -> String {
+        (0..n).map(|i| format!("{:.4}", *(p.add(off + 4 * i) as *const f32))).collect::<Vec<_>>().join(",")
+    };
+    // The jostle manager's entry for this fighter (13.0.5 `FUN_7100475c00`, `FUN_71004761a0`): it starts with the area object's
+    // pointer. Looked for in the jostle module (accessor + 0x118), in it or one pointer away: its push (+0x10), push speed (+0x1c),
+    // overlap (+0x20) and the rest to +0x60, and its push table (the object at +8: by ground/air pair, then step and cap).
+    let jostle_module = read_ptr(boma as *const _ as *const u8, 0x118);
+    let mut slot: (*const u8, i64) = (core::ptr::null(), -1);
+    if !jostle_module.is_null() {
+        for off in (0..0x400usize).step_by(8) {
+            let p = *(jostle_module.add(off) as *const *const u8);
+            if p == area {
+                slot = (jostle_module.add(off), off as i64);
+                break;
+            }
+            if (p as usize) > 0x1000 && (p as usize) % 8 == 0 && *(p as *const *const u8) == area {
+                slot = (p, 0x10000 + off as i64);
+                break;
+            }
+        }
+    }
+    let (entry_text, table_text) = if slot.0.is_null() {
+        (String::from("-"), String::from("-"))
+    } else {
+        let table = read_ptr(slot.0, 8);
+        (floats(slot.0, 0x10, 20), if table.is_null() { String::from("-") } else { floats(table, 0, 8) })
+    };
+    rep::note(format!(
+        "JE f={} e={} at={:#x} entry={} table={}",
+        frame, entry, slot.1, entry_text, table_text
+    ));
+    rep::note(format!(
+        "J f={} e={} x={:.4} y={:.4} lr={} s={} m={:#x} mf={:.4} on={} area={} aoff={} shape={} soff={} sflag={}",
+        frame,
+        entry,
+        PostureModule::pos_x(boma),
+        PostureModule::pos_y(boma),
+        PostureModule::lr(boma),
+        StatusModule::status_kind(boma),
+        MotionModule::motion_kind(boma),
+        MotionModule::frame(boma),
+        *(module.add(0x54) as *const i32),
+        floats(area, 0x40, 8),
+        floats(area, 0x60, 4),
+        floats(shape, 0x40, 8),
+        floats(shape, 0x60, 4),
+        *shape.add(0x21),
+    ));
+}
+
 /// From the fighter hook, while the drill log is on: the partner's hitboxes this frame.
 pub unsafe fn on_fighter_hook(boma: &mut BattleObjectModuleAccessor) {
     if !rep::logging() {
@@ -119,6 +184,8 @@ pub unsafe fn on_fighter_hook(boma: &mut BattleObjectModuleAccessor) {
     if LAST_FRAME[entry as usize].swap(frame, Relaxed) == frame {
         return;
     }
+    #[cfg(feature = "partner_jostle")]
+    jostle_line(boma, frame, entry);
     if !owns(entry) {
         #[cfg(feature = "partner_hurt3d")]
         hurt_lines(boma, frame, entry);

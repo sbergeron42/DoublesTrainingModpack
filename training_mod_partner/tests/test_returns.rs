@@ -41,6 +41,7 @@ impl Flight {
             shapes: &[],
             hurt: DEFAULT_HURT,
             grow: 0.0,
+            jostle: &[],
         }
     }
 }
@@ -474,7 +475,7 @@ fn the_slingshot_leaves_the_ground_as_logged() {
 fn only_a_slingshot_reaches_a_target_far_behind_her_back() {
     use training_mod_partner::plan::{Kit, Partner};
     let path: Vec<(f32, f32)> = vec![(60.0, 10.0); 150];
-    let target = Target { path: &path, lands: Some(40), you_x: 300.0, stun: &[], percent: 50.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0 };
+    let target = Target { path: &path, lands: Some(40), you_x: 300.0, stun: &[], percent: 50.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0, jostle: &[] };
     // Facing +x now; the back air needs her facing -x (`turning`), sending +x, toward you.
     let partner = Partner::Moving { x: 0.0, y: 0.01, vx: 0.0, turning: true, run_room: f32::MAX };
     let off = Kit { attack: BAIR_LATE, ..ZELDA_KIT };
@@ -504,7 +505,7 @@ fn slingshot_reach() {
         let mut line = format!("PROBE lands {lands}:");
         for d in (30..=110).step_by(5) {
             let path: Vec<(f32, f32)> = vec![(d as f32, 10.0); 150];
-            let t = Target { path: &path, lands: Some(lands), you_x: 300.0, stun: &[], percent: 50.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0 };
+            let t = Target { path: &path, lands: Some(lands), you_x: 300.0, stun: &[], percent: 50.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0, jostle: &[] };
             let a = plan(&off, partner, -1.0, &t, 1).map_or(false, |p| p.miss.is_none());
             let b = plan(&on, partner, -1.0, &t, 1).map(|p| (p.miss.is_none(), p.plan.sling));
             line += &format!(" {d}:{}{}", if a { "A" } else { "-" }, match b { Some((true, s)) if s > 0 => "S", Some((true, _)) => "a", _ => "-" });

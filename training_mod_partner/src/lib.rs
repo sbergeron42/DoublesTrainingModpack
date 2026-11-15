@@ -9,4 +9,5 @@ pub mod plan;
 pub mod predict;
 pub mod specials;
 pub mod zelda;
+pub mod zelda_jostle_data;
 pub mod zelda_specials_data;

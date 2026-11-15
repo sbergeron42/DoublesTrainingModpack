@@ -88,7 +88,7 @@ fn still_target(x: f32, y: f32, frames: usize) -> Vec<(f32, f32)> {
 }
 
 fn target(path: &[(f32, f32)]) -> Target<'_> {
-    Target { path, lands: None, you_x: 200.0, stun: &[], percent: 50.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0 }
+    Target { path, lands: None, you_x: 200.0, stun: &[], percent: 50.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0, jostle: &[] }
 }
 
 #[test]
@@ -160,6 +160,7 @@ mod falcon {
                 shapes: &[],
                 hurt: DEFAULT_HURT,
                 grow: 0.0,
+                jostle: &[],
             }
         }
     }

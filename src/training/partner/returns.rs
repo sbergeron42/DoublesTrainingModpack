@@ -46,7 +46,7 @@ use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
 use training_mod_partner::plan::{
-    fall_step, plan_costed, plan_on, with_double, Capsule, Cost, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
+    fall_step, plan_costed, plan_on, with_double, Capsule, Cost, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
 use training_mod_partner::kit::{kit_file, Aerial, FighterKit, Hit};
@@ -57,6 +57,7 @@ use training_mod_partner::specials::{plan_best_air, plan_best_moving, plan_best_
     hit_name, last_box_on, plan_best, plan_dins, plan_farores, plan_nayru, plan_phantom, Special, SpecialPlan, FW_STICK_UNTIL,
 };
 use training_mod_partner::zelda::*;
+use training_mod_partner::zelda_jostle_data::*;
 use training_mod_sync::*;
 
 use crate::common::consts::*;
@@ -145,6 +146,28 @@ const NO_HIT: Hit = Hit {
 };
 
 /// The planner's kit from the partner's kit file, before the rep's move and jumps are set.
+/// Zelda's jostle box table for the motion she's in, if it's a jump, a double jump or a fall (empty otherwise: no push modelled).
+fn air_jostle_table(motion: u64) -> &'static [[f32; 4]] {
+    if motion == hash40("jump_f") {
+        &ZELDA_JOSTLE_JUMP_F
+    } else if motion == hash40("jump_b") {
+        &ZELDA_JOSTLE_JUMP_B
+    } else if motion == hash40("jump_aerial_f") {
+        &ZELDA_JOSTLE_DOUBLE_F
+    } else if motion == hash40("jump_aerial_b") {
+        &ZELDA_JOSTLE_DOUBLE_B
+    } else if motion == hash40("fall") {
+        &ZELDA_JOSTLE_FALL
+    } else if motion == hash40("fall_aerial") {
+        &ZELDA_JOSTLE_FALL_AERIAL
+    } else {
+        &[]
+    }
+}
+
+/// A move against her speed smaller than this isn't a push (rounding).
+const PUSH_SEEN: f32 = 0.02;
+
 fn base_kit() -> Kit<'static> {
     let kit: &'static FighterKit = &PARTNER_KIT;
     kit.kit(NO_MOVE, &ZELDA_KIT)
@@ -240,6 +263,15 @@ struct Rep {
     stun: Vec<f32>,
     // Its real hurtboxes on the same frames, where remembered for the animation it's in (`hurt`), and that animation.
     shapes: Vec<Option<Vec<Capsule>>>,
+    // Its jostle box on the same frames, from its hurtbox file (the push between it and the partner: `plan::Jostle`).
+    jostle: Vec<Option<[f32; 4]>>,
+    // Zelda's jostle box table for the motion she's in when she plans in the air, and that motion's frame then.
+    air_jostle: &'static [[f32; 4]],
+    air_jostle_frame: f32,
+    // Her position last frame, and the push she got coming into this frame (how far she moved against her speed) and which way:
+    // what the plan starts the push from.
+    push_x: Option<f32>,
+    push_now: (f32, f32),
     // Where they came from: "file", "memory", or "" before the launch is final.
     shapes_from: &'static str,
     target_motion: u64,
@@ -288,6 +320,9 @@ struct Rep {
     // would have been).
     fan_hit: u32,
     fan: Vec<FanFlight>,
+    // The target's hurtboxes and jostle boxes on the fan's frames, from its hurtbox file (its pose doesn't depend on the DI).
+    fan_shapes: Vec<Option<Vec<Capsule>>>,
+    fan_jostle: Vec<Option<[f32; 4]>>,
     hitlag_read: i64,
     hitlag_end: Option<u32>,
     fan_checks: u32,
@@ -374,6 +409,11 @@ impl Rep {
             path: Vec::new(),
             stun: Vec::new(),
             shapes: Vec::new(),
+            jostle: Vec::new(),
+            air_jostle: &[],
+            air_jostle_frame: 0.0,
+            push_x: None,
+            push_now: (0.0, 0.0),
             shapes_from: "",
             target_motion: 0,
             scratch: Vec::new(),
@@ -409,6 +449,8 @@ impl Rep {
             replan_tick: 0,
             fan_hit: 0,
             fan: Vec::new(),
+            fan_shapes: Vec::new(),
+            fan_jostle: Vec::new(),
             hitlag_read: -1,
             hitlag_end: None,
             fan_checks: 0,
@@ -451,13 +493,29 @@ impl Rep {
     /// after a double jump the attack comes after it.
     fn kit(&self) -> Kit<'_> {
         let (allow, attack, base) = (self.jumps, self.attack, base_kit());
+        let jostle = self.jostle_kit();
         if self.short || self.double_on > 0 {
             let first_attack = if self.from_air { 1 } else if self.short { base.short_first_attack } else { base.first_attack };
-            Kit { hop: &self.hop_table, cut_rise: &[], first_attack: first_attack.max(self.double_on + 1), allow, attack, ..base }
+            Kit { hop: &self.hop_table, cut_rise: &[], first_attack: first_attack.max(self.double_on + 1), allow, attack, jostle, ..base }
         } else if self.from_air {
-            Kit { hop: &self.air_hop, cut_rise: &[], first_attack: 1, allow, attack, ..base }
+            Kit { hop: &self.air_hop, cut_rise: &[], first_attack: 1, allow, attack, jostle, ..base }
         } else {
-            Kit { allow, attack, ..base }
+            Kit { allow, attack, jostle, ..base }
+        }
+    }
+
+    /// Her jostle boxes for this plan (the push between her and the target, `plan::Jostle`): the chosen aerial's, and her jump's
+    /// from the frame she leaves the ground; once her double jump has been pressed, its own from the frame it shows; planning in the
+    /// air, the motion she was in then, from its frame then.
+    fn jostle_kit(&self) -> Jostle<'static> {
+        let (speed_now, way_now) = self.push_now;
+        let base = Jostle { attack: attack_jostle(self.chosen.aerial), speed_now, way_now, ..ZELDA_JOSTLE };
+        if self.double_on > 0 {
+            Jostle { jump: &ZELDA_JOSTLE_DOUBLE_F, jump_from: 1.0 - self.double_on as f32, ..base }
+        } else if self.from_air {
+            Jostle { jump: self.air_jostle, jump_from: self.air_jostle_frame, ..base }
+        } else {
+            base
         }
     }
 
@@ -491,10 +549,12 @@ impl Rep {
         in_stun.min(until_landing) as u32
     }
 
-    /// DI flight `k` from `now` on, as `target_from`: before the launch is final, without the remembered hurtboxes.
+    /// DI flight `k` from `now` on, as `target_from`: before the launch is final, with the hurtboxes from the target's file (none
+    /// remembered ones: those are only for the flight it really takes).
     fn fan_target(&self, k: usize, now: u32) -> Target<'_> {
         let f = &self.fan[k];
         let shift = (now.saturating_sub(self.fan_hit) as usize).min(f.path.len());
+        let (shapes, jostle) = (&self.fan_shapes[shift.min(self.fan_shapes.len())..], &self.fan_jostle[shift.min(self.fan_jostle.len())..]);
         Target {
             path: &f.path[shift..],
             lands: f.lands.map(|l| l.saturating_sub(shift)),
@@ -502,9 +562,10 @@ impl Rep {
             stun: &f.stun[shift..],
             percent: self.target_percent,
             weight: self.target_weight,
-            shapes: &[],
+            shapes,
             hurt: DEFAULT_HURT,
             grow: 0.0,
+            jostle,
         }
     }
 
@@ -521,6 +582,7 @@ impl Rep {
             shapes: &self.shapes[shift.min(self.shapes.len())..],
             hurt: DEFAULT_HURT,
             grow: 0.0,
+            jostle: &self.jostle[shift.min(self.jostle.len())..],
         }
     }
 }
@@ -593,6 +655,8 @@ pub fn begin() {
     if let Ok(mut r) = REP.lock() {
         let (mut path, mut stun) = (core::mem::take(&mut r.path), core::mem::take(&mut r.stun));
         let (mut shapes, scratch) = (core::mem::take(&mut r.shapes), core::mem::take(&mut r.scratch));
+        let mut jostle = core::mem::take(&mut r.jostle);
+        jostle.clear();
         let (air_hop, hop_table) = (core::mem::take(&mut r.air_hop), core::mem::take(&mut r.hop_table));
         shapes.clear();
         path.clear();
@@ -601,6 +665,7 @@ pub fn begin() {
         r.path = path;
         r.stun = stun;
         r.shapes = shapes;
+        r.jostle = jostle;
         r.scratch = scratch;
         r.air_hop = air_hop;
         r.hop_table = hop_table;
@@ -703,6 +768,8 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
         r.contact = Some(now);
         r.launch_final = None;
         r.fan.clear();
+        r.fan_shapes.clear();
+        r.fan_jostle.clear();
         r.fan_checks = 0;
         r.fan_last = [b'-'; 9];
         r.hitlag_end = None;
@@ -753,6 +820,20 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
                 _ => None,
             };
             r.fan.push(f);
+        }
+        // Its hurtboxes on those frames from its hurtbox file: the guess stood in before, and against a small target (Squirtle on the
+        // box, 2026-11-15) the early jump it chose couldn't reach once the real hurtboxes were planned against (12 of 30 out of reach).
+        let len = r.fan.iter().map(|f| f.path.len()).max().unwrap_or(0);
+        let rr: &mut Rep = &mut r;
+        if hurt::ahead_from(boma, len, hold as usize, &mut rr.fan_shapes, &mut rr.fan_jostle) == hurt::Source::File {
+            if let Some(last) = rr.fan_shapes.iter().rposition(|s| s.is_some()) {
+                for s in rr.fan_shapes.iter_mut().skip(last + 1) {
+                    *s = Some(Vec::new());
+                }
+            }
+        } else {
+            rr.fan_shapes.clear();
+            rr.fan_jostle.clear();
         }
         r.fan_us = us_since(start);
     }
@@ -811,7 +892,8 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
         // at the animation's end. Past it the target changes animation into one the file doesn't have: with hurtboxes from a file,
         // those frames count as out of reach (an empty shape) instead of the guess, which reached 4 above a real Mario there and
         // planned 30 slingshots that all missed. Remembered hurtboxes keep the guess where none was seen, as before.
-        let source = hurt::ahead(boma, r.path.len(), &mut r.shapes);
+        let rr: &mut Rep = &mut r;
+        let source = hurt::ahead(boma, rr.path.len(), &mut rr.shapes, &mut rr.jostle);
         r.shapes_from = source.name();
         if source == hurt::Source::File {
             if let Some(last) = r.shapes.iter().rposition(|s| s.is_some()) {
@@ -1002,6 +1084,8 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     let air_from = if start == Start::Air {
         fall_ahead(r, boma, x, y, vx, vy);
         r.from_air = true;
+        r.air_jostle = air_jostle_table(MotionModule::motion_kind(boma));
+        r.air_jostle_frame = MotionModule::frame(boma);
         let double_from = r.double_from(boma);
         Some(Partner::Airborne { x, vx, airborne: 1, base_y: y, stick_now: stick_sign(boma), attacking_since: None, double_from, double_near: 0 })
     } else {
@@ -1681,6 +1765,13 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         }
         return None;
     }
+
+    // The push she got coming into this frame: how far she moved against her speed (the push between fighters, `plan::Jostle`;
+    // the drill log's vx is this speed, and moving by it is exact out of a push).
+    let speed = KineticModule::get_sum_speed_x(boma, *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN);
+    let pushed = r.push_x.map_or(0.0, |was| x - was - speed);
+    r.push_now = if pushed.abs() > PUSH_SEEN { (pushed.abs(), pushed.signum()) } else { (0.0, 0.0) };
+    r.push_x = Some(x);
 
     // Between the double jump's press and its first frame the plan stays as it is: planned again from here, the next frame would
     // be the double jump's, which sets the speed across, and a plan from the air doesn't know of one already pressed.

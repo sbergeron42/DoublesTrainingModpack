@@ -37,6 +37,7 @@ impl Flight {
             shapes: &[],
             hurt: DEFAULT_HURT,
             grow: 0.0,
+            jostle: &[],
         }
     }
 

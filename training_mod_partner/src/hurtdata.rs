@@ -54,6 +54,11 @@ pub struct FighterHurt {
     pub parents: Vec<i16>,
     pub boxes: Vec<HurtBox>,
     pub animations: Vec<Animation>,
+    /// Its jostle box's bones (vl.prc jostle_map_coll_data: a bone and an offset on it), and jostle_front and jostle_back
+    /// (fighter_param.prc), from a version 2 file; empty in a version 1 file.
+    pub jostle_points: Vec<(usize, [f32; 3])>,
+    pub jostle_front: f32,
+    pub jostle_back: f32,
 }
 
 struct Reader<'a> {
@@ -92,7 +97,11 @@ impl FighterHurt {
     /// Reads a file. None if it isn't one, or is cut short.
     pub fn parse(data: &[u8]) -> Option<FighterHurt> {
         let mut r = Reader { data, at: 0 };
-        if &r.take::<4>()? != b"HURT" || r.u16()? != 1 {
+        if &r.take::<4>()? != b"HURT" {
+            return None;
+        }
+        let version = r.u16()?;
+        if !(1..=2).contains(&version) {
             return None;
         }
         let kind = r.i16()? as i32;
@@ -129,7 +138,22 @@ impl FighterHurt {
             }
             out_anims.push(Animation { motion, frames, data });
         }
-        Some(FighterHurt { kind, scale, parents, boxes: out_boxes, animations: out_anims })
+        let (mut jostle_points, mut jostle_front, mut jostle_back) = (Vec::new(), 0.0, 0.0);
+        if version >= 2 {
+            let n = r.u16()? as usize;
+            r.u16()?;
+            for _ in 0..n {
+                let bone = r.u16()? as usize;
+                r.u16()?;
+                if bone >= bones {
+                    return None;
+                }
+                jostle_points.push((bone, r.f32s::<3>()?));
+            }
+            jostle_front = r.f32()?;
+            jostle_back = r.f32()?;
+        }
+        Some(FighterHurt { kind, scale, parents, boxes: out_boxes, animations: out_anims, jostle_points, jostle_front, jostle_back })
     }
 
     /// The built-in file for this fighter kind, if there is one.
@@ -145,6 +169,13 @@ impl FighterHurt {
     /// to the fighter's position, for facing `lr` and an extra size `size` (the game's own, 1 unless something has grown or shrunk
     /// it). False, with `out` empty, if the motion isn't in the file or the frame is past its end.
     pub fn capsules(&self, motion: u64, frame: f32, lr: f32, size: f32, out: &mut Vec<Capsule>) -> bool {
+        self.pose(motion, frame, lr, size, out, None)
+    }
+
+    /// `capsules`, and the fighter's jostle box at that frame into `jostle` (if asked for, and the file has it): (left, right,
+    /// bottom, top) from its position in the world, the box around its jostle bones widened by jostle_front ahead and jostle_back
+    /// behind (13.0.5 `FUN_71006b4e80`, the push between fighters: `plan::Jostle`).
+    pub fn pose(&self, motion: u64, frame: f32, lr: f32, size: f32, out: &mut Vec<Capsule>, jostle: Option<&mut Option<[f32; 4]>>) -> bool {
         out.clear();
         let Some(anim) = self.animation(motion) else { return false };
         if !(0.0..=(anim.frames - 1) as f32).contains(&frame) {
@@ -170,6 +201,28 @@ impl FighterHurt {
             // The world's depth is minus the model's x, facing either way (Switch 1, 2026-11-14: to 0.0001 against the hit module's
             // own capsules, facing left and right).
             out.push(Capsule { ax: lr * a[2] * s, ay: a[1] * s, bx: lr * b[2] * s, by: b[1] * s, r: hb.r * s, az: -a[0] * s, bz: -b[0] * s });
+        }
+        if let Some(j) = jostle {
+            *j = None;
+            if !self.jostle_points.is_empty() {
+                let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                for (bone, offset) in &self.jostle_points {
+                    let p = point(offset, &world[*bone]);
+                    let (x, y) = (lr * p[2] * s, p[1] * s);
+                    x0 = x0.min(x);
+                    x1 = x1.max(x);
+                    y0 = y0.min(y);
+                    y1 = y1.max(y);
+                }
+                // The collision box: the bones' box, but never less than JOSTLE_MIN_HALF either side of the position, from the position
+                // up to the bones' top (against the game's own boxes on the box, 2026-11-15); then jostle_front ahead, jostle_back behind.
+                let half = crate::plan::JOSTLE_MIN_HALF * size;
+                let (x0, x1) = (x0.min(-half), x1.max(half));
+                let _ = y0;
+                let (ahead, behind) = (self.jostle_front * size, self.jostle_back * size);
+                let (left, right) = if lr > 0.0 { (behind, ahead) } else { (ahead, behind) };
+                *j = Some([x0 - left, x1 + right, 0.0, y1]);
+            }
         }
         true
     }
