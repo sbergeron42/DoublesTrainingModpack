@@ -1372,7 +1372,11 @@ unsafe fn hold(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, sta
     }
     let airborne = StatusModule::situation_kind(boma) != *SITUATION_KIND_GROUND;
     // In the air it can't turn around, so facing the wrong way for every move allowed won't change there.
-    if !in_time || is_in_hitstun(boma) || (airborne && wrong_round) || !(free_on_ground(status) || free_in_air(status) || ends_soon(status)) {
+    if !in_time
+        || is_in_hitstun(boma)
+        || (airborne && wrong_round)
+        || !(free_on_ground(status) || free_in_air(status) || ends_soon(status) || winds_down(status))
+    {
         let_go(r, now);
         return;
     }
@@ -1426,6 +1430,21 @@ fn free_in_air(status: i32) -> bool {
 
 /// Whether a status ends by itself soon enough to wait out: normal attacks, landings, dodges, shield and a jump's squat. Not specials,
 /// which can run long and change with what it holds, and not grabs, where stopping its AI would leave it holding someone.
+/// A dash or a run: held with the stick let go, it brakes to a stand, and the return starts from there (not from the run itself,
+/// whose brake isn't modelled). Its CPU AI had Mario running at the hit in 48 of 240 box reps, where it used to be let go for the
+/// whole exchange (SSBU Reversing Agent docs/PARTNER_CAST.md).
+fn winds_down(status: i32) -> bool {
+    [
+        *FIGHTER_STATUS_KIND_DASH,
+        *FIGHTER_STATUS_KIND_RUN,
+        *FIGHTER_STATUS_KIND_RUN_BRAKE,
+        *FIGHTER_STATUS_KIND_TURN_DASH,
+        *FIGHTER_STATUS_KIND_TURN_RUN,
+        *FIGHTER_STATUS_KIND_TURN_RUN_BRAKE,
+    ]
+    .contains(&status)
+}
+
 fn ends_soon(status: i32) -> bool {
     (*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_AIR).contains(&status)
         || [
