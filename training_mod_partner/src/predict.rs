@@ -10,7 +10,8 @@
 //! - **The launch speed-up:** with more than 30 frames of hitstun H, the start of a launch runs faster. Each frame
 //!   counts as `factor` frames. The factor starts at M = min(1 + 0.1 (H - 30), 6), shrinks by r = 1 - M / (0.7 H)
 //!   each frame, and stops once hitstun left is 30 or less or it would drop below 1. Hitstun runs down by the factor
-//!   too. A sped-up frame moves as whole frames then the fractional rest, each at the speeds of its own end.
+//!   too. A sped-up frame moves as whole frames, each at the speeds of its own end, then the fractional rest: by the rest times
+//!   the speeds a whole frame would give, keeping only the rest of that change.
 //! - **Jostle:** a hit at close range leaves its target overlapping the attacker, and the jostle energy pushes it (1.05
 //!   a frame after Zelda's forward tilt). Once out of hitlag that speed drops by 0.145 a frame down to 0.1944, then by
 //!   0.045 a frame to zero. It isn't sped up, and each frame moves by its new value. Measured from one hit geometry.
@@ -89,6 +90,14 @@ pub fn speed_up_ratio(max: f32, hitstun: f32) -> f32 {
     }
 }
 
+/// `t` frames of the launch speed's decay along its direction and the fall speed's gravity (or easing back to the cap).
+fn step_speeds(lx: f32, ly: f32, fall: f32, t: f32, gravity: f32, cap: f32, ease: f32) -> (f32, f32, f32) {
+    let speed = (lx * lx + ly * ly).sqrt();
+    let kept = if speed > 0.0 { (speed - LAUNCH_DECAY * t).max(0.0) / speed } else { 1.0 };
+    let fall = if fall < -cap { (fall + ease * t).min(-cap) } else { (fall - gravity * t).max(-cap) };
+    (lx * kept, ly * kept, fall)
+}
+
 /// One frame of the jostle speed's drop, for one axis.
 pub fn jostle_step(v: f32) -> f32 {
     let a = v.abs();
@@ -116,24 +125,19 @@ pub fn predict(launch: &Launch, max_frames: usize, mut ground: impl FnMut(Point,
         let from = Point { x, y };
         let whole = k as u32;
         let rest = k - whole as f32;
-        for part in 0..=whole {
-            let t = if part < whole { 1.0 } else { rest };
-            if t <= 1e-6 {
-                continue;
-            }
-            let speed = (lx * lx + ly * ly).sqrt();
-            if speed > 0.0 {
-                let kept = (speed - LAUNCH_DECAY * t).max(0.0) / speed;
-                lx *= kept;
-                ly *= kept;
-            }
-            fall = if fall < -cap {
-                (fall + launch.ease * t).min(-cap)
-            } else {
-                (fall - gravity * t).max(-cap)
-            };
-            x += t * lx;
-            y += t * (ly + fall);
+        for _ in 0..whole {
+            (lx, ly, fall) = step_speeds(lx, ly, fall, 1.0, gravity, cap, launch.ease);
+            x += lx;
+            y += ly + fall;
+        }
+        // The rest of a sped-up frame moves by `rest` times the speeds a whole frame's change would give, and keeps only `rest` of
+        // that change (box, 2026-11-15: to 0.0002 a frame against the game over 26 runs' flights, factors 1.3 to 2.04; sub-steps
+        // of the rest were off by up to 0.064 a frame).
+        if rest > 1e-6 {
+            let (whole_x, whole_y, whole_fall) = step_speeds(lx, ly, fall, 1.0, gravity, cap, launch.ease);
+            x += rest * whole_x;
+            y += rest * (whole_y + whole_fall);
+            (lx, ly, fall) = step_speeds(lx, ly, fall, rest, gravity, cap, launch.ease);
         }
         jx = jostle_step(jx);
         jy = jostle_step(jy);
@@ -152,6 +156,36 @@ pub fn predict(launch: &Launch, max_frames: usize, mut ground: impl FnMut(Point,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sped-up flight against the game: box run `push3-krool` (2026-11-15), K. Rool, no jostle, its plan's P line at f=1315.
+    /// Every frame to 0.001 (sub-stepping the rest of a sped-up frame was 0.034 off in y on the first).
+    #[test]
+    fn sped_up_frames_match_the_game() {
+        let launch = Launch {
+            x: 17.5886,
+            y: 2.9030,
+            launch_x: 2.1694,
+            launch_y: 1.8405,
+            fall: -0.1785,
+            gravity: 0.105,
+            fall_cap: 1.7,
+            ease: 0.008,
+            gravity_after: 0.105,
+            fall_cap_after: 1.7,
+            speed_up: 1.58842,
+            speed_up_max: 1.7,
+            hitstun: 37.0,
+            hitstun_left: 33.712,
+            jostle_x: 0.0,
+            jostle_y: 0.0,
+        };
+        let game = [(20.9499, 5.2425), (24.0014, 7.1122), (26.7751, 8.5843), (29.2994, 9.7208), (31.2061, 10.4506), (33.0739, 11.0424),
+                    (34.9028, 11.4963), (36.6928, 11.8121)];
+        let flight = predict(&launch, game.len(), |_, _| None);
+        for (i, (f, (gx, gy))) in flight.frames.iter().zip(game).enumerate() {
+            assert!((f.x - gx).abs() < 1e-3 && (f.y - gy).abs() < 1e-3, "frame {}: {:.4},{:.4} against {gx},{gy}", i + 1, f.x, f.y);
+        }
+    }
 
     fn still(x: f32, y: f32) -> Launch {
         Launch {
