@@ -207,7 +207,7 @@ impl FighterHurt {
             let (a, b) = (point(&hb.a, &world[hb.bone]), point(&hb.b, &world[hb.bone]));
             // The world's depth is minus the model's x, facing either way (Switch 1, 2026-11-14: to 0.0001 against the hit module's
             // own capsules, facing left and right).
-            out.push(Capsule { ax: lr * a[2] * s, ay: a[1] * s, bx: lr * b[2] * s, by: b[1] * s, r: hb.r * s, az: -a[0] * s, bz: -b[0] * s });
+            out.push(Capsule { ax: lr * a[2] * s, ay: a[1] * s, bx: lr * b[2] * s, by: b[1] * s, r: hb.r * s * bone_scale(&world[hb.bone]), az: -a[0] * s, bz: -b[0] * s });
         }
         if let Some(j) = jostle {
             *j = None;
@@ -274,6 +274,14 @@ fn mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
         }
     }
     m
+}
+
+/// A bone's scale in the world: the smallest of its three axes' lengths. The game sizes a hurtbox by its bone's scale (13.0.5: the
+/// shape's +0x100, its bone's axis lengths, times the radius); a uniform scale is exact, and a non-uniform one gives a radius that
+/// depends on direction, between the smallest and largest (`collision_shape_test_nonuniform`), so the smallest never overstates
+/// it. Launch animations scale some bones: Ivysaur's part 7 down to 0.71, legs up to 1.33 (2026-11-15).
+fn bone_scale(m: &[[f32; 4]; 4]) -> f32 {
+    (0..3).map(|r| (m[r][0] * m[r][0] + m[r][1] * m[r][1] + m[r][2] * m[r][2]).sqrt()).fold(f32::MAX, f32::min)
 }
 
 fn point(p: &[f32; 3], m: &[[f32; 4]; 4]) -> [f32; 3] {
