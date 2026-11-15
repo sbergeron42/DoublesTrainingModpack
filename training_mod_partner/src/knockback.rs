@@ -88,8 +88,8 @@ pub fn knockback(b: &HitBox, s: &HitState, t: &Target) -> f32 {
     ((inner * b.kbg / 100.0 + b.bkb) * rage(s.attacker_percent)).min(COMMON.reaction_max)
 }
 
-/// The game's 361 code (13.0.5 `0x7100405f10`) takes a lowest angle and an angle added to the line; both of its callers pass 0
-/// and 1.0 (`fmov s5,wzr` and `fmov s7,1.0`).
+/// The game's 361 code (13.0.5 `0x7100405f10`) takes a lowest angle and an angle added to the line; the fighters' paths pass 0
+/// and 1.0 (`fmov s5,wzr` and `fmov s7,1.0`). Only Adventure enemies use a table of their own.
 const GROUND_361_MIN: f32 = 0.0;
 const GROUND_361_ADD: f32 = 1.0;
 
