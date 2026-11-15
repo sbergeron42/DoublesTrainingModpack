@@ -901,6 +901,10 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
             p = p.step(b, px, py, lr, target, (path_offset + (n - path_from)) as usize - 1);
         }
     }
+    // How far the unwanted boxes stayed clear on the frames before the one that hits: a near miss there counts against the margin
+    // as one on the hit's frame does. Mario's neutral air (box, 2026-11-15, SSBU Reversing Agent docs/PARTNER_CAST.md): its clean
+    // hit on frames 3 to 5 met Donkey Kong before the planned late hit in 4 of 30 reps, every plan at the preferred margin.
+    let mut early_unwanted = f32::MAX;
     for k in 1..boxes.frames.len() as u32 {
         let on_frame = &boxes.frames[k as usize];
         let n = attack_on + k - 1;
@@ -920,6 +924,14 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
             if far > 0.0 {
                 window_on = window_on.min(offset);
                 closest = closest.min(far);
+                // The reach bound is coarse: only within the preferred margin is an unwanted box's own gap worth working out.
+                if far < WANTED_MARGIN {
+                    for b in on_frame.iter().filter(|b| !kit.attack.wants(b)) {
+                        let hx = px + lr * b.forward;
+                        let to = (lr * b.to.0, b.to.1, b.depth.1 - b.depth.0);
+                        early_unwanted = early_unwanted.min(target.gap(ti, hx, py + b.up, b.depth.0, to, b.radius, bounds));
+                    }
+                }
                 continue;
             }
         }
@@ -931,6 +943,7 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
         let (px, py) = at(n);
         let px = px + shifts[k as usize];
         let mut unwanted_gap = f32::MAX;
+        let mut frame_unwanted = f32::MAX;
         let first_wanted = on_frame.iter().filter(|w| kit.attack.wants(w)).map(|w| w.id).min();
         for b in on_frame.iter() {
             any = true;
@@ -942,8 +955,11 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
             let (tx, _) = target.path[ti];
             let hx = px + lr * b.forward;
             let g = target.gap(ti, hx, py + b.up, b.depth.0, (lr * b.to.0, b.to.1, b.depth.1 - b.depth.0), b.radius, bounds);
-            if !kit.attack.wants(b) && first_wanted.map_or(true, |w| b.id < w) {
-                unwanted_gap = unwanted_gap.min(g);
+            if !kit.attack.wants(b) {
+                frame_unwanted = frame_unwanted.min(g);
+                if first_wanted.map_or(true, |w| b.id < w) {
+                    unwanted_gap = unwanted_gap.min(g);
+                }
             }
             closest = closest.min(g);
             if g <= 0.0 && first.map_or(true, |f| b.id < f.0.id) {
@@ -959,6 +975,9 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
         }
         if !any {
             continue;
+        }
+        if first.is_none() {
+            early_unwanted = early_unwanted.min(frame_unwanted);
         }
         if let Some((b, g, ahead, ti)) = first {
             let stun_left = target.stun.get(ti).copied().unwrap_or(0.0);
@@ -977,7 +996,7 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
             } else if ahead <= 0.0 || keeps_launch {
                 (Hit::WrongWay, ahead.min(0.0))
             } else {
-                (Hit::Good, (-g).min(ahead).min(unwanted_gap))
+                (Hit::Good, (-g).min(ahead).min(unwanted_gap).min(early_unwanted))
             };
             return Trial { hit: Some((offset, k, margin, kind)), closest, window_on };
         }
