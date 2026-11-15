@@ -36,7 +36,8 @@
 //! frame order: P1's first, then the CPUs'. With their AI on, the CPUs' order changes from frame to frame, so the partner can
 //! see a launch a frame after it's final. The plan works from the frame it's made on, so that only costs the frame.
 
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering::Relaxed};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -49,7 +50,7 @@ use training_mod_partner::plan::{
     fall_step, plan_costed, plan_on, with_double, Capsule, Cost, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
-use training_mod_partner::kit::{kit_file, Aerial, FighterKit, Hit};
+use training_mod_partner::kit::{generated_kit_file, kit_file, Aerial, FighterKit, Hit, AERIALS, KIT_SD};
 use training_mod_partner::knockback::{hitlag_end_from_hit, DI_FAN};
 use training_mod_partner::predict::{predict, Contact, Point};
 use training_mod_partner::specials::{plan_best_air, plan_best_moving, plan_best_over, plan_best_over_air, plan_best_over_moving, plan_one,
@@ -127,11 +128,110 @@ const FLOOR_REACH: f32 = 150.0;
 const FLOOR_STEP: f32 = 5.0;
 const FLOOR_PROBE: f32 = 6.0;
 
-// The partner's kit, read once from its kit file (one capture pass on the Switch): its jumps, its aerials' boxes and the moves
-// worked out from them. What a pass doesn't measure (the jump squat, ground movement, the double jump's earliest frames and speed
-// across, how an early attack cuts the hop's rise) is still Zelda's, from `zelda.rs`.
-static PARTNER_KIT: Lazy<FighterKit> =
+// Zelda's kit, read once from her kit file (one capture pass on the Switch): her jumps, her aerials' boxes and the moves worked out
+// from them. What a pass doesn't measure (the jump squat, ground movement, the double jump's earliest frames and speed across, how
+// an early attack cuts the hop's rise) is hers from `zelda.rs`.
+static ZELDA_FILE_KIT: Lazy<FighterKit> =
     Lazy::new(|| FighterKit::parse(kit_file("zelda").unwrap_or_default()).expect("the partner's kit file reads"));
+/// Each other fighter kind's kit, read the first time it's asked for (None: no kit file, or one with no moves). Built in for Mario,
+/// Kirby, Fox and Peach, or else on the SD card (`KIT_SD`), worked out from the game's files with their movement (`move` line).
+static KITS: Mutex<BTreeMap<i32, Option<&'static FighterKit>>> = Mutex::new(BTreeMap::new());
+/// The partner's kit while a rep runs (null: Zelda's), and the fighter kind it's for.
+static PARTNER_KIT: AtomicPtr<FighterKit> = AtomicPtr::new(core::ptr::null_mut());
+static PARTNER_KIND: AtomicI32 = AtomicI32::new(-1);
+
+/// A fighter kind's kit, Zelda's from her captured file, any other's from its generated one.
+fn kit_of(kind: i32) -> Option<&'static FighterKit> {
+    if kind == *FIGHTER_KIND_ZELDA {
+        let zelda: &'static FighterKit = &ZELDA_FILE_KIT;
+        return Some(zelda);
+    }
+    let mut kits = KITS.lock().ok()?;
+    *kits.entry(kind).or_insert_with(|| {
+        let text = generated_kit_file(kind).or_else(|| std::fs::read_to_string(format!("{}/{}.kit", KIT_SD, kind)).ok())?;
+        let kit = FighterKit::parse(&text).ok().filter(|k| k.kind == kind && !k.hits.is_empty())?;
+        let kit: &'static FighterKit = Box::leak(Box::new(kit));
+        Some(kit)
+    })
+}
+
+/// From the fighter hook: reads a fighter's kit file the first time the fighter is seen (at the start of a match), so a rep doesn't
+/// read the SD card in a frame it plans in.
+pub unsafe fn warm_kit(boma: &mut BattleObjectModuleAccessor) {
+    let _ = kit_of(app::utility::get_kind(boma));
+}
+
+/// Makes the partner's fighter kind's kit the one planned with. None: no kit for it. Some(true): it changed.
+fn set_partner_kit(kind: i32) -> Option<bool> {
+    if PARTNER_KIND.load(Relaxed) == kind {
+        return Some(false);
+    }
+    let kit = kit_of(kind)?;
+    PARTNER_KIT.store(kit as *const FighterKit as *mut FighterKit, Relaxed);
+    PARTNER_KIND.store(kind, Relaxed);
+    Some(true)
+}
+
+/// The kit planned with: the partner's, or Zelda's before any partner was seen.
+fn partner_kit() -> &'static FighterKit {
+    let p = PARTNER_KIT.load(Relaxed);
+    if p.is_null() {
+        &ZELDA_FILE_KIT
+    } else {
+        // Leaked or static: never freed.
+        unsafe { &*p }
+    }
+}
+
+/// Whether the partner is Zelda: her specials and her slingshot are hers only.
+fn partner_is_zelda() -> bool {
+    core::ptr::eq(partner_kit(), &*ZELDA_FILE_KIT)
+}
+
+/// No push modelled (`plan::Jostle` with no boxes).
+const NO_JOSTLE: Jostle<'static> =
+    Jostle { jump: &[], fall: &[], double: &[], attack: &[], jump_from: 0.0, speed_now: 0.0, way_now: 0.0, double_on: 0 };
+/// What another fighter's kit file doesn't give: Zelda's (the double jump's earliest frames, the dash's timing, how a turn brakes,
+/// the earliest attack frames). Its jostle boxes are set per plan (`Rep::jostle_kit`).
+const OTHER_REST: Kit<'static> = Kit { jostle: NO_JOSTLE, ..ZELDA_KIT };
+
+/// The partner's jostle boxes for a forward jump from the ground and its forward air: Zelda's tables, or another fighter's from its
+/// kit file's `jostle` lines (none: no push modelled).
+fn partner_jostle() -> Jostle<'static> {
+    if partner_is_zelda() {
+        return ZELDA_JOSTLE;
+    }
+    let k = partner_kit();
+    Jostle {
+        jump: k.jostle_table("jump_f"),
+        fall: k.jostle_table("fall"),
+        double: k.jostle_table("double_f"),
+        attack: k.jostle_table("fair"),
+        ..NO_JOSTLE
+    }
+}
+
+/// The partner's jostle box on each frame of an aerial.
+fn partner_attack_jostle(aerial: Aerial) -> &'static [[f32; 4]] {
+    if partner_is_zelda() {
+        attack_jostle(aerial)
+    } else {
+        partner_kit().jostle_table(aerial.name())
+    }
+}
+
+/// The partner's jostle box table for the motion it's in, if it's a jump, a double jump or a fall (empty otherwise).
+fn partner_air_jostle(motion: u64) -> &'static [[f32; 4]] {
+    if partner_is_zelda() {
+        return air_jostle_table(motion);
+    }
+    let k = partner_kit();
+    [("jump_f", "jump_f"), ("jump_b", "jump_b"), ("jump_aerial_f", "double_f"), ("jump_aerial_b", "double_b"), ("fall", "fall"),
+     ("fall_aerial", "fall_aerial")]
+        .iter()
+        .find(|(m, _)| hash40(m) == motion)
+        .map_or(&[], |(_, t)| k.jostle_table(t))
+}
 // Before a rep's move is chosen.
 const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead };
 const NO_HIT: Hit = Hit {
@@ -169,8 +269,12 @@ fn air_jostle_table(motion: u64) -> &'static [[f32; 4]] {
 const PUSH_SEEN: f32 = 0.02;
 
 fn base_kit() -> Kit<'static> {
-    let kit: &'static FighterKit = &PARTNER_KIT;
-    kit.kit(NO_MOVE, &ZELDA_KIT)
+    let kit = partner_kit();
+    if partner_is_zelda() {
+        kit.kit(NO_MOVE, &ZELDA_KIT)
+    } else {
+        kit.kit(NO_MOVE, &OTHER_REST)
+    }
 }
 const NO_COST: Cost = Cost { us: [0; 4], setup_us: 0, arcs: [0; 4], trials: [0; 4], skipped: [0; 4], checks: [0; 4] };
 
@@ -509,9 +613,10 @@ impl Rep {
     /// air, the motion she was in then, from its frame then.
     fn jostle_kit(&self) -> Jostle<'static> {
         let (speed_now, way_now) = self.push_now;
-        let base = Jostle { attack: attack_jostle(self.chosen.aerial), speed_now, way_now, ..ZELDA_JOSTLE };
+        let jostle = partner_jostle();
+        let base = Jostle { attack: partner_attack_jostle(self.chosen.aerial), speed_now, way_now, ..jostle };
         if self.double_on > 0 {
-            Jostle { jump: &ZELDA_JOSTLE_DOUBLE_F, jump_from: 1.0 - self.double_on as f32, ..base }
+            Jostle { jump: jostle.double, jump_from: 1.0 - self.double_on as f32, ..base }
         } else if self.from_air {
             Jostle { jump: self.air_jostle, jump_from: self.air_jostle_frame, ..base }
         } else {
@@ -521,7 +626,7 @@ impl Rep {
 
     /// Plans with this move from now on.
     fn set_hit(&mut self, hit: Hit) {
-        let kit: &'static FighterKit = &PARTNER_KIT;
+        let kit = partner_kit();
         self.chosen = hit;
         self.attack = kit.attack(&hit);
     }
@@ -1019,7 +1124,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     let options = choices(r.moves, away);
     // A special the Return Move row forces: only it is planned (no aerial, no going before the DI shows). From the row: At The Hit
     // keeps `special` unset until it takes one (`watch`).
-    let forced = forced_special(r.moves);
+    let forced = forced_special(r.moves).filter(|_| partner_is_zelda());
     // Every move the row allows needs a turn from here: in the air that won't change.
     let wrong_round = options.iter().flatten().all(|&(_, turn)| turn);
     let Some(launched) = r.launch_final else {
@@ -1072,9 +1177,6 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         hold(r, boma, now, status, wrong_round, in_time);
         return Watched::Wait;
     }
-    if app::utility::get_kind(boma) != *FIGHTER_KIND_ZELDA {
-        return Watched::Over("not_zelda", "Return needs Zelda as the partner".to_string());
-    }
     if now < r.next_try {
         return Watched::Wait;
     }
@@ -1084,7 +1186,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     let air_from = if start == Start::Air {
         fall_ahead(r, boma, x, y, vx, vy);
         r.from_air = true;
-        r.air_jostle = air_jostle_table(MotionModule::motion_kind(boma));
+        r.air_jostle = partner_air_jostle(MotionModule::motion_kind(boma));
         r.air_jostle_frame = MotionModule::frame(boma);
         let double_from = r.double_from(boma);
         Some(Partner::Airborne { x, vx, airborne: 1, base_y: y, stick_now: stick_sign(boma), attacking_since: None, double_from, double_near: 0 })
@@ -1108,7 +1210,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             let kit = r.kit();
             // Turning around from the ground, a slingshot may do it: a run the way she faces now, turned around into the jump
             // (`plan::Step::Sling`), as far as her lane that way is clear.
-            let kit = if turns && air_from.is_none() {
+            let kit = if turns && air_from.is_none() && partner_is_zelda() {
                 Kit {
                     sling_room: run_room(r.partner, x, -facing, status),
                     run_turn_brake: ZELDA_RUN_TURN_BRAKE,
@@ -1152,6 +1254,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     let aloft = start == Start::Air && r.air_hop.len() < MAX_FALL_FRAMES;
     let walking = start == Start::Ground && vx.abs() <= SPECIAL_WALK_MAX && (vx.abs() < STANDING_SPEED || status != *FIGHTER_STATUS_KIND_TURN);
     if (r.moves == PartnerMove::AUTO || forced.is_some())
+        && partner_is_zelda()
         && (walking || aloft)
         && WorkModule::is_enable_transition_term(boma, *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_SPECIAL_N)
     {
@@ -1313,6 +1416,8 @@ fn free_in_air(status: i32) -> bool {
     [
         *FIGHTER_STATUS_KIND_JUMP,
         *FIGHTER_STATUS_KIND_JUMP_AERIAL,
+        // A midair jump of a fighter with several (Kirby, Jigglypuff, Meta Knight, ...: the kit's `double_jump` status).
+        *FIGHTER_STATUS_KIND_FLY,
         *FIGHTER_STATUS_KIND_FALL,
         *FIGHTER_STATUS_KIND_FALL_AERIAL,
     ]
@@ -1379,18 +1484,18 @@ fn frames_to_turn(start: Start, status: i32) -> u32 {
 
 /// The weakest of an aerial's moves, by damage: its late hit, or its only one.
 fn weakest(aerial: Aerial) -> Option<Hit> {
-    PARTNER_KIT.hits_of(aerial).copied().min_by(|a, b| a.damage.0.total_cmp(&b.damage.0))
+    partner_kit().hits_of(aerial).copied().min_by(|a, b| a.damage.0.total_cmp(&b.damage.0))
 }
 
 /// The strongest of an aerial's moves, if it has more than one: its sweet spot or meteor.
 fn strongest(aerial: Aerial) -> Option<Hit> {
-    PARTNER_KIT.hits_of(aerial).nth(1)?;
-    PARTNER_KIT.hits_of(aerial).copied().max_by(|a, b| a.damage.1.total_cmp(&b.damage.1))
+    partner_kit().hits_of(aerial).nth(1)?;
+    partner_kit().hits_of(aerial).copied().max_by(|a, b| a.damage.1.total_cmp(&b.damage.1))
 }
 
-/// The move a rep starts with, until the row's is chosen: the forward air's late hit.
+/// The move a rep starts with, until the row's is chosen: the forward air's late hit (a kit with no moves is never used).
 fn fallback_hit() -> Hit {
-    weakest(Aerial::Fair).unwrap_or(PARTNER_KIT.hits[0])
+    weakest(Aerial::Fair).unwrap_or(partner_kit().hits[0])
 }
 
 /// Whether a move has to turn around first. One that sends ahead has to face you, and one that sends behind has to face away. One
@@ -1403,24 +1508,64 @@ fn turns(hit: Hit, away: bool) -> bool {
     }
 }
 
+/// How many moves a rep can plan with, in order (one for each aerial).
+const CHOICES: usize = 5;
+
 /// The moves to plan with, in order, each with whether it has to turn around first. `away` is that it faces away from you. Each
 /// aerial's weakest move is its late hit, and its strongest its sweet spot or meteor. Auto takes the late hit of the forward or
 /// back air that needs no turn, and facing away on the ground, if the back air has no plan, the forward air after a turn (the
-/// return before back airs).
-fn choices(moves: PartnerMove, away: bool) -> [Option<(Hit, bool)>; 2] {
+/// return before back airs). For a partner other than Zelda, Auto tries every aerial (`auto_any`).
+fn choices(moves: PartnerMove, away: bool) -> [Option<(Hit, bool)>; CHOICES] {
     let with_turn = |hit: Option<Hit>| hit.map(|h| (h, turns(h, away)));
+    let two = |a: Option<(Hit, bool)>, b: Option<(Hit, bool)>| {
+        let mut out = [None; CHOICES];
+        out[0] = a;
+        out[1] = b;
+        out
+    };
     match moves {
-        PartnerMove::FORWARD_AIR => [with_turn(weakest(Aerial::Fair)), None],
-        PartnerMove::FAIR_SWEET_SPOT => [with_turn(strongest(Aerial::Fair)), None],
-        PartnerMove::BACK_AIR => [with_turn(weakest(Aerial::Bair)), None],
-        PartnerMove::BAIR_SWEET_SPOT => [with_turn(strongest(Aerial::Bair)), None],
-        PartnerMove::NEUTRAL_AIR => [with_turn(weakest(Aerial::Nair)), None],
-        PartnerMove::UP_AIR => [with_turn(weakest(Aerial::Uair)), None],
-        PartnerMove::DOWN_AIR => [with_turn(weakest(Aerial::Dair)), None],
-        PartnerMove::DAIR_METEOR => [with_turn(strongest(Aerial::Dair)), None],
-        _ if away => [with_turn(weakest(Aerial::Bair)), with_turn(weakest(Aerial::Fair))],
-        _ => [with_turn(weakest(Aerial::Fair)), None],
+        PartnerMove::FORWARD_AIR => two(with_turn(weakest(Aerial::Fair)), None),
+        PartnerMove::FAIR_SWEET_SPOT => two(with_turn(strongest(Aerial::Fair)), None),
+        PartnerMove::BACK_AIR => two(with_turn(weakest(Aerial::Bair)), None),
+        PartnerMove::BAIR_SWEET_SPOT => two(with_turn(strongest(Aerial::Bair)), None),
+        PartnerMove::NEUTRAL_AIR => two(with_turn(weakest(Aerial::Nair)), None),
+        PartnerMove::UP_AIR => two(with_turn(weakest(Aerial::Uair)), None),
+        PartnerMove::DOWN_AIR => two(with_turn(weakest(Aerial::Dair)), None),
+        PartnerMove::DAIR_METEOR => two(with_turn(strongest(Aerial::Dair)), None),
+        _ if !partner_is_zelda() => auto_any(away),
+        _ if away => two(with_turn(weakest(Aerial::Bair)), with_turn(weakest(Aerial::Fair))),
+        _ => two(with_turn(weakest(Aerial::Fair)), None),
     }
+}
+
+/// Auto for a partner other than Zelda, whose forward and back air may be slow or send down (Mario's forward air starts on frame 16
+/// and spikes): of each aerial, its weakest move that sends the target toward you (ahead or behind it, after a turn if it must, or
+/// away from the partner), those that need no turn first, then the soonest first (the first frame its boxes are up).
+fn auto_any(away: bool) -> [Option<(Hit, bool)>; CHOICES] {
+    let kit = partner_kit();
+    let mut found: Vec<(Hit, bool, u32)> = AERIALS
+        .iter()
+        .filter_map(|&a| {
+            let hit = kit
+                .hits_of(a)
+                .copied()
+                .filter(|h| matches!(h.sends, Sends::Ahead | Sends::Behind | Sends::Away))
+                .min_by(|x, y| x.damage.0.total_cmp(&y.damage.0))?;
+            let first = kit
+                .air_boxes(a)
+                .iter()
+                .filter(|b| b.damage >= hit.wanted_from && b.damage < hit.wanted_below)
+                .map(|b| b.frame as u32)
+                .min()?;
+            Some((hit, turns(hit, away), first))
+        })
+        .collect();
+    found.sort_by_key(|&(_, turn, first)| (turn, first));
+    let mut out = [None; CHOICES];
+    for (slot, (hit, turn, _)) in out.iter_mut().zip(found) {
+        *slot = Some((hit, turn));
+    }
+    out
 }
 
 /// The aerial the move is, for the attack input.
@@ -1472,7 +1617,7 @@ fn move_name(hit: &Hit) -> (&'static str, &'static str) {
 
 /// The boxes of the aerial it doesn't want, for the notice: what reached instead.
 fn other_boxes(hit: &Hit) -> &'static str {
-    let holds = PARTNER_KIT.boxes.iter().any(|b| b.aerial == hit.aerial && b.in_air() && b.holds());
+    let holds = partner_kit().boxes.iter().any(|b| b.aerial == hit.aerial && b.in_air() && b.holds());
     match rank(hit) {
         Rank::Strong => "the late hit",
         Rank::Late if strongest(hit.aerial).map_or(false, |s| s.sends == Sends::Down) => "the meteor",
@@ -1576,6 +1721,12 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     let lr = PostureModule::lr(boma);
     let vy = KineticModule::get_sum_speed_y(boma, *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN);
     let vy_was = core::mem::replace(&mut r.last_vy, vy);
+    // The partner's kit, by its fighter kind: Zelda's, or one worked out from the game's files (aerials only).
+    match set_partner_kit(app::utility::get_kind(boma)) {
+        None => return end(r, "no_kit", "No kit file for the partner's fighter"),
+        Some(true) if r.taken.is_none() => r.set_hit(fallback_hit()),
+        Some(_) => {}
+    }
     if r.watch && r.taken.is_none() {
         match watch_step(r, boma, now, x, vx, lr, vy, vy_was) {
             Watched::Wait => return None,
@@ -1585,8 +1736,6 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             }
             Watched::Take => {}
         }
-    } else if !r.watch && app::utility::get_kind(boma) != *FIGHTER_KIND_ZELDA {
-        return end(r, "not_zelda", "Return needs Zelda as the partner");
     }
     if now.wrapping_sub(r.taken.unwrap_or(began)) > MAX_FRAMES {
         return end(r, "timeout", "Timed out");
@@ -1648,7 +1797,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
                 // Auto (Whole Drill): the best of her specials takes over where no aerial reaches (`plan_best`), or where it
                 // ranks above the aerial that does (`plan_best_over`: more surely, or as surely and sooner). No turn for one: Din's
                 // Fire and the Phantom only if she faces you.
-                if r.moves == PartnerMove::AUTO && !r.watch && !turns && r.plan.is_some() {
+                if r.moves == PartnerMove::AUTO && !r.watch && !turns && r.plan.is_some() && partner_is_zelda() {
                     let facing_you = (r.p1_x - x) * lr > 0.0;
                     r.floor = floor_span(boma, x, y);
                     let air = r.plan.filter(|_| r.plan_miss.is_none());
@@ -1905,8 +2054,9 @@ fn plan_before_di(r: &mut Rep, now: u32, x: f32, y: f32, lr: f32, gate: u32, hit
 /// At The Hit, before the target's DI shows: from a ground start, with the row's first move that needs no turn, its AI held, takes it
 /// now if `check_going_now` says so. None: hold and wait, as before.
 unsafe fn watch_before_di(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, status: i32,
-                          usable: [Option<(Hit, bool)>; 2]) -> Option<Watched> {
-    if r.hold_over || r.fan_decided || app::utility::get_kind(boma) != *FIGHTER_KIND_ZELDA {
+                          usable: [Option<(Hit, bool)>; CHOICES]) -> Option<Watched> {
+    // Zelda only: going before the DI shows was checked with her alone (SSBU Reversing Agent docs/PARTNER_KNOCKBACK.md).
+    if r.hold_over || r.fan_decided || !partner_is_zelda() {
         return None;
     }
     let gate = r.gate()?;

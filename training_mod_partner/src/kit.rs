@@ -28,6 +28,26 @@ pub fn kit_file(name: &str) -> Option<&'static str> {
     KIT_FILES.iter().find(|(n, _)| *n == name).map(|(_, text)| *text)
 }
 
+/// Kit files worked out from the game's files alone, with the fighter's movement (`move` line), by fighter kind (SSBU Reversing Agent
+/// `.lab/partner/hurtfiles/gen_kit.py`): a partner other than Zelda plans from one of these, or else from its file on the SD card
+/// (`KIT_SD`). Zelda plans from her captured file, as every Switch run of her return did.
+/// Each with its `jostle` lines, kept in a file of their own (`.jostle`).
+pub const GENERATED_KIT_FILES: [(i32, &str, &str); 4] = [
+    (0, include_str!("../kits/generated/mario.kit"), include_str!("../kits/generated/mario.jostle")),
+    (6, include_str!("../kits/generated/kirby.kit"), include_str!("../kits/generated/kirby.jostle")),
+    (7, include_str!("../kits/generated/fox.kit"), include_str!("../kits/generated/fox.jostle")),
+    (13, include_str!("../kits/generated/peach.kit"), include_str!("../kits/generated/peach.jostle")),
+];
+
+/// The cast's generated kit files on the SD card, `<fighter kind>.kit`, `jostle` lines included (SSBU Reversing Agent
+/// `.lab/partner/hurtfiles/cast_kits.py`, `gen_jostle_kit.py`).
+pub const KIT_SD: &str = "sd:/ultimate/TrainingModpack/partner/kit";
+
+/// A built-in generated kit file by fighter kind, its `jostle` lines added.
+pub fn generated_kit_file(kind: i32) -> Option<String> {
+    GENERATED_KIT_FILES.iter().find(|(k, _, _)| *k == kind).map(|(_, text, jostle)| format!("{text}{jostle}"))
+}
+
 /// The status an aerial is in. Boxes in another (a landing hit after Kirby's down air) aren't the aerial's.
 pub const ATTACK_AIR_STATUS: i32 = 54;
 /// The situation bit for a target in the air, in a box's mask (0x1 is a target on the ground).
@@ -225,6 +245,11 @@ pub struct FighterKit {
     /// next frame, g less each frame after, so the hop still peaks where it would. Switch 1, 13.0.5, 2026-11-12 (the movement pass,
     /// five fighters): exact for each. One on airborne frame 1 makes it a short hop. Used with a `move` line.
     pub cut_rise: Vec<(u32, f32)>,
+    /// Its jostle box tables (`jostle` lines; the push between fighters, `plan::Jostle`), by name: `jump_f`, `jump_b`, `double_f`,
+    /// `double_b`, `fall` and `fall_aerial` by motion frame from 0, and each aerial's (`Aerial::name`) by game frame of the attack from
+    /// 1. Each entry is (back, front, low, high) from its position along its facing (SSBU Reversing Agent
+    /// `.lab/partner/hurtfiles/gen_jostle_kit.py`, the rule of Zelda's `zelda_jostle_data.rs`).
+    pub jostle: Vec<(String, Vec<[f32; 4]>)>,
 }
 
 /// A fighter's movement values, from its row in `fighter_param.prc` (the agent repo's `.lab/partner/hurtfiles/gen_kit.py`). Each is
@@ -250,7 +275,15 @@ pub struct Movement {
     pub dash_speed: f32,
     pub run_speed: f32,
     pub run_accel: f32,
+    /// A turn's extra brake (`Kit::turn_brake`), when the line has walk_accel_mul and walk_accel_add: the turn's first frame changes
+    /// the speed by the walk acceleration at the turn's stick, walk_accel_mul x `TURN_STICK` + walk_accel_add, which is that much
+    /// more than ground_brake (SSBU Reversing Agent docs/PARTNER_TURN.md: Zelda's 0.21 x 0.4724 + 0.105 = 0.2042, 0.088 over her
+    /// 0.116, measured on Switch 1).
+    pub turn_brake: Option<f32>,
 }
+
+/// The stick a turn is made with, as a fraction of full (the mod's 60 of 127).
+pub const TURN_STICK: f32 = 60.0 / 127.0;
 
 /// To 4 decimal places, as the capture logs heights.
 fn round4(x: f32) -> f32 {
@@ -325,6 +358,7 @@ impl FighterKit {
             fall_cap: 0.0,
             movement: None,
             cut_rise: Vec::new(),
+            jostle: Vec::new(),
         };
         for (n, line) in text.lines().enumerate() {
             let line = line.trim();
@@ -359,7 +393,23 @@ impl FighterKit {
                         dash_speed: f("dash_speed")?,
                         run_speed: f("run_speed")?,
                         run_accel: f("run_accel")?,
+                        turn_brake: match (number::<f32>(rest, "walk_accel_mul"), number::<f32>(rest, "walk_accel_add")) {
+                            (Ok(m), Ok(a)) => Some(round4(m * TURN_STICK + a - f("ground_brake")?)),
+                            _ => None,
+                        },
                     });
+                }
+                "jostle" => {
+                    let name = rest.first().ok_or_else(|| format!("line {}: no jostle table name", n + 1))?.to_string();
+                    let rows = rest[1..]
+                        .iter()
+                        .map(|q| {
+                            let v = floats(&q.split(',').collect::<Vec<_>>())?;
+                            <[f32; 4]>::try_from(v).map_err(|_| format!("not 4 numbers: {q}"))
+                        })
+                        .collect::<Result<Vec<_>, String>>()
+                        .map_err(|e| format!("line {}: {e}", n + 1))?;
+                    kit.jostle.push((name, rows));
                 }
                 other => return Err(format!("line {}: unknown line {other}", n + 1)),
             }
@@ -396,6 +446,11 @@ impl FighterKit {
     /// An aerial's boxes that can hit a target in the air, by frame then id.
     pub fn air_boxes(&self, aerial: Aerial) -> &[Hitbox] {
         &self.air[aerial.index()]
+    }
+
+    /// A jostle box table by name (`jostle`), empty if the file has none: no push is modelled with it.
+    pub fn jostle_table(&self, name: &str) -> &[[f32; 4]] {
+        self.jostle.iter().find(|(n, _)| n == name).map_or(&[], |(_, t)| t.as_slice())
     }
 
     /// The planner's move for a hit.
@@ -437,6 +492,7 @@ impl FighterKit {
                 dash_speed: m.dash_speed,
                 run_speed: m.run_speed,
                 run_accel: m.run_accel,
+                turn_brake: m.turn_brake.unwrap_or(rest.turn_brake),
                 cut_rise: &self.cut_rise,
                 gravity: self.air_gravity,
                 ..base
@@ -566,5 +622,56 @@ box dair f=9 id=0 x=0 y=0 to=0,0 r=5 dmg=2 ang=270 kbg=100 fkb=0 bkb=20 send=pos
         assert_eq!(b(SendMode::Pos, 75), Some(Sends::Up));
         assert_eq!(b(SendMode::Forward, 280), Some(Sends::Down));
         assert_eq!(b(SendMode::Lr, 45), None);
+    }
+
+    #[test]
+    fn each_generated_kit_reads_as_its_kind_with_moves_movement_and_jostle_boxes() {
+        for (kind, _, _) in GENERATED_KIT_FILES {
+            let k = FighterKit::parse(&generated_kit_file(kind).unwrap()).unwrap();
+            assert_eq!(k.kind, kind, "{}", k.name);
+            assert!(!k.hits.is_empty(), "{}", k.name);
+            assert!(k.movement.is_some(), "{}", k.name);
+            for t in ["jump_f", "fall", "double_f", "nair", "fair", "bair", "uair", "dair"] {
+                assert!(!k.jostle_table(t).is_empty(), "{} {t}", k.name);
+            }
+        }
+        assert_eq!(generated_kit_file(17), None);
+    }
+
+    #[test]
+    fn zeldas_jostle_lines_from_the_general_generator_are_her_tables() {
+        use crate::zelda_jostle_data::*;
+        let text = format!("{}{}", include_str!("../kits/generated/zelda.kit"), include_str!("../kits/generated/zelda.jostle"));
+        let k = FighterKit::parse(&text).unwrap();
+        let tables: [(&str, &[[f32; 4]]); 11] = [
+            ("jump_f", &ZELDA_JOSTLE_JUMP_F),
+            ("jump_b", &ZELDA_JOSTLE_JUMP_B),
+            ("double_f", &ZELDA_JOSTLE_DOUBLE_F),
+            ("double_b", &ZELDA_JOSTLE_DOUBLE_B),
+            ("fall", &ZELDA_JOSTLE_FALL),
+            ("fall_aerial", &ZELDA_JOSTLE_FALL_AERIAL),
+            ("nair", &ZELDA_JOSTLE_NAIR),
+            ("fair", &ZELDA_JOSTLE_FAIR),
+            ("bair", &ZELDA_JOSTLE_BAIR),
+            ("uair", &ZELDA_JOSTLE_UAIR),
+            ("dair", &ZELDA_JOSTLE_DAIR),
+        ];
+        for (name, table) in tables {
+            assert_eq!(k.jostle_table(name), table, "{name}");
+        }
+        assert!(k.jostle_table("nothing").is_empty());
+    }
+
+    #[test]
+    fn a_turns_brake_comes_from_the_walk_acceleration_when_the_move_line_has_it() {
+        // Zelda's params (docs/PARTNER_TURN.md): her walk acceleration at the turn's stick is 0.2042, 0.088 over her ground brake.
+        let line = "move jump_squat=6 double_speed=0.9 double_accel=0.065 drift_accel=0.065 drift_max=0.96 drift_brake=0.005 \
+                    ground_brake=0.116 jump_keeps=0.7 dash_speed=1.958 run_speed=1.43 run_accel=0.1733";
+        let with = format!("{line} walk_accel_mul=0.21 walk_accel_add=0.105");
+        let base = include_str!("../kits/generated/zelda.kit");
+        let swap = |m: &str| base.lines().map(|l| if l.starts_with("move ") { m } else { l }).collect::<Vec<_>>().join("\n");
+        let k = FighterKit::parse(&swap(&with)).unwrap();
+        assert_eq!(k.movement.unwrap().turn_brake, Some(0.0882));
+        assert_eq!(FighterKit::parse(&swap(line)).unwrap().movement.unwrap().turn_brake, None);
     }
 }

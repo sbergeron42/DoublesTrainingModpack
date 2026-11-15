@@ -66,6 +66,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     feeder::on_fighter_hook(module_accessor);
     if crate::common::is_training_mode() {
         hurt::warm(module_accessor);
+        returns::warm_kit(module_accessor);
     }
 }
 
