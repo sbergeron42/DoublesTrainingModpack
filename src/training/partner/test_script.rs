@@ -281,10 +281,20 @@ const KIT_SPECIAL_RUN_FRAMES: u32 = 200;
 // The stick on a diagonal (127 / sqrt 2), and half way.
 const DIAG: i32 = 90;
 const HALF: i32 = 64;
-const KIT_MOVE_ITEMS: [u32; 16] = [
+const KIT_MOVE_ITEMS: [u32; 20] = [
     KIT_DRIFT_F, KIT_DRIFT_B, KIT_RUN_JUMP_F, KIT_RUN_JUMP_B, KIT_DOUBLE_F, KIT_DOUBLE_B, KIT_EARLY_3, KIT_EARLY_4, KIT_EARLY_5,
-    KIT_DOUBLE_N, KIT_FF_EARLY, KIT_FF_TOP, KIT_FF_MID, KIT_FF_LATE, KIT_FF_HELD, KIT_FF_DRIFT,
+    KIT_DOUBLE_N, KIT_FF_EARLY, KIT_FF_TOP, KIT_FF_MID, KIT_FF_LATE, KIT_FF_HELD, KIT_FF_DRIFT, KIT_DJ_AIR_4, KIT_DJ_AIR_10,
+    KIT_DJ_AIR_18, KIT_DJ_BACK_AIR_10,
 ];
+// Only in KIT_MOVE's cycle: a full hop and a double jump (pressed on KIT_DOUBLE_AT, the stick neutral, or held back around the press
+// for KIT_DJ_BACK_AIR_10), then a neutral air pressed 4, 10 or 18 frames after the double jump's press: what an aerial does to a
+// double jump whose animation lifts the fighter (Kazuya, Ness, Lucas, Yoshi, Mewtwo, Sora) or whose root height only carries into
+// an aerial (Captain Falcon's back double jump, Richter's, Link's): SSBU Reversing Agent docs/PARTNER_DI.md.
+const KIT_DJ_AIR_4: u32 = 237;
+const KIT_DJ_AIR_10: u32 = 238;
+const KIT_DJ_AIR_18: u32 = 239;
+const KIT_DJ_BACK_AIR_10: u32 = 240;
+const KIT_DJ_ITEMS: [u32; 4] = [KIT_DJ_AIR_4, KIT_DJ_AIR_10, KIT_DJ_AIR_18, KIT_DJ_BACK_AIR_10];
 // Only in KIT_MOVE's cycle: fast falls (SSBU Reversing Agent docs/PARTNER_DI.md). A full hop with the stick neutral, then down for
 // one frame (a flick) on script frame `kit_ff_at`, then neutral: before the top of the hop (nothing, if the game only takes it once
 // falling), and on three frames after. Then the stick held down from before the top (whether holding gets it at the top), and
@@ -585,7 +595,7 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
             let y = if scenario == KIT_PHANTOM_A { -STICK } else { 0 };
             Some(if f == at { (inputs_xy(SPECIAL, 0, y), None) } else { (inputs(base, 0), None) })
         }
-        _ if KIT_MOVE_ITEMS.contains(&scenario) && f >= if [KIT_DOUBLE_F, KIT_DOUBLE_B, KIT_DOUBLE_N].contains(&scenario) { KIT_DOUBLE_RUN_FRAMES } else { KIT_MOVE_RUN_FRAMES } => None,
+        _ if KIT_MOVE_ITEMS.contains(&scenario) && f >= if [KIT_DOUBLE_F, KIT_DOUBLE_B, KIT_DOUBLE_N].contains(&scenario) || KIT_DJ_ITEMS.contains(&scenario) { KIT_DOUBLE_RUN_FRAMES } else { KIT_MOVE_RUN_FRAMES } => None,
         KIT_DOUBLE_N => {
             let stick = if (KIT_DRIFT_FROM..KIT_DOUBLE_AT - 2).contains(&f) { forward } else { 0 };
             Some((inputs(if f < jump_hold() || f == KIT_DOUBLE_AT { JUMP } else { NEUTRAL }, stick), None))
@@ -613,6 +623,18 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
             let way = if scenario == KIT_DOUBLE_F { forward } else { back };
             let stick = if (KIT_DOUBLE_AT - 1..KIT_DOUBLE_AT + 4).contains(&f) { way } else { 0 };
             Some((inputs(if f < jump_hold() || f == KIT_DOUBLE_AT { JUMP } else { NEUTRAL }, stick), None))
+        }
+        KIT_DJ_AIR_4 | KIT_DJ_AIR_10 | KIT_DJ_AIR_18 | KIT_DJ_BACK_AIR_10 => {
+            let after = match scenario {
+                KIT_DJ_AIR_4 => 4,
+                KIT_DJ_AIR_18 => 18,
+                _ => 10,
+            };
+            let stick = if scenario == KIT_DJ_BACK_AIR_10 && (KIT_DOUBLE_AT - 1..KIT_DOUBLE_AT + 4).contains(&f) { back } else { 0 };
+            let nair = unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_N };
+            let jump = if f < jump_hold() || f == KIT_DOUBLE_AT { JUMP } else { NEUTRAL };
+            let buttons = if f == KIT_DOUBLE_AT + after { Buttons::from_bits_truncate(ATTACK.bits() | jump.bits()) } else { jump };
+            Some((inputs(buttons, stick), Some(nair)))
         }
         KIT_EARLY_3 | KIT_EARLY_4 | KIT_EARLY_5 => {
             let at = 3 + scenario - KIT_EARLY_3;
@@ -1828,6 +1850,10 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
                             KIT_FF_LATE => "ff_late",
                             KIT_FF_HELD => "ff_held",
                             KIT_FF_DRIFT => "ff_drift",
+                            KIT_DJ_AIR_4 => "dj_air_4",
+                            KIT_DJ_AIR_10 => "dj_air_10",
+                            KIT_DJ_AIR_18 => "dj_air_18",
+                            KIT_DJ_BACK_AIR_10 => "dj_back_air_10",
                             KIT_FW_G_UP => "fw_ground_up",
                             KIT_FW_G_FWD_UP => "fw_ground_forward_up",
                             KIT_FW_G_FWD => "fw_ground_forward",

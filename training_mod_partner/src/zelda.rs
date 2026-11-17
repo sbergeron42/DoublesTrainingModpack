@@ -3,7 +3,7 @@
 //! fighter params instead.
 
 use crate::kit::Aerial;
-use crate::plan::{Drift, Hitbox, Jostle, Kit, Move, Sends};
+use crate::plan::{Drift, Hitbox, Jostle, Kit, Move, Sends, NO_DOUBLE_ANIM};
 use crate::zelda_jostle_data::*;
 
 /// Jump squat frames before a jump leaves the ground.
@@ -83,13 +83,13 @@ pub const SWEET_DAMAGE: f32 = 10.0;
 
 /// The forward air's late hit: the 4% boxes, on frames 7 to 10, and on 6 where the sweet spot doesn't meet the target. It sends the
 /// way she faces.
-pub const FAIR_LATE: Move<'static> = Move { boxes: &ZELDA_FAIR, wanted_from: 0.0, wanted_below: SWEET_DAMAGE, sends: Sends::Ahead };
+pub const FAIR_LATE: Move<'static> = Move { boxes: &ZELDA_FAIR, wanted_from: 0.0, wanted_below: SWEET_DAMAGE, sends: Sends::Ahead, root_up: &[], root_along: &[] };
 /// The forward air's 20% sweet spot, frame 6 only.
-pub const FAIR_SWEET: Move<'static> = Move { boxes: &ZELDA_FAIR, wanted_from: SWEET_DAMAGE, wanted_below: f32::MAX, sends: Sends::Ahead };
+pub const FAIR_SWEET: Move<'static> = Move { boxes: &ZELDA_FAIR, wanted_from: SWEET_DAMAGE, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[] };
 /// The back air's late hit. It sends behind her.
-pub const BAIR_LATE: Move<'static> = Move { boxes: &ZELDA_BAIR, wanted_from: 0.0, wanted_below: SWEET_DAMAGE, sends: Sends::Behind };
+pub const BAIR_LATE: Move<'static> = Move { boxes: &ZELDA_BAIR, wanted_from: 0.0, wanted_below: SWEET_DAMAGE, sends: Sends::Behind, root_up: &[], root_along: &[] };
 /// The back air's sweet spot.
-pub const BAIR_SWEET: Move<'static> = Move { boxes: &ZELDA_BAIR, wanted_from: SWEET_DAMAGE, wanted_below: f32::MAX, sends: Sends::Behind };
+pub const BAIR_SWEET: Move<'static> = Move { boxes: &ZELDA_BAIR, wanted_from: SWEET_DAMAGE, wanted_below: f32::MAX, sends: Sends::Behind, root_up: &[], root_along: &[] };
 
 /// Zelda's neutral air on 13.0.5, the boxes that can hit a target in the air: four multi-hits (frames 6-7, 10-11, 14-15, 18-19;
 /// 2.5% in front, 1.5% behind, low knockback that holds the target in), then the last hit (frames 22-23, 5%, 361, ids 0 to 3),
@@ -180,13 +180,13 @@ pub const ZELDA_DAIR: [Hitbox; 22] = [
 pub const NAIR_LAST_FROM: f32 = 4.0;
 
 /// The neutral air, its last hit wanted: the multi-hits before it mustn't meet the target. It sends away from her.
-pub const NAIR: Move<'static> = Move { boxes: &ZELDA_NAIR, wanted_from: NAIR_LAST_FROM, wanted_below: SWEET_DAMAGE, sends: Sends::Away };
+pub const NAIR: Move<'static> = Move { boxes: &ZELDA_NAIR, wanted_from: NAIR_LAST_FROM, wanted_below: SWEET_DAMAGE, sends: Sends::Away, root_up: &[], root_along: &[] };
 /// The up air, either hit: it sends straight up.
-pub const UAIR: Move<'static> = Move { boxes: &ZELDA_UAIR, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Up };
+pub const UAIR: Move<'static> = Move { boxes: &ZELDA_UAIR, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Up, root_up: &[], root_along: &[] };
 /// The down air's late hit, frames 15 to 24: it sends down, a little away from her.
-pub const DAIR_LATE: Move<'static> = Move { boxes: &ZELDA_DAIR, wanted_from: 0.0, wanted_below: SWEET_DAMAGE, sends: Sends::Down };
+pub const DAIR_LATE: Move<'static> = Move { boxes: &ZELDA_DAIR, wanted_from: 0.0, wanted_below: SWEET_DAMAGE, sends: Sends::Down, root_up: &[], root_along: &[] };
 /// The down air's meteor, frame 14 only.
-pub const DAIR_METEOR: Move<'static> = Move { boxes: &ZELDA_DAIR, wanted_from: SWEET_DAMAGE, wanted_below: f32::MAX, sends: Sends::Down };
+pub const DAIR_METEOR: Move<'static> = Move { boxes: &ZELDA_DAIR, wanted_from: SWEET_DAMAGE, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[] };
 
 /// Her forward air from a full hop, for the return. An attack showing on airborne frame 2 or 3 cuts the hop's rise short; from
 /// 4 on it doesn't (Switch, 13.0.5: heights to within 0.02). One on frame 1 wasn't measured, so it isn't planned.
@@ -267,4 +267,8 @@ pub const ZELDA_KIT: Kit<'static> = Kit {
     // Her fighter_param dive_speed_y: 1.6 times her fall speed.
     dive_speed: 2.16,
     aerial_rise: &[],
+    // Her double jump is her params' (no animation moves it, no AIR_TRANS).
+    double_anim: NO_DOUBLE_ANIM,
+    double_shown: 0,
+    double_back: false,
 };

@@ -244,7 +244,7 @@ fn partner_air_jostle(motion: u64) -> &'static [[f32; 4]] {
         .map_or(&[], |(_, t)| k.jostle_table(t))
 }
 // Before a rep's move is chosen.
-const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead };
+const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[] };
 const NO_HIT: Hit = Hit {
     aerial: Aerial::Fair,
     sends: Sends::Ahead,
@@ -366,6 +366,8 @@ struct Rep {
     short: bool,
     double_on: u32,
     double_stick: i8,
+    // Its double jump was the back one (the stick against its facing as it was pressed): `plan::Kit::double_back`.
+    double_back: bool,
     // The airborne frame its fast fall showed on, once pressed (0 before): from then `hop_table` has its heights.
     fast_fall_on: u32,
     hop_table: Vec<f32>,
@@ -521,6 +523,7 @@ impl Rep {
             short: false,
             double_on: 0,
             double_stick: 0,
+            double_back: false,
             fast_fall_on: 0,
             hop_table: Vec::new(),
             last_vy: 0.0,
@@ -626,6 +629,9 @@ impl Rep {
                 attack,
                 jostle,
                 dive_speed,
+                // After the double jump, an aerial's rise and Kazuya's rise speed come from it (`plan::DoubleAnim`).
+                double_shown: self.double_on,
+                double_back: self.double_back,
                 ..base
             }
         } else if self.from_air {
@@ -2032,7 +2038,8 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         }
         let stick = r.plan.map_or(0, |p| p.stick) * STICK;
         let kind = air_kind(&r.chosen);
-        publish(pad(held, stick), Some(kind), r, now);
+        let down = fast_fall_flick(r, (airborne + 2).max(0) as u32);
+        publish(pad_xy(held, stick, down), Some(kind), r, now);
         r.last_stick = stick.signum();
         let last_box = r.attack.boxes.iter().map(|b| b.frame).max().unwrap_or(0);
         if now.wrapping_sub(attacked) >= last_box + ATTACK_DONE_AFTER || (!in_air && now > attacked + 1) {
@@ -2099,22 +2106,16 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     // The double jump: the jump button for one frame, timed to show when planned. From then on the plan follows its heights.
     if p.double_on > 0 && r.double_on == 0 && shows_on == p.double_on && p.attack_on > p.double_on {
         let base = r.kit().hop.to_vec();
-        with_double(&base_kit(), &base, p.double_on, &mut r.hop_table);
+        // The back double jump with the stick against the facing, as the planner has it.
+        let back = (stick.signum() as f32) * lr < 0.0;
+        with_double(&base_kit(), &base, p.double_on, back, &mut r.hop_table);
         r.double_on = p.double_on;
         r.double_stick = stick.signum();
+        r.double_back = back;
         publish(pad(JUMP, stick), None, r, now);
         return None;
     }
-    // The fast fall: the stick down for one frame (a flick), the drift's stick kept across, showing the frame before the dive moves it
-    // (`plan::FF_AFTER_TOP`). From then on the plan follows its heights.
-    let down = if p.fast_fall_on > 0 && r.fast_fall_on == 0 && shows_on + 1 == p.fast_fall_on {
-        let base = r.kit().hop.to_vec();
-        with_fast_fall(&base_kit(), &base, p.fast_fall_on, &mut r.hop_table);
-        r.fast_fall_on = p.fast_fall_on;
-        -STICK
-    } else {
-        0
-    };
+    let down = fast_fall_flick(r, shows_on);
     if shows_on >= p.attack_on {
         r.attack_frame = Some(now + 1);
         let buttons = Buttons::from_bits_truncate(ATTACK.bits() | held.bits());
@@ -2124,6 +2125,23 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         publish(pad_xy(held, stick, down), None, r, now);
     }
     None
+}
+
+/// The fast fall: the stick down for one frame (a flick), the drift's stick kept across, showing (on airborne frame `shows_on`) the
+/// frame before the dive moves it (`plan::FF_AFTER_TOP`). From then on the plan follows its heights. The same once the aerial is
+/// out: the planner puts nearly every fast fall after the attack (its first frame is two after the top), and until 2026-11-17 the
+/// attack's branch never flicked, so none was played (Bayonetta's 16 `out_of_reach` against Cloud, Wii Fit's 3, Game & Watch's 2:
+/// SSBU Reversing Agent docs/PARTNER_DI.md).
+fn fast_fall_flick(r: &mut Rep, shows_on: u32) -> i8 {
+    match r.plan {
+        Some(p) if p.fast_fall_on > 0 && r.fast_fall_on == 0 && shows_on + 1 == p.fast_fall_on => {
+            let base = r.kit().hop.to_vec();
+            with_fast_fall(&base_kit(), &base, p.fast_fall_on, &mut r.hop_table);
+            r.fast_fall_on = p.fast_fall_on;
+            -STICK
+        }
+        _ => 0,
+    }
 }
 
 /// Before the target's DI shows, from the gate on: whether going on the next frame (the jump, or a run's first frame) reaches every

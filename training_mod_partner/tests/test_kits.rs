@@ -183,7 +183,7 @@ fn every_kit_file_reads_and_its_double_jump_follows_the_capture() {
         let k = FighterKit::parse(text).unwrap_or_else(|e| panic!("{name}: {e}"));
         let kit = k.kit(k.attack(&k.hits[0]), &ZELDA_KIT);
         let mut model = Vec::new();
-        with_double(&kit, &k.full_hop, k.double_shows, &mut model);
+        with_double(&kit, &k.full_hop, k.double_shows, false, &mut model);
         let n = model.len().min(k.double_jump.len());
         let worst = model[..n].iter().zip(&k.double_jump[..n]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         println!("{name:6} kind {:2}: {} hits; double jump {} frames captured, {} modelled, within {worst:.4}; rise {}, gravity {}, fall {}",
@@ -338,7 +338,7 @@ fn zeldas_movement_from_her_params_is_what_was_measured() {
     assert!(captured.movement.is_none());
 }
 
-const NO_ATTACK: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: training_mod_partner::plan::Sends::Ahead };
+const NO_ATTACK: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: training_mod_partner::plan::Sends::Ahead, root_up: &[], root_along: &[] };
 
 /// A held dash, from each generated kit's movement values, against the dashes the ground pass saw (Switch 1, 13.0.5, 2026-11-12,
 /// `.lab/partner/kit/runs/g-*`): its speed on each frame it moved, the stick held all the way. Five frames at the dash speed, then

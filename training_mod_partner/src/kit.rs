@@ -12,7 +12,7 @@
 //! For Zelda this gives the moves written for her by hand (`zelda.rs`), box for box: the forward and back airs' late hits and sweet
 //! spots, the neutral air's last hit, the up air (17% and 12% together), and the down air's late hit and meteor.
 
-use crate::plan::{Hitbox, Kit, Move, Sends};
+use crate::plan::{DoubleAnim, Hitbox, Kit, Move, Sends};
 
 /// The kit files built in, by fighter name.
 pub const KIT_FILES: [(&str, &str); 5] = [
@@ -247,6 +247,16 @@ pub struct FighterKit {
     pub cut_rise: Vec<(u32, f32)>,
     /// `plan::Kit::aerial_rise`, from the move line's `aerial_rise` (comma separated): empty for none.
     pub aerial_rise: Vec<f32>,
+    /// `plan::DoubleAnim`, from the move line: `double_up`, `double_along` and `double_root` (forward; `_back` for the back one,
+    /// comma separated), `double_lift=1` and `double_air_vy` (SSBU Reversing Agent `.lab/partner/hurtfiles/gen_jumps.py`).
+    pub double_up: [Vec<f32>; 2],
+    pub double_along: [Vec<f32>; 2],
+    pub double_root: [Vec<f32>; 2],
+    pub double_lift: bool,
+    pub double_air_vy: f32,
+    /// Each aerial's root motion, in `AERIALS` order (`plan::Move::root_up`, `root_along`), from the move line's `root_up_<aerial>`
+    /// and `root_along_<aerial>` (`Aerial::name`, comma separated): empty for none.
+    pub air_root: [[Vec<f32>; 2]; 5],
     /// Its jostle box tables (`jostle` lines; the push between fighters, `plan::Jostle`), by name: `jump_f`, `jump_b`, `double_f`,
     /// `double_b`, `fall` and `fall_aerial` by motion frame from 0, and each aerial's (`Aerial::name`) by game frame of the attack from
     /// 1. Each entry is (back, front, low, high) from its position along its facing (SSBU Reversing Agent
@@ -363,6 +373,12 @@ impl FighterKit {
             movement: None,
             cut_rise: Vec::new(),
             aerial_rise: Vec::new(),
+            double_up: Default::default(),
+            double_along: Default::default(),
+            double_root: Default::default(),
+            double_lift: false,
+            double_air_vy: 0.0,
+            air_root: Default::default(),
             jostle: Vec::new(),
         };
         for (n, line) in text.lines().enumerate() {
@@ -404,8 +420,20 @@ impl FighterKit {
                         },
                         dive_speed: number::<f32>(rest, "dive").ok(),
                     });
-                    if let Some(v) = rest.iter().find_map(|w| w.strip_prefix("aerial_rise=")) {
-                        kit.aerial_rise = floats(&v.split(',').collect::<Vec<_>>()).map_err(|e| format!("line {}: {e}", n + 1))?;
+                    let list = |key: &str| -> Result<Vec<f32>, String> {
+                        match rest.iter().find_map(|w| w.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v)) {
+                            Some(v) => floats(&v.split(',').collect::<Vec<_>>()).map_err(|e| format!("line {}: {key}: {e}", n + 1)),
+                            None => Ok(Vec::new()),
+                        }
+                    };
+                    kit.aerial_rise = list("aerial_rise")?;
+                    kit.double_up = [list("double_up")?, list("double_up_back")?];
+                    kit.double_along = [list("double_along")?, list("double_along_back")?];
+                    kit.double_root = [list("double_root")?, list("double_root_back")?];
+                    kit.double_lift = number::<u32>(rest, "double_lift").map_or(false, |v| v == 1);
+                    kit.double_air_vy = number::<f32>(rest, "double_air_vy").unwrap_or(0.0);
+                    for a in AERIALS {
+                        kit.air_root[a.index()] = [list(&format!("root_up_{}", a.name()))?, list(&format!("root_along_{}", a.name()))?];
                     }
                 }
                 "jostle" => {
@@ -464,7 +492,15 @@ impl FighterKit {
 
     /// The planner's move for a hit.
     pub fn attack(&self, hit: &Hit) -> Move<'_> {
-        Move { boxes: self.air_boxes(hit.aerial), wanted_from: hit.wanted_from, wanted_below: hit.wanted_below, sends: hit.sends }
+        let [up, along] = &self.air_root[hit.aerial.index()];
+        Move {
+            boxes: self.air_boxes(hit.aerial),
+            wanted_from: hit.wanted_from,
+            wanted_below: hit.wanted_below,
+            sends: hit.sends,
+            root_up: up,
+            root_along: along,
+        }
     }
 
     /// The hits of one aerial, by the way they send, then tier.
@@ -505,6 +541,13 @@ impl FighterKit {
                 // A move line without it: no fast fall, rather than `rest`'s.
                 dive_speed: m.dive_speed.unwrap_or(0.0),
                 aerial_rise: &self.aerial_rise,
+                double_anim: DoubleAnim {
+                    up: [&self.double_up[0], &self.double_up[1]],
+                    along: [&self.double_along[0], &self.double_along[1]],
+                    lift: self.double_lift,
+                    air_vy: self.double_air_vy,
+                    root: [&self.double_root[0], &self.double_root[1]],
+                },
                 cut_rise: &self.cut_rise,
                 gravity: self.air_gravity,
                 ..base
@@ -685,5 +728,25 @@ box dair f=9 id=0 x=0 y=0 to=0,0 r=5 dmg=2 ang=270 kbg=100 fkb=0 bkb=20 send=pos
         let k = FighterKit::parse(&swap(&with)).unwrap();
         assert_eq!(k.movement.unwrap().turn_brake, Some(0.0882));
         assert_eq!(FighterKit::parse(&swap(line)).unwrap().movement.unwrap().turn_brake, None);
+    }
+
+    #[test]
+    fn the_move_line_gives_the_double_jumps_animation() {
+        let line = "move jump_squat=7 double_speed=0.9 double_accel=0.04 drift_accel=0.04 drift_max=0.89 drift_brake=0.01 \
+                    ground_brake=0.115 jump_keeps=0.75 dash_speed=1.58 run_speed=1.55 run_accel=0.15 aerial_rise=0,0.5 \
+                    double_up=0.0133,0.0541 double_up_back=0.0619 double_along_back=0,-0.0167 double_root=0,1.5 double_lift=1 \
+                    double_air_vy=2.1325";
+        let base = include_str!("../kits/generated/zelda.kit");
+        let swap = |m: &str| base.lines().map(|l| if l.starts_with("move ") { m } else { l }).collect::<Vec<_>>().join("\n");
+        let k = FighterKit::parse(&swap(line)).unwrap();
+        let kit = k.kit(k.attack(&k.hits[0]), &crate::zelda::ZELDA_KIT);
+        let a = kit.double_anim;
+        assert_eq!((a.up[0], a.up[1], a.along[0], a.along[1]), (&[0.0133, 0.0541][..], &[0.0619][..], &[][..], &[0.0, -0.0167][..]));
+        assert_eq!((a.root[0], a.root[1], a.lift, a.air_vy), (&[0.0, 1.5][..], &[][..], true, 2.1325));
+        assert_eq!((kit.aerial_rise, kit.double_shown, kit.double_back), (&[0.0, 0.5][..], 0, false));
+        // Without them, a double jump of params only.
+        let plain = FighterKit::parse(base).unwrap();
+        let p = plain.kit(plain.attack(&plain.hits[0]), &crate::zelda::ZELDA_KIT).double_anim;
+        assert!(p.up[0].is_empty() && p.root[1].is_empty() && !p.lift && p.air_vy == 0.0);
     }
 }

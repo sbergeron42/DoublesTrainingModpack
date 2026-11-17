@@ -284,11 +284,33 @@ pub struct Move<'a> {
     pub wanted_from: f32,
     pub wanted_below: f32,
     pub sends: Sends,
+    /// An aerial whose motion moves the fighter by its root bone (the motion's move flag in motion_list.bin): k frames after it
+    /// shows, the partner is `root_up[k - 1]` higher and `root_along[k - 1]` further along its facing than its jump has it (the last
+    /// for any later; nothing on its first frame). Empty for the rest. Snake's back air lifts him 6.1 by its 7th frame; Peach's moves
+    /// her 8.9 back on its 7th, Pikachu's 6.7, Mario's 4.0 (box kit captures, exact; SSBU Reversing Agent docs/PARTNER_DI.md).
+    pub root_up: &'a [f32],
+    pub root_along: &'a [f32],
 }
 
 impl Move<'_> {
     pub fn wants(&self, b: &Hitbox) -> bool {
         b.damage >= self.wanted_from && b.damage < self.wanted_below
+    }
+
+    /// How far along its facing and how much higher its root has moved the partner `k` frames after the aerial showed.
+    pub fn root_at(&self, k: u32) -> (f32, f32) {
+        let at = |v: &[f32]| if k == 0 || v.is_empty() { 0.0 } else { v[(k as usize).min(v.len()) - 1] };
+        (at(self.root_along), at(self.root_up))
+    }
+
+    /// The furthest its root moves the partner, any way.
+    fn root_reach(&self) -> f32 {
+        (1..=self.root_up.len().max(self.root_along.len()) as u32)
+            .map(|k| {
+                let (a, u) = self.root_at(k);
+                (a * a + u * u).sqrt()
+            })
+            .fold(0.0, f32::max)
     }
 }
 
@@ -358,14 +380,98 @@ pub struct Kit<'a> {
     /// shows on (from 1; the last value for any later): empty for none. The fighters whose jump runs with the ground correct kind
     /// AIR_TRANS: Captain Falcon (3.1 from airborne frame 3 on, for every aerial), Richter, Simon, Link and Kazuya, each from its jump
     /// animation's root height (box and Switch 1 captures, 2026-11-16/17: SSBU Reversing Agent docs/PARTNER_DI.md). Not modelled,
-    /// Falcon's up air passed over Cloud DI'd in, 0.5 to 0.9 units clear, where the plan had 1.4 to 1.9 to spare. Not modelled yet:
-    /// Kazuya's double jump lifts him by the same amount on the frame it shows (it's AIR), and an aerial after the others' double
-    /// jumps (still AIR_TRANS) rises by the double jump animation's root instead.
+    /// Falcon's up air passed over Cloud DI'd in, 0.5 to 0.9 units clear, where the plan had 1.4 to 1.9 to spare. Only before a
+    /// double jump: after one, `double_anim.root` stands in for it (`double_shown`).
     pub aerial_rise: &'a [f32],
+    /// A double jump its animation moves, or one that keeps AIR_TRANS (`DoubleAnim`; `NO_DOUBLE_ANIM` for neither).
+    pub double_anim: DoubleAnim<'a>,
+    /// The airborne frame the double jump these heights (`hop`) have showed on, 0 for none, and whether it was the back one (the
+    /// stick held against the facing): set by the planner for a plan with a double jump, and by the mod once one is pressed.
+    pub double_shown: u32,
+    pub double_back: bool,
 }
 
-/// `Kit::aerial_rise` for an aerial showing on airborne frame `attack_on`.
+/// What a fighter's double jump animation does that its params don't (box captures, build djcap, 2026-11-17: SSBU Reversing Agent
+/// docs/PARTNER_DI.md). Each list is forward, then back (`[f]`, `[b]`, by `Kit::double_back`), from the kit's move line.
+#[derive(Clone, Copy, Debug)]
+pub struct DoubleAnim<'a> {
+    /// Moved by its animation (Kazuya, Ness, Lucas, Mewtwo, Sora): on the frame it shows the partner still moves as its jump had it;
+    /// k frames later it's `up[k - 1]` above that, and `along[k - 1]` further along its facing on top of its drift (empty: none).
+    /// After the list it falls from the last frame's speed. Exact to 0.0006 against the captures.
+    pub up: [&'a [f32]; 2],
+    pub along: [&'a [f32]; 2],
+    /// Kazuya: his jump is AIR_TRANS and his double jump isn't, so on the frame it shows it lifts him by `Kit::aerial_rise` for that
+    /// frame, as an aerial would.
+    pub lift: bool,
+    /// Kazuya: an aerial during his double jump stops the animation's rise and sets his speed up to this, gravity less from the next
+    /// frame (2.1325 however far into it). 0: an aerial leaves the double jump going, as everyone else's does.
+    pub air_vy: f32,
+    /// Keeps AIR_TRANS (Captain Falcon's back one, Richter's, Simon's, Link's forward one): an aerial showing k frames after the double
+    /// jump does lifts the partner by `root[k]` (the last for any later) from its first frame, and the jump's `aerial_rise` doesn't
+    /// apply. Empty: an aerial after it doesn't lift.
+    pub root: [&'a [f32]; 2],
+}
+
+pub const NO_DOUBLE_ANIM: DoubleAnim<'static> = DoubleAnim { up: [&[], &[]], along: [&[], &[]], lift: false, air_vy: 0.0, root: [&[], &[]] };
+
+impl<'a> DoubleAnim<'a> {
+    fn pick(lists: [&'a [f32]; 2], back: bool) -> &'a [f32] {
+        lists[back as usize]
+    }
+}
+
+/// The rises an aerial may have from the partner's jump (`aerial_rise`), or after its double jump (`DoubleAnim::root`).
+fn rises<'a>(kit: &Kit<'a>) -> &'a [f32] {
+    if kit.double_shown > 0 {
+        DoubleAnim::pick(kit.double_anim.root, kit.double_back)
+    } else {
+        kit.aerial_rise
+    }
+}
+
+/// How far along its facing the double jump's animation has carried the partner by airborne frame `n` (0 before it shows).
+fn double_along(kit: &Kit, n: u32) -> f32 {
+    let along = DoubleAnim::pick(kit.double_anim.along, kit.double_back);
+    let k = n.saturating_sub(kit.double_shown) as usize;
+    if kit.double_shown == 0 || k == 0 || along.is_empty() {
+        0.0
+    } else {
+        along[k.min(along.len()) - 1]
+    }
+}
+
+/// Moves `path` (airborne frame `from` first) by how far the double jump's animation carries the partner past where it was on
+/// frame `from - 1` (`DoubleAnim::along`).
+fn add_double_along(kit: &Kit, lr: f32, from: u32, path: &mut [(f32, f32)]) {
+    if kit.double_shown == 0 || DoubleAnim::pick(kit.double_anim.along, kit.double_back).is_empty() {
+        return;
+    }
+    let was = double_along(kit, from.saturating_sub(1));
+    for (i, p) in path.iter_mut().enumerate() {
+        p.0 += lr * (double_along(kit, from + i as u32) - was);
+    }
+}
+
+/// How far a fighter rises in `m` frames from a speed up of `v0` (the first of them moving `v0 - gravity`), falling no faster than
+/// `fall_cap`.
+fn rise_in(v0: f32, gravity: f32, fall_cap: f32, m: u32) -> f32 {
+    let (mut y, mut v) = (0.0, v0);
+    for _ in 0..m {
+        v = fall_step(v, gravity, fall_cap);
+        y += v;
+    }
+    y
+}
+
+/// `Kit::aerial_rise` for an aerial showing on airborne frame `attack_on`; after a double jump, `DoubleAnim::root`.
 fn aerial_rise(kit: &Kit, attack_on: u32) -> f32 {
+    if kit.double_shown > 0 {
+        let root = DoubleAnim::pick(kit.double_anim.root, kit.double_back);
+        return match root.len() {
+            0 => 0.0,
+            n => root[(attack_on.saturating_sub(kit.double_shown) as usize).min(n - 1)],
+        };
+    }
     match kit.aerial_rise.len() {
         0 => 0.0,
         n => kit.aerial_rise[(attack_on.max(1) as usize - 1).min(n - 1)],
@@ -531,15 +637,44 @@ pub fn with_fast_fall(kit: &Kit, base: &[f32], d: u32, out: &mut Vec<f32>) {
 ///
 /// Switch, 13.0.5, Zelda: a double jump published on frame P shows on P + 2 still at the full hop's height for that frame, and
 /// rises 2.0811 on P + 3, then 0.071 less each frame (her `air_accel_y`) down to falling at 1.35.
-pub fn with_double(kit: &Kit, base: &[f32], d: u32, out: &mut Vec<f32>) {
+///
+/// A double jump its animation moves (`DoubleAnim::up`; the back one's with `back`) follows the animation, lifted first for Kazuya
+/// (`DoubleAnim::lift`), then falls from its last frame's speed.
+pub fn with_double(kit: &Kit, base: &[f32], d: u32, back: bool, out: &mut Vec<f32>) {
     out.clear();
-    let d = d as usize;
-    if d == 0 || d > base.len() {
+    let du = d as usize;
+    if du == 0 || du > base.len() {
         out.extend_from_slice(base);
         return;
     }
-    out.extend_from_slice(&base[..d]);
+    out.extend_from_slice(&base[..du]);
     let floor = base.last().copied().unwrap_or(0.0).min(0.0);
+    let up = DoubleAnim::pick(kit.double_anim.up, back);
+    if !up.is_empty() {
+        if kit.double_anim.lift {
+            out[du - 1] += aerial_rise(&Kit { double_shown: 0, ..*kit }, d);
+        }
+        let from = out[du - 1];
+        for &h in up {
+            if from + h < floor {
+                return;
+            }
+            out.push(from + h);
+        }
+        let n = up.len();
+        let mut vy = if n > 1 { up[n - 1] - up[n - 2] } else { up[0] };
+        let mut y = from + up[n - 1];
+        while out.len() < 400 {
+            vy = fall_step(vy, kit.air_gravity, kit.fall_cap);
+            y += vy;
+            if y < floor {
+                break;
+            }
+            out.push(y);
+        }
+        return;
+    }
+    let d = du;
     let (mut y, mut vy) = (base[d - 1], kit.double_rise + kit.air_gravity);
     while out.len() < 400 {
         vy = fall_step(vy, kit.air_gravity, kit.fall_cap);
@@ -910,7 +1045,9 @@ fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path
         let (px, py) = path[(n - path_from) as usize];
         // Under an aerial the partner may be higher (`Kit::aerial_rise`): the map is never more than the real gap either way.
         let far = far_gap(px, py, boxes.reach, target, ti, bounds);
-        out.push(kit.aerial_rise.iter().fold(far, |g, &r| g.min(far_gap(px, py + r, boxes.reach, target, ti, bounds))));
+        // An aerial its root moves can be up to `root_reach` from the path: nearer by as much at most.
+        let far = rises(kit).iter().fold(far, |g, &r| g.min(far_gap(px, py + r, boxes.reach, target, ti, bounds)));
+        out.push(far - kit.attack.root_reach());
     }
 }
 
@@ -946,6 +1083,12 @@ fn out_of_reach(kit: &Kit, boxes: &Boxes, map: &[f32], path_from: u32, path_offs
     Some(Trial { hit: None, closest, window_on })
 }
 
+/// Whether an attack showing on airborne frame `attack_on` changes the heights after it by `DoubleAnim::air_vy`: Kazuya's, during
+/// his double jump. The reach map has the heights without it.
+fn air_vy_cuts(kit: &Kit, attack_on: u32) -> bool {
+    kit.double_anim.air_vy > 0.0 && kit.double_shown > 0 && attack_on > kit.double_shown
+}
+
 /// One attack starting on airborne frame `attack_on`, with the partner on `path` (airborne frame `path_from` first, on
 /// offset `path_offset`).
 fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from: u32, path_offset: u32, attack_on: u32,
@@ -956,9 +1099,18 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
     // The path has the uncut hop's heights: an early attack changes them.
     let hop = boxes.hop(kit, attack_on);
     let rise = aerial_rise(kit, attack_on);
+    // Kazuya's aerial in his double jump sets his speed up (`DoubleAnim::air_vy`) from the frame after it shows.
+    let air_vy = if air_vy_cuts(kit, attack_on) { kit.double_anim.air_vy } else { 0.0 };
     let at = |n: u32| {
         let (x, y) = path[(n - path_from) as usize];
-        (x, y - kit.hop[n as usize - 1] + hop[n as usize - 1] + rise)
+        let h = if air_vy > 0.0 && n > attack_on {
+            hop[attack_on as usize - 1] + rise_in(air_vy, kit.air_gravity, kit.fall_cap, n - attack_on)
+        } else {
+            hop[n as usize - 1]
+        };
+        // An aerial its root moves (`Move::root_up`, `root_along`).
+        let (along, up) = kit.attack.root_at(n - attack_on);
+        (x + lr * along, y - kit.hop[n as usize - 1] + h + rise + up)
     };
     // The push between the fighters on each attack frame (`Jostle`): carried on from the push coming into the attack, with the
     // attack's own boxes.
@@ -1382,9 +1534,10 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                 }
             }
             // A double jump's heights, and its attack: only once it's showing, from the frame after its first. Only the full hop's
-            // own rise is cut short by an early attack.
+            // own rise is cut short by an early attack. With the stick against the facing as it shows, it's the back one.
+            let double_back = double_on > 0 && (if double_on >= stick_from { stick } else { before }) as f32 * lr < 0.0;
             if double_on > 0 {
-                with_double(kit, base, double_on, &mut heights);
+                with_double(kit, base, double_on, double_back, &mut heights);
             } else if fast_fall_on > 0 {
                 with_fast_fall(kit, base, fast_fall_on, &mut heights);
             }
@@ -1400,10 +1553,13 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                 cut_rise: if short || double_on > 0 || fast_fall_on > 0 { &[] } else { kit.cut_rise },
                 first_attack,
                 jostle: Jostle { double_on, ..kit.jostle },
+                double_shown: if double_on > 0 { double_on } else { kit.double_shown },
+                double_back: if double_on > 0 { double_back } else { kit.double_back },
                 ..*kit
             };
             let kit = &vk;
             arc(kit, arc_x, arc_vx, from, base_y, before, stick, stick_from, double_on, &mut path);
+            add_double_along(kit, lr, from, &mut path);
             cost.arcs[pi] += 1;
             arcs_here += 1;
             push_before(kit, lr, &path, from, path_offset, double_on, target, &mut push);
@@ -1418,8 +1574,8 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                 if fast_fall_on > 0 && !short && own_cuts.iter().any(|&(a, _)| a == attack_on) {
                     continue;
                 }
-                // The map has the hop's own heights, which an attack early in a full hop changes.
-                let cuts = kit.cut_rise.iter().any(|&(a, _)| a == attack_on);
+                // The map has the hop's own heights, which an attack early in a full hop changes, and Kazuya's in his double jump.
+                let cuts = kit.cut_rise.iter().any(|&(a, _)| a == attack_on) || air_vy_cuts(kit, attack_on);
                 let shortcut = if exhaustive || cuts { None } else { out_of_reach(kit, &boxes, &reach, from, path_offset, attack_on) };
                 if shortcut.is_some() {
                     cost.skipped[pi] += 1;
@@ -1913,7 +2069,7 @@ mod tests {
     fn a_double_jump_rises_as_on_the_switch() {
         // Switch, runs/c1 case 32: a full hop, a double jump published on its airborne frame 21, showing on 23.
         let mut heights = Vec::new();
-        with_double(&kit(), &ZELDA_FULL_HOP, 23, &mut heights);
+        with_double(&kit(), &ZELDA_FULL_HOP, 23, false, &mut heights);
         assert_eq!(&heights[..23], &ZELDA_FULL_HOP[..23]);
         for (n, logged) in [(24, 33.5958), (25, 35.6059), (26, 37.5450), (40, 57.2378), (53, 63.0634), (72, 49.9938), (73, 48.6438), (80, 39.1938)] {
             assert!((heights[n - 1] - logged).abs() < 0.003, "airborne {n}: {} against {logged}", heights[n - 1]);
@@ -1926,7 +2082,7 @@ mod tests {
         // runs/c1 case 35: from x 70 facing left, drift forward from airborne frame 6, the double jump showing on 23.
         let zelda = kit();
         let mut heights = Vec::new();
-        with_double(&zelda, &ZELDA_FULL_HOP, 23, &mut heights);
+        with_double(&zelda, &ZELDA_FULL_HOP, 23, false, &mut heights);
         let dj = Kit { hop: &heights, ..zelda };
         let mut out = Vec::new();
         let before = arc(&dj, 70.0, 0.0, 1, 0.0, 0, -1, 6, 23, &mut out);
@@ -2005,6 +2161,107 @@ mod tests {
     }
 
     #[test]
+    fn an_aerial_its_root_moves_is_planned_from_where_the_root_takes_the_partner() {
+        // Snake's back air: 1.21, 2.40, 3.70 higher on the frames after it shows, nothing on its first (box kit capture, exact).
+        let up = [1.209, 2.4003, 3.6983, 6.1];
+        let along = [0.0, -2.25, -4.0];
+        let m = Move { root_up: &up, root_along: &along, ..kit().attack };
+        assert_eq!((m.root_at(0), m.root_at(1), m.root_at(3), m.root_at(9)), ((0.0, 0.0), (0.0, 1.209), (-4.0, 3.6983), (-4.0, 6.1)));
+        assert!((m.root_reach() - (16.0f32 + 6.1 * 6.1).sqrt()).abs() < 1e-4);
+        assert_eq!(kit().attack.root_reach(), 0.0);
+        // Hovering above a full hop's top: out of reach unless the aerial lifts the partner, as with `aerial_rise`.
+        let zelda = Kit { allow: Jumps::Full, dive_speed: 0.0, ..kit() };
+        let up = [6.0, 12.0];
+        let lifted = Kit { attack: Move { root_up: &up, ..zelda.attack }, ..zelda };
+        let top = ZELDA_FULL_HOP.iter().cloned().fold(0.0, f32::max);
+        let high = vec![(-14.0, top + 16.0); 80];
+        let without = plan(&zelda, Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&high, None), 1).unwrap();
+        let with = plan(&lifted, Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&high, None), 1).unwrap();
+        assert!(without.miss.is_some(), "{without:?}");
+        assert!(with.miss.is_none(), "{with:?}");
+    }
+
+    #[test]
+    fn a_double_jump_its_animation_moves_follows_it_then_falls() {
+        // Ness's forward one starts 1.88, 2.14, 2.44 above where it showed (box, djcap, 2026-11-17); the back one is another list.
+        let up = [1.8825, 2.1386, 2.4428, 2.0];
+        let back = [0.5, 1.0];
+        let anim = DoubleAnim { up: [&up, &back], ..NO_DOUBLE_ANIM };
+        let k = Kit { double_anim: anim, ..kit() };
+        let mut heights = Vec::new();
+        with_double(&k, &ZELDA_FULL_HOP, 23, false, &mut heights);
+        let shown = ZELDA_FULL_HOP[22];
+        assert_eq!(&heights[..23], &ZELDA_FULL_HOP[..23], "it moves as its jump did up to the frame it shows");
+        for (i, h) in up.iter().enumerate() {
+            assert!((heights[23 + i] - (shown + h)).abs() < 1e-4, "frame {}: {} against {}", 24 + i, heights[23 + i], shown + h);
+        }
+        // After the list, it falls from the last frame's speed (-0.4428), gravity more each frame.
+        let next = shown + 2.0 + fall_step(2.0 - 2.4428, k.air_gravity, k.fall_cap);
+        assert!((heights[27] - next).abs() < 1e-4, "{} against {next}", heights[27]);
+        with_double(&k, &ZELDA_FULL_HOP, 23, true, &mut heights);
+        assert!((heights[23] - (shown + 0.5)).abs() < 1e-4 && (heights[24] - (shown + 1.0)).abs() < 1e-4);
+        // Kazuya's lifts him on the frame it shows by his jump's rise for it (his AIR_TRANS jump leaving to AIR).
+        let rise = [0.0, 1.0, 3.0];
+        let kazuya = Kit { aerial_rise: &rise, double_anim: DoubleAnim { lift: true, ..anim }, ..kit() };
+        with_double(&kazuya, &ZELDA_FULL_HOP, 23, false, &mut heights);
+        assert!((heights[22] - (shown + 3.0)).abs() < 1e-4 && (heights[23] - (shown + 3.0 + up[0])).abs() < 1e-4);
+        // A double jump of params only is as before.
+        let mut plain = Vec::new();
+        with_double(&kit(), &ZELDA_FULL_HOP, 23, true, &mut plain);
+        with_double(&kit(), &ZELDA_FULL_HOP, 23, false, &mut heights);
+        assert_eq!(plain, heights);
+    }
+
+    #[test]
+    fn after_a_double_jump_an_aerial_rises_by_its_root_not_the_jump() {
+        // Captain Falcon: his jump lifts an aerial 3.1; after his forward double jump (no root) nothing does, and after his back
+        // one by its root on the motion frame the aerial shows on (1.075 ten frames in: box, djcap, 2026-11-17).
+        let jump = [0.0, 2.33, 3.1];
+        let root_back = [0.0, 1.6, 2.35, 1.075];
+        let anim = DoubleAnim { root: [&[], &root_back], ..NO_DOUBLE_ANIM };
+        let falcon = Kit { aerial_rise: &jump, double_anim: anim, ..kit() };
+        assert_eq!(aerial_rise(&falcon, 12), 3.1);
+        let forward = Kit { double_shown: 18, ..falcon };
+        assert_eq!((aerial_rise(&forward, 19), aerial_rise(&forward, 28)), (0.0, 0.0));
+        let back = Kit { double_shown: 18, double_back: true, ..falcon };
+        assert_eq!((aerial_rise(&back, 19), aerial_rise(&back, 20), aerial_rise(&back, 21), aerial_rise(&back, 40)), (1.6, 2.35, 1.075, 1.075));
+        assert_eq!(rises(&back), &root_back[..]);
+        assert_eq!(rises(&forward), &[] as &[f32]);
+        assert_eq!(rises(&falcon), &jump[..]);
+    }
+
+    #[test]
+    fn kazuyas_aerial_in_his_double_jump_rises_from_its_own_speed() {
+        // Box, djcap: an aerial on airborne frame 24 of a double jump showing on 14 rose 2.0245, 1.9165, 1.8085 on the frames
+        // after, his gravity 0.108 a frame less, however far into the double jump it was pressed.
+        assert!((rise_in(2.1325, 0.108, 1.7, 3) - (2.0245 + 1.9165 + 1.8085)).abs() < 1e-3);
+        assert!((rise_in(0.0, 0.108, 1.7, 30) - (-(0.108 + 1.62) * 15.0 / 2.0 - 15.0 * 1.7)).abs() < 1e-2);
+        let anim = DoubleAnim { air_vy: 2.1325, ..NO_DOUBLE_ANIM };
+        let k = Kit { double_anim: anim, double_shown: 14, ..kit() };
+        assert!(!air_vy_cuts(&k, 14) && air_vy_cuts(&k, 15) && air_vy_cuts(&k, 40));
+        assert!(!air_vy_cuts(&Kit { double_shown: 0, ..k }, 20) && !air_vy_cuts(&Kit { double_anim: NO_DOUBLE_ANIM, ..k }, 20));
+    }
+
+    #[test]
+    fn a_double_jump_its_animation_carries_along_moves_the_path() {
+        // Ness's forward one carries him 0.6, 0.88, 1.16 along his facing on the frames after it shows, on top of his drift.
+        let along = [0.6, 0.8846, 1.157];
+        let k = Kit { double_anim: DoubleAnim { along: [&along, &[]], ..NO_DOUBLE_ANIM }, double_shown: 18, ..kit() };
+        let mut path = vec![(10.0, 0.0); 6];
+        add_double_along(&k, -1.0, 17, &mut path);
+        let xs: Vec<f32> = path.iter().map(|p| (p.0 * 1e4).round() / 1e4).collect();
+        assert_eq!(xs, vec![10.0, 10.0, 9.4, 9.1154, 8.843, 8.843]);
+        // Planned again later in it, from where it is: only what's still to come.
+        let mut later = vec![(0.0, 0.0); 3];
+        add_double_along(&k, 1.0, 20, &mut later);
+        assert!((later[0].0 - (0.8846 - 0.6)).abs() < 1e-4 && (later[1].0 - (1.157 - 0.6)).abs() < 1e-4 && later[2].0 == later[1].0);
+        // The back one has none here.
+        let mut back = vec![(0.0, 0.0); 3];
+        add_double_along(&Kit { double_back: true, ..k }, 1.0, 17, &mut back);
+        assert!(back.iter().all(|p| p.0 == 0.0));
+    }
+
+    #[test]
     fn it_short_hops_only_when_no_full_hop_reaches() {
         // Low and landing soon: a full hop rises past it, and comes down too late.
         let target = landing_low(2.0, 25);
@@ -2036,7 +2293,7 @@ mod tests {
         // moves 1.027 forward, then 0.965, 1.03 and 1.092 back; she keeps facing left. With the stick neutral (case 106): 1.086, then 0.
         let zelda = kit();
         let mut heights = Vec::new();
-        with_double(&zelda, &ZELDA_FULL_HOP, 23, &mut heights);
+        with_double(&zelda, &ZELDA_FULL_HOP, 23, false, &mut heights);
         let dj = Kit { hop: &heights, ..zelda };
         let mut out = Vec::new();
         // Airborne 22 still forward (left), the stick back (right) from 23.
@@ -2080,7 +2337,7 @@ mod tests {
         assert!(used.miss.is_some() && used.plan.double_on == 0, "{used:?}");
         // Once it's under way, the plan goes on from the double jump's own heights.
         let mut heights = Vec::new();
-        with_double(&kit(), &ZELDA_FULL_HOP, p.plan.double_on, &mut heights);
+        with_double(&kit(), &ZELDA_FULL_HOP, p.plan.double_on, false, &mut heights);
         let dj = Kit { hop: &heights, cut_rise: &[], ..kit() };
         let after = Partner::Airborne { x: 0.0, vx: 0.0, airborne: p.plan.double_on + 1, base_y: 0.0, stick_now: 0, attacking_since: None, double_from: 0, double_near: 0 };
         let q = plan(&dj, after, -1.0, &at(&high, None), 1).unwrap();
@@ -2167,7 +2424,7 @@ mod tests {
     ];
 
     fn around(sends: Sends) -> Kit<'static> {
-        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends };
+        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends, root_up: &[], root_along: &[] };
         Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) }
     }
 
@@ -2205,7 +2462,7 @@ mod tests {
             Hitbox { frame: 6, id: 1, forward: 0.0, up: 8.0, radius: 30.0, damage: 2.5, kbg: 10.0, bkb: 30.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             Hitbox { frame: 9, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
-        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away };
+        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[] };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) };
         let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let t = Target { you_x: -100.0, ..at(&target, None) };
@@ -2221,7 +2478,7 @@ mod tests {
             Hitbox { frame: 6, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             Hitbox { frame: 7, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
-        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down };
+        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[] };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let low = vec![(0.0, -22.5); 120];
         let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&low, None), 1).unwrap();
