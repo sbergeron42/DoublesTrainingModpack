@@ -39,9 +39,10 @@ pub struct Hitbox {
     /// A capsule's other end, from (`forward`, `up`) the same way: (0, 0) for a circle.
     pub to: (f32, f32),
     /// Its depth (the world's z, relative to the fighter's), of (`forward`, `up`) and of the other end: the game's hits are 3D.
-    /// Depth is minus the model's x whichever way the fighter faces (facing left mirrors x, not depth), so it doesn't flip with
-    /// the facing. A box with no depth sits in the fighter's own plane. (Switch 1, 2026-11-14: SSBU Reversing Agent
-    /// docs/PARTNER_MOVE.md, "Depth".)
+    /// Depth is minus the model's x facing right. Facing left, the game mirrors most fighters (depth stays) but turns some round
+    /// (depth the other way: `Kit::depth_turns`, `box_depth`). A box with no depth sits in the fighter's own plane. (Switch 1,
+    /// 2026-11-14: SSBU Reversing Agent docs/PARTNER_MOVE.md, "Depth"; the turned ones from the box's and PC's logs, 2026-11-17,
+    /// docs/PARTNER_CAST.md.)
     pub depth: (f32, f32),
 }
 
@@ -389,6 +390,11 @@ pub struct Kit<'a> {
     /// stick held against the facing): set by the planner for a plan with a double jump, and by the mod once one is pressed.
     pub double_shown: u32,
     pub double_back: bool,
+    /// Whether the game turns this fighter round when it faces left, rather than mirroring it, so its boxes' depth is the other way
+    /// then (`box_depth`). Facing left in the milestone 2 sweep, the logged box depth of Fox, Falco, Ike, Lucario, Link, Young
+    /// Link, Zero Suit Samus, Marth, Roy, Chrom, Lucina, Ganondorf and Sheik was minus the kit's (mean error 0.04 to 0.36 that way),
+    /// and Ganondorf's forward air missed Fox 22 times in 30 for it (2026-11-17, SSBU Reversing Agent docs/PARTNER_CAST.md).
+    pub depth_turns: bool,
 }
 
 /// What a fighter's double jump animation does that its params don't (box captures, build djcap, 2026-11-17: SSBU Reversing Agent
@@ -1087,6 +1093,13 @@ fn out_of_reach(kit: &Kit, boxes: &Boxes, map: &[f32], path_from: u32, path_offs
 
 /// Whether an attack showing on airborne frame `attack_on` changes the heights after it by `DoubleAnim::air_vy`: Kazuya's, during
 /// his double jump. The reach map has the heights without it.
+/// A box's depth in the world for a partner facing `lr`, and its other end's depth from it: `Hitbox::depth`, the other way for a
+/// fighter the game turns round when it faces left (`Kit::depth_turns`).
+fn box_depth(kit: &Kit, lr: f32, b: &Hitbox) -> (f32, f32) {
+    let s = if kit.depth_turns && lr < 0.0 { -1.0 } else { 1.0 };
+    (s * b.depth.0, s * (b.depth.1 - b.depth.0))
+}
+
 fn air_vy_cuts(kit: &Kit, attack_on: u32) -> bool {
     kit.double_anim.air_vy > 0.0 && kit.double_shown > 0 && attack_on > kit.double_shown
 }
@@ -1171,8 +1184,9 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
                 if far < WANTED_MARGIN {
                     for b in on_frame.iter().filter(|b| !kit.attack.wants(b)) {
                         let hx = px + lr * b.forward;
-                        let to = (lr * b.to.0, b.to.1, b.depth.1 - b.depth.0);
-                        early_unwanted = early_unwanted.min(target.gap(ti, hx, py + b.up, b.depth.0, to, b.radius, bounds));
+                        let (z, dz) = box_depth(kit, lr, b);
+                        let to = (lr * b.to.0, b.to.1, dz);
+                        early_unwanted = early_unwanted.min(target.gap(ti, hx, py + b.up, z, to, b.radius, bounds));
                     }
                 }
                 continue;
@@ -1197,7 +1211,8 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
             }
             let (tx, _) = target.path[ti];
             let hx = px + lr * b.forward;
-            let g = target.gap(ti, hx, py + b.up, b.depth.0, (lr * b.to.0, b.to.1, b.depth.1 - b.depth.0), b.radius, bounds);
+            let (z, dz) = box_depth(kit, lr, b);
+            let g = target.gap(ti, hx, py + b.up, z, (lr * b.to.0, b.to.1, dz), b.radius, bounds);
             if !kit.attack.wants(b) {
                 frame_unwanted = frame_unwanted.min(g);
                 if first_wanted.map_or(true, |w| b.id < w) {
@@ -1802,6 +1817,20 @@ mod tests {
         }
         println!("{frames} frames; side on, {flat_wrong} would be wrong");
         assert!(frames >= 30 && flat_wrong >= 3, "{frames} {flat_wrong}");
+    }
+
+    #[test]
+    fn a_fighter_turned_round_facing_left_has_its_boxes_depth_the_other_way() {
+        // Ganondorf's forward air, frame 17, box 1: the kit's depth 1.075; facing left the game logged -1.206 (box, 2026-11-17).
+        let b = Hitbox { frame: 17, id: 1, forward: 13.4, up: 4.6, radius: 5.5, damage: 18.0, kbg: 93.0, bkb: 20.0, to: (0.0, 0.0),
+                         depth: (1.075, 1.5) };
+        let turned = Kit { depth_turns: true, ..kit() };
+        let close = |(z, dz): (f32, f32), (wz, wdz): (f32, f32)| (z - wz).abs() < 1e-5 && (dz - wdz).abs() < 1e-5;
+        assert!(close(box_depth(&turned, -1.0, &b), (-1.075, -0.425)));
+        assert!(close(box_depth(&turned, 1.0, &b), (1.075, 0.425)));
+        // Mirrored (the rest): the same depth either way.
+        assert!(close(box_depth(&kit(), -1.0, &b), (1.075, 0.425)));
+        assert!(close(box_depth(&kit(), 1.0, &b), (1.075, 0.425)));
     }
 
     #[test]

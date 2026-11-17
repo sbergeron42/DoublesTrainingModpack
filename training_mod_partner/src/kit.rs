@@ -254,6 +254,8 @@ pub struct FighterKit {
     pub double_root: [Vec<f32>; 2],
     pub double_lift: bool,
     pub double_air_vy: f32,
+    /// `plan::Kit::depth_turns`, from the move line's `depth_turns=1`: the game turns this fighter round facing left.
+    pub depth_turns: bool,
     /// Each aerial's root motion, in `AERIALS` order (`plan::Move::root_up`, `root_along`), from the move line's `root_up_<aerial>`
     /// and `root_along_<aerial>` (`Aerial::name`, comma separated): empty for none.
     pub air_root: [[Vec<f32>; 2]; 5],
@@ -378,6 +380,7 @@ impl FighterKit {
             double_root: Default::default(),
             double_lift: false,
             double_air_vy: 0.0,
+            depth_turns: false,
             air_root: Default::default(),
             jostle: Vec::new(),
         };
@@ -432,6 +435,7 @@ impl FighterKit {
                     kit.double_root = [list("double_root")?, list("double_root_back")?];
                     kit.double_lift = number::<u32>(rest, "double_lift").map_or(false, |v| v == 1);
                     kit.double_air_vy = number::<f32>(rest, "double_air_vy").unwrap_or(0.0);
+                    kit.depth_turns = number::<u32>(rest, "depth_turns").map_or(false, |v| v == 1);
                     for a in AERIALS {
                         kit.air_root[a.index()] = [list(&format!("root_up_{}", a.name()))?, list(&format!("root_along_{}", a.name()))?];
                     }
@@ -524,6 +528,7 @@ impl FighterKit {
             air_gravity: self.air_gravity,
             fall_cap: self.fall_cap,
             attack,
+            depth_turns: self.depth_turns,
             ..*rest
         };
         match self.movement {
