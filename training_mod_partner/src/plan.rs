@@ -1036,6 +1036,9 @@ fn far_gap(px: f32, py: f32, reach: f32, target: &Target, ti: usize, bounds: &[O
 fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path_offset: u32, target: &Target, bounds: &[Option<Bound>],
              out: &mut Vec<f32>) {
     out.clear();
+    // An aerial its root moves can be up to `root_reach` from the path: nearer by as much at most.
+    let root_reach = kit.attack.root_reach();
+    let rises = rises(kit);
     for n in path_from..=kit.hop.len() as u32 {
         let ti = (path_offset + (n - path_from)) as usize - 1;
         if ti >= target.path.len() || target.lands.map_or(false, |l| ti + LAND_MARGIN >= l) {
@@ -1045,9 +1048,8 @@ fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path
         let (px, py) = path[(n - path_from) as usize];
         // Under an aerial the partner may be higher (`Kit::aerial_rise`): the map is never more than the real gap either way.
         let far = far_gap(px, py, boxes.reach, target, ti, bounds);
-        // An aerial its root moves can be up to `root_reach` from the path: nearer by as much at most.
-        let far = rises(kit).iter().fold(far, |g, &r| g.min(far_gap(px, py + r, boxes.reach, target, ti, bounds)));
-        out.push(far - kit.attack.root_reach());
+        let far = rises.iter().fold(far, |g, &r| g.min(far_gap(px, py + r, boxes.reach, target, ti, bounds)));
+        out.push(far - root_reach);
     }
 }
 
@@ -1093,25 +1095,38 @@ fn air_vy_cuts(kit: &Kit, attack_on: u32) -> bool {
 /// offset `path_offset`).
 fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from: u32, path_offset: u32, attack_on: u32,
               target: &Target, bounds: &[Option<Bound>], push: &[Push]) -> Trial {
-    let lands = target.lands;
-    let mut closest = f32::MAX;
-    let mut window_on = u32::MAX;
     // The path has the uncut hop's heights: an early attack changes them.
     let hop = boxes.hop(kit, attack_on);
     let rise = aerial_rise(kit, attack_on);
     // Kazuya's aerial in his double jump sets his speed up (`DoubleAnim::air_vy`) from the frame after it shows.
     let air_vy = if air_vy_cuts(kit, attack_on) { kit.double_anim.air_vy } else { 0.0 };
-    let at = |n: u32| {
+    // Most aerials have neither that nor a root that moves the partner (`Move::root_up`, `root_along`), and get the plain
+    // position: the attack loop is most of a plan's time, and one position for both cost every plan 16% (Zelda against Falcon's
+    // forward tilt, `test_returns`, 0.53 to 0.62 ms on the PC; box sweep di10, 2026-11-17).
+    if air_vy == 0.0 && kit.attack.root_up.is_empty() && kit.attack.root_along.is_empty() {
+        return attack_at(kit, boxes, lr, path_from, path_offset, attack_on, target, bounds, push, |n: u32| {
+            let (x, y) = path[(n - path_from) as usize];
+            (x, y - kit.hop[n as usize - 1] + hop[n as usize - 1] + rise)
+        });
+    }
+    attack_at(kit, boxes, lr, path_from, path_offset, attack_on, target, bounds, push, |n: u32| {
         let (x, y) = path[(n - path_from) as usize];
         let h = if air_vy > 0.0 && n > attack_on {
             hop[attack_on as usize - 1] + rise_in(air_vy, kit.air_gravity, kit.fall_cap, n - attack_on)
         } else {
             hop[n as usize - 1]
         };
-        // An aerial its root moves (`Move::root_up`, `root_along`).
         let (along, up) = kit.attack.root_at(n - attack_on);
         (x + lr * along, y - kit.hop[n as usize - 1] + h + rise + up)
-    };
+    })
+}
+
+/// `try_attack` with the partner's position on airborne frame `n` under the attack (`at`).
+fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32, attack_on: u32, target: &Target,
+             bounds: &[Option<Bound>], push: &[Push], at: impl Fn(u32) -> (f32, f32)) -> Trial {
+    let lands = target.lands;
+    let mut closest = f32::MAX;
+    let mut window_on = u32::MAX;
     // The push between the fighters on each attack frame (`Jostle`): carried on from the push coming into the attack, with the
     // attack's own boxes.
     let mut shifts = [0.0f32; PUSH_FRAMES];
