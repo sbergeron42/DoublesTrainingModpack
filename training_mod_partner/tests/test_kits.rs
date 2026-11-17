@@ -281,7 +281,9 @@ fn generated_boxes_give_the_captured_moves_and_plans() {
         assert_eq!(moves(&captured), moves(&generated), "{name}: the moves worked out from the boxes");
         for (hc, hg) in captured.hits.iter().zip(&generated.hits) {
             for allow in [Jumps::Auto, Jumps::Full] {
-                let base = Kit { allow, ..ZELDA_KIT };
+                // No fast fall: the jumps and boxes are what's compared, and a fast fall's choice between near ties follows the heights'
+                // third decimal.
+                let base = Kit { allow, dive_speed: 0.0, ..ZELDA_KIT };
                 let (kc, kg) = (captured.kit(captured.attack(hc), &base), generated.kit(generated.attack(hg), &base));
                 for (ahead, real) in [(50.0, false), (78.0, false), (78.0, true)] {
                     for fl in &flights {

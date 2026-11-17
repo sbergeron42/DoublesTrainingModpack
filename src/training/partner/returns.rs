@@ -47,7 +47,7 @@ use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
 use training_mod_partner::plan::{
-    fall_step, plan_costed, plan_on, with_double, Capsule, Cost, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
+    fall_step, plan_costed, plan_on, plan_steps, with_double, with_fast_fall, Capsule, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
 use training_mod_partner::kit::{generated_kit_file, kit_file, Aerial, FighterKit, Hit, AERIALS, KIT_SD};
@@ -76,8 +76,19 @@ const ATTACK: Buttons =
 const SPECIAL: Buttons =
     Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::SPECIAL.bits() | Buttons::SPECIAL_RAW.bits());
 const STICK: i8 = 127;
-// Held through the jump squat, for a full hop.
+// Held through the jump squat, for a full hop: its jump_squat_frame + 3 (6 for the 3 of every fighter but one), at least
+// JUMP_HOLD_FRAMES. Kazuya's squat is 6: let go after 6 frames, he short hops (Switch 1, 2026-11-17).
 const JUMP_HOLD_FRAMES: u32 = 6;
+
+/// How many frames from the jump's press it's held, for a full hop: through the partner's squat (see JUMP_HOLD_FRAMES).
+pub(super) fn jump_hold_frames() -> u32 {
+    JUMP_HOLD_FRAMES.max(base_kit().jump_squat + 3)
+}
+
+/// The same for a fighter kind's kit, for the capture pass: the partner kit is only set when a rep begins.
+pub(super) fn jump_hold_frames_of(kind: i32) -> u32 {
+    JUMP_HOLD_FRAMES.max(kit_of(kind).and_then(|k| k.movement).map_or(0, |m| m.jump_squat) + 3)
+}
 // The forward air's late hit does 4%, its sweet spot 20%.
 // Enough of the flight for the plan: its longest wait and the hop.
 const PREDICT_FRAMES: usize = 150;
@@ -325,6 +336,8 @@ struct Rep {
     status_decided: i32,
     // The plans tried, the frame the next may be, and why the last said no.
     tries: u32,
+    // At The Hit: a whole second planning pass (fast falls, double jumps) found nothing at all this rep, so tries after it skip it.
+    extra_found_none: bool,
     next_try: u32,
     refused: Option<Miss>,
     // Where the mod took it from: the speed along the ground or through the air, and the facing the plan was made for.
@@ -353,6 +366,8 @@ struct Rep {
     short: bool,
     double_on: u32,
     double_stick: i8,
+    // The airborne frame its fast fall showed on, once pressed (0 before): from then `hop_table` has its heights.
+    fast_fall_on: u32,
     hop_table: Vec<f32>,
     // Its vertical speed on the last frame, to tell free fall from a jump's rise.
     last_vy: f32,
@@ -486,6 +501,7 @@ impl Rep {
             busy_why: "",
             status_decided: -1,
             tries: 0,
+            extra_found_none: false,
             next_try: 0,
             refused: None,
             start_vx: 0.0,
@@ -505,6 +521,7 @@ impl Rep {
             short: false,
             double_on: 0,
             double_stick: 0,
+            fast_fall_on: 0,
             hop_table: Vec::new(),
             last_vy: 0.0,
             p1_throwing: false,
@@ -592,15 +609,25 @@ impl Rep {
         self.stimulus_frame().map(|s| s + self.reaction)
     }
 
-    /// The kit it's returning with, and the jumps the Return Jump row allows. In a short hop, or once its double jump is under way,
-    /// the heights it's following replace the hop; already in the air when taken, its own fall does. Nothing cuts those short, and
-    /// after a double jump the attack comes after it.
+    /// The kit it's returning with, and the jumps the Return Jump row allows. In a short hop, or once its double jump or fast fall
+    /// is under way, the heights it's following replace the hop; already in the air when taken, its own fall does. Nothing cuts
+    /// those short, after a double jump the attack comes after it, and once fast falling there's no other fast fall to plan.
     fn kit(&self) -> Kit<'_> {
         let (allow, attack, base) = (self.jumps, self.attack, base_kit());
         let jostle = self.jostle_kit();
-        if self.short || self.double_on > 0 {
+        if self.short || self.double_on > 0 || self.fast_fall_on > 0 {
             let first_attack = if self.from_air { 1 } else if self.short { base.short_first_attack } else { base.first_attack };
-            Kit { hop: &self.hop_table, cut_rise: &[], first_attack: first_attack.max(self.double_on + 1), allow, attack, jostle, ..base }
+            let dive_speed = if self.fast_fall_on > 0 { 0.0 } else { base.dive_speed };
+            Kit {
+                hop: &self.hop_table,
+                cut_rise: &[],
+                first_attack: first_attack.max(self.double_on + 1),
+                allow,
+                attack,
+                jostle,
+                dive_speed,
+                ..base
+            }
         } else if self.from_air {
             Kit { hop: &self.air_hop, cut_rise: &[], first_attack: 1, allow, attack, jostle, ..base }
         } else {
@@ -1193,18 +1220,36 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     } else {
         None
     };
-    // The whole plan on this frame, every jump it may use, for each move in turn until one lands. Planning it a step a frame cost
-    // returns and saved no frames: a plan's slowest frames, 2.6 to 2.8 ms, missed no vsync on the Training stage or Town and City
-    // (Switch 2, 2026-11-10; the agent repo's docs/PARTNER_HOPS.md, "Frames").
+    // The whole plan on this frame, for each move in turn until one lands well (`THIN_MARGIN`): first every move with its plain
+    // jumps (`PLAIN_STEPS`), then, where none landed well, with fast falls and double jumps (`EXTRA_STEPS`); where still none did, the
+    // first move that landed at all. Planning it a step a frame cost returns and saved no frames: a plan's slowest frames, 2.6 to 2.8
+    // ms, missed no vsync on the Training stage or Town and City (Switch 2, 2026-11-10; the agent repo's docs/PARTNER_HOPS.md,
+    // "Frames").
     let mut cost = NO_COST;
     let mut planned: Option<Planned> = None;
     let (mut turn, mut facing) = (0, lr);
     let mut first_try: Option<(Hit, Option<Planned>)> = None;
-    for &(hit, turns) in usable.iter().flatten().filter(|_| forced.is_none()) {
+    let lands = |p: &Option<Planned>| p.as_ref().filter(|p| p.miss.is_none()).map(|p| p.plan.margin);
+    // Each move's best so far (by margin), for the second pass to better.
+    let mut so_far: [Option<Planned>; CHOICES] = [None; CHOICES];
+    let mut chosen: Option<(Hit, bool, Planned)> = None;
+    // The second pass: not again once a whole one found nothing at all this rep (the planning is tried again each frame until a plan
+    // lands), and no new move once this frame has made `FRAME_ARCS` arcs.
+    let mut extra_whole = false;
+    'passes: for (pass_i, pass) in [&PLAIN_STEPS[..], &EXTRA_STEPS[..]].into_iter().enumerate() {
+    if pass_i == 1 && r.extra_found_none {
+        break;
+    }
+    extra_whole = pass_i == 1;
+    for (i, (hit, turns)) in usable.iter().enumerate().filter_map(|(i, u)| u.map(|u| (i, u))).filter(|_| forced.is_none()) {
+        if pass_i == 1 && cost.arcs.iter().sum::<u32>() >= FRAME_ARCS {
+            extra_whole = false;
+            break 'passes;
+        }
         // The jump can't be applied until the turn is showing.
-        turn = if turns { turn_frames } else { 0 };
-        facing = if turns { -lr } else { lr };
-        let from = air_from.unwrap_or(Partner::Moving { x, y, vx, turning: turn > 0, run_room: run_room(r.partner, x, facing, status) });
+        let turn_here = if turns { turn_frames } else { 0 };
+        let facing_here = if turns { -lr } else { lr };
+        let from = air_from.unwrap_or(Partner::Moving { x, y, vx, turning: turn_here > 0, run_room: run_room(r.partner, x, facing_here, status) });
         r.set_hit(hit);
         let p = {
             let kit = r.kit();
@@ -1221,21 +1266,52 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             } else {
                 kit
             };
-            plan_costed(&kit, from, facing, &r.target_from(now), turn + 1, &mut cost)
+            plan_steps(&kit, from, facing_here, &r.target_from(now), turn_here + 1, pass, &mut cost)
         };
-        if p.as_ref().map_or(false, |p| p.miss.is_none()) {
-            planned = p;
-            break;
+        // This move's best of both passes.
+        let best = match (lands(&so_far[i]), lands(&p)) {
+            (Some(a), Some(b)) if a >= b => so_far[i],
+            (Some(_), None) => so_far[i],
+            (None, None) if so_far[i].is_some() => so_far[i],
+            _ => p,
+        };
+        so_far[i] = best;
+        if lands(&best).map_or(false, |m| m >= THIN_MARGIN) {
+            chosen = Some((hit, turns, best.unwrap()));
+            break 'passes;
         }
         if first_try.is_none() {
-            first_try = Some((hit, p));
+            first_try = Some((hit, best));
         }
     }
-    // None landed: the first move's answer is the one kept.
-    if planned.is_none() {
-        if let Some((hit, p)) = first_try {
+    }
+    if extra_whole && so_far.iter().all(|p| lands(p).is_none()) {
+        r.extra_found_none = true;
+    }
+    // None landed well: the first move that landed at all, else the first move's answer.
+    if chosen.is_none() {
+        for (i, (hit, turns)) in usable.iter().enumerate().filter_map(|(i, u)| u.map(|u| (i, u))).filter(|_| forced.is_none()) {
+            if let Some(p) = so_far[i].filter(|p| p.miss.is_none()) {
+                chosen = Some((hit, turns, p));
+                break;
+            }
+        }
+    }
+    match chosen {
+        Some((hit, turns, p)) => {
             r.set_hit(hit);
-            planned = p;
+            planned = Some(p);
+            turn = if turns { turn_frames } else { 0 };
+            facing = if turns { -lr } else { lr };
+        }
+        None => {
+            if let Some((hit, p)) = first_try {
+                r.set_hit(hit);
+                planned = p;
+                let turns = usable.iter().flatten().find(|(h, _)| *h == hit).map_or(false, |(_, t)| *t);
+                turn = if turns { turn_frames } else { 0 };
+                facing = if turns { -lr } else { lr };
+            }
         }
     }
     r.tries += 1;
@@ -1529,6 +1605,10 @@ fn turns(hit: Hit, away: bool) -> bool {
 
 /// How many moves a rep can plan with, in order (one for each aerial).
 const CHOICES: usize = 5;
+/// At The Hit's planning frame starts no new move in its second pass (`EXTRA_STEPS`) once it has made this many arcs: on Switch 1
+/// (2026-11-16) Captain Falcon's frames that went through every move twice took up to 22.5 ms at about 1,200 arcs (SSBU Reversing
+/// Agent docs/PARTNER_DI.md).
+const FRAME_ARCS: u32 = 800;
 
 /// The moves to plan with, in order, each with whether it has to turn around first. `away` is that it faces away from you. Each
 /// aerial's weakest move is its late hit, and its strongest its sweet spot or meteor. Auto takes the late hit of the forward or
@@ -1808,7 +1888,14 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
                 let earliest = if turns { turn + 1 } else { gate.saturating_sub(now).max(1) };
                 let facing = if turns { -lr } else { lr };
                 let y = PostureModule::pos_y(boma);
-                let from = if turns { Partner::Moving { x, y, vx: 0.0, turning: true, run_room: 0.0 } } else { Partner::Standing { x, y } };
+                // Standing, it may run first, as far as its lane is clear (At The Hit's start does the same): Whole Drill planned as
+                // `Standing` never ran, and under DI the far starts were left a thin jump instead (SSBU Reversing Agent
+                // docs/PARTNER_DI.md).
+                let from = if turns {
+                    Partner::Moving { x, y, vx: 0.0, turning: true, run_room: 0.0 }
+                } else {
+                    Partner::Moving { x, y, vx: 0.0, turning: false, run_room: run_room(r.partner, x, facing, StatusModule::status_kind(boma)) }
+                };
                 r.set_hit(hit);
                 let start = Instant::now();
                 let tick = system_tick();
@@ -1870,7 +1957,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             let waited = |since: Option<u32>, frames: u32| since.map_or(false, |s| now.wrapping_sub(s) > frames);
             let gate_open = r.gate().map_or(false, |g| now + 1 >= g);
             let straight_up = Some(Plan {
-                jump_on: 1, run: 0, short: false, double_on: 0, stick: 0, attack_on: base_kit().first_attack, hit_on: 0, hit_frame: 0, margin: 0.0,
+                jump_on: 1, run: 0, short: false, double_on: 0, fast_fall_on: 0, stick: 0, attack_on: base_kit().first_attack, hit_on: 0, hit_frame: 0, margin: 0.0,
                 robust: false, deep: false, sling: 0,
             });
             if r.plan.is_none() && gate_open && (!r.planning || (r.contact.is_none() && waited(stimulus, NO_PASS_FRAMES))) {
@@ -1937,7 +2024,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     if is_in_hitstun(boma) || (airborne >= 1 && !in_air && r.attack_frame.is_none()) {
         return end(r, "interrupted", "Interrupted");
     }
-    let held = if !r.from_air && !r.short && now + 1 < jumped + JUMP_HOLD_FRAMES { JUMP } else { NEUTRAL };
+    let held = if !r.from_air && !r.short && now + 1 < jumped + jump_hold_frames() { JUMP } else { NEUTRAL };
 
     if let Some(attacked) = r.attack_frame {
         if r.attack_seen.is_none() && StatusModule::status_kind(boma) == *FIGHTER_STATUS_KIND_ATTACK_AIR {
@@ -2018,13 +2105,23 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         publish(pad(JUMP, stick), None, r, now);
         return None;
     }
+    // The fast fall: the stick down for one frame (a flick), the drift's stick kept across, showing the frame before the dive moves it
+    // (`plan::FF_AFTER_TOP`). From then on the plan follows its heights.
+    let down = if p.fast_fall_on > 0 && r.fast_fall_on == 0 && shows_on + 1 == p.fast_fall_on {
+        let base = r.kit().hop.to_vec();
+        with_fast_fall(&base_kit(), &base, p.fast_fall_on, &mut r.hop_table);
+        r.fast_fall_on = p.fast_fall_on;
+        -STICK
+    } else {
+        0
+    };
     if shows_on >= p.attack_on {
         r.attack_frame = Some(now + 1);
         let buttons = Buttons::from_bits_truncate(ATTACK.bits() | held.bits());
         let kind = air_kind(&r.chosen);
-        publish(pad(buttons, stick), Some(kind), r, now);
+        publish(pad_xy(buttons, stick, down), Some(kind), r, now);
     } else {
-        publish(pad(held, stick), None, r, now);
+        publish(pad_xy(held, stick, down), None, r, now);
     }
     None
 }
@@ -2095,8 +2192,9 @@ fn plan_before_di(r: &mut Rep, now: u32, x: f32, y: f32, lr: f32, gate: u32, hit
 /// now if `check_going_now` says so. None: hold and wait, as before.
 unsafe fn watch_before_di(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, status: i32,
                           usable: [Option<(Hit, bool)>; CHOICES]) -> Option<Watched> {
-    // Zelda only: going before the DI shows was checked with her alone (SSBU Reversing Agent docs/PARTNER_KNOCKBACK.md).
-    if r.hold_over || r.fan_decided || !partner_is_zelda() {
+    // Any partner, as Whole Drill's `plan_before_di` already was: it goes early only where every DI's flight is reached with the
+    // wanted margin the same way, from its own kit (SSBU Reversing Agent docs/PARTNER_KNOCKBACK.md, docs/PARTNER_DI.md).
+    if r.hold_over || r.fan_decided {
         return None;
     }
     let gate = r.gate()?;
@@ -2157,7 +2255,7 @@ pub fn detail() -> String {
     };
     format!(
         "mode=return planning={} start_x={:.3} stim={} react={} began={} move_start={} first_hitbox={} contact={} gate={} launch_final={} lands={} \
-         first_input={} jump={} attack={} attack_seen={} jump_on={} run={} sling={} run_hold={} short={} double_on={} jumps={} short_done={} double_done={} \
+         first_input={} jump={} attack={} attack_seen={} jump_on={} run={} sling={} run_hold={} short={} double_on={} fast_fall_on={} jumps={} short_done={} double_done={} ff_done={} \
          stick={} attack_on={} hit_on={} hit_frame={} margin={:.3} robust={} deep={} miss={} \
          last_miss={} last_stick={} last_attack_on={} replans={} blind={} hit={} dealt={:.2} sent_x={:.4} sent_y={:.4} p1_x={:.3} \
          target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} motion={:#x} shapes={}/{} shapes_from={} hit_shape={} \
@@ -2192,6 +2290,7 @@ pub fn detail() -> String {
         r.run_hold as i32,
         plan.map_or(0, |p| p.short as i32),
         plan.map_or(0, |p| p.double_on),
+        plan.map_or(0, |p| p.fast_fall_on),
         match r.jumps {
             Jumps::Auto => "auto",
             Jumps::Full => "full",
@@ -2200,6 +2299,7 @@ pub fn detail() -> String {
         },
         r.short as i32,
         r.double_on,
+        r.fast_fall_on,
         plan.map_or(0, |p| p.stick),
         plan.map_or(-1, |p| p.attack_on as i64),
         plan.map_or(-1, |p| p.hit_on as i64),

@@ -58,7 +58,12 @@ const SHIELD: Buttons =
     Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::GUARD.bits() | Buttons::GUARD_HOLD.bits());
 
 const STICK: i32 = 127;
-const JUMP_HOLD_FRAMES: u32 = 6; // through Zelda's jump squat: a full hop
+/// Frames a full hop's jump is held from its press: through the partner's squat (returns::jump_hold_frames_of: 6, Kazuya 9), set
+/// from its fighter kind when each run starts.
+static JUMP_HOLD: AtomicU32 = AtomicU32::new(6);
+fn jump_hold() -> u32 {
+    JUMP_HOLD.load(Relaxed)
+}
 const ATTACK_FRAME: u32 = 10;
 const DRIFT_FROM: u32 = 5; // once airborne, so the jump itself goes straight up
 const AIR_RUN_FRAMES: u32 = 110;
@@ -276,8 +281,30 @@ const KIT_SPECIAL_RUN_FRAMES: u32 = 200;
 // The stick on a diagonal (127 / sqrt 2), and half way.
 const DIAG: i32 = 90;
 const HALF: i32 = 64;
-const KIT_MOVE_ITEMS: [u32; 10] =
-    [KIT_DRIFT_F, KIT_DRIFT_B, KIT_RUN_JUMP_F, KIT_RUN_JUMP_B, KIT_DOUBLE_F, KIT_DOUBLE_B, KIT_EARLY_3, KIT_EARLY_4, KIT_EARLY_5, KIT_DOUBLE_N];
+const KIT_MOVE_ITEMS: [u32; 16] = [
+    KIT_DRIFT_F, KIT_DRIFT_B, KIT_RUN_JUMP_F, KIT_RUN_JUMP_B, KIT_DOUBLE_F, KIT_DOUBLE_B, KIT_EARLY_3, KIT_EARLY_4, KIT_EARLY_5,
+    KIT_DOUBLE_N, KIT_FF_EARLY, KIT_FF_TOP, KIT_FF_MID, KIT_FF_LATE, KIT_FF_HELD, KIT_FF_DRIFT,
+];
+// Only in KIT_MOVE's cycle: fast falls (SSBU Reversing Agent docs/PARTNER_DI.md). A full hop with the stick neutral, then down for
+// one frame (a flick) on script frame `kit_ff_at`, then neutral: before the top of the hop (nothing, if the game only takes it once
+// falling), and on three frames after. Then the stick held down from before the top (whether holding gets it at the top), and
+// drifting forward with the flick on the diagonal of forward and down (what the flick does to the drift).
+// Not 189 to 198: KIT_SLING_ITEMS.
+const KIT_FF_EARLY: u32 = 231;
+const KIT_FF_TOP: u32 = 232;
+const KIT_FF_MID: u32 = 233;
+const KIT_FF_LATE: u32 = 234;
+const KIT_FF_HELD: u32 = 235;
+const KIT_FF_DRIFT: u32 = 236;
+
+fn kit_ff_at(scenario: u32) -> u32 {
+    match scenario {
+        KIT_FF_EARLY | KIT_FF_HELD => 18,
+        KIT_FF_TOP => 28,
+        KIT_FF_LATE => 42,
+        _ => 34,
+    }
+}
 const KIT_DRIFT_FROM: u32 = 6;
 const KIT_DRIFT_FRAMES: u32 = 30;
 const KIT_RUN_FRAMES: u32 = 10;
@@ -403,7 +430,7 @@ fn inputs_xy(buttons: Buttons, stick_x: i32, stick_y: i32) -> MappedInputs {
 fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)> {
     let forward = STICK * lr;
     let back = -forward;
-    let jump_or_neutral = if f < JUMP_HOLD_FRAMES { JUMP } else { NEUTRAL };
+    let jump_or_neutral = if f < jump_hold() { JUMP } else { NEUTRAL };
     let fair = unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_F };
     let bair = unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_B };
     let still = |kind: i32| Some(if f == ATTACK_FRAME { (inputs(ATTACK, 0), Some(kind)) } else { (inputs(jump_or_neutral, 0), Some(kind)) });
@@ -488,7 +515,7 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
             } else {
                 0
             };
-            let jump = t > 0 && (KIT_SLING_RUN + t..KIT_SLING_RUN + t + JUMP_HOLD_FRAMES).contains(&f);
+            let jump = t > 0 && (KIT_SLING_RUN + t..KIT_SLING_RUN + t + jump_hold()).contains(&f);
             Some((inputs(if jump { JUMP } else { NEUTRAL }, stick), None))
         }
         _ if KIT_SPECIAL_MOVING_ITEMS.contains(&scenario) && f >= KIT_SPECIAL_RUN_FRAMES => None,
@@ -561,7 +588,13 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
         _ if KIT_MOVE_ITEMS.contains(&scenario) && f >= if [KIT_DOUBLE_F, KIT_DOUBLE_B, KIT_DOUBLE_N].contains(&scenario) { KIT_DOUBLE_RUN_FRAMES } else { KIT_MOVE_RUN_FRAMES } => None,
         KIT_DOUBLE_N => {
             let stick = if (KIT_DRIFT_FROM..KIT_DOUBLE_AT - 2).contains(&f) { forward } else { 0 };
-            Some((inputs(if f < JUMP_HOLD_FRAMES || f == KIT_DOUBLE_AT { JUMP } else { NEUTRAL }, stick), None))
+            Some((inputs(if f < jump_hold() || f == KIT_DOUBLE_AT { JUMP } else { NEUTRAL }, stick), None))
+        }
+        KIT_FF_EARLY | KIT_FF_TOP | KIT_FF_MID | KIT_FF_LATE | KIT_FF_HELD | KIT_FF_DRIFT => {
+            let at = kit_ff_at(scenario);
+            let down = if scenario == KIT_FF_HELD { f >= at } else { f == at };
+            let x = if scenario == KIT_FF_DRIFT && f >= KIT_DRIFT_FROM { forward } else { 0 };
+            Some((inputs_xy(jump_or_neutral, x, if down { -STICK } else { 0 }), None))
         }
         KIT_DRIFT_F | KIT_DRIFT_B => {
             let way = if scenario == KIT_DRIFT_F { forward } else { back };
@@ -573,13 +606,13 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
             Some(if f < KIT_RUN_FRAMES {
                 (inputs(NEUTRAL, way), None)
             } else {
-                (inputs(if f < KIT_RUN_FRAMES + JUMP_HOLD_FRAMES { JUMP } else { NEUTRAL }, 0), None)
+                (inputs(if f < KIT_RUN_FRAMES + jump_hold() { JUMP } else { NEUTRAL }, 0), None)
             })
         }
         KIT_DOUBLE_F | KIT_DOUBLE_B => {
             let way = if scenario == KIT_DOUBLE_F { forward } else { back };
             let stick = if (KIT_DOUBLE_AT - 1..KIT_DOUBLE_AT + 4).contains(&f) { way } else { 0 };
-            Some((inputs(if f < JUMP_HOLD_FRAMES || f == KIT_DOUBLE_AT { JUMP } else { NEUTRAL }, stick), None))
+            Some((inputs(if f < jump_hold() || f == KIT_DOUBLE_AT { JUMP } else { NEUTRAL }, stick), None))
         }
         KIT_EARLY_3 | KIT_EARLY_4 | KIT_EARLY_5 => {
             let at = 3 + scenario - KIT_EARLY_3;
@@ -619,7 +652,7 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
             if f >= KIT_DOUBLE_RUN_FRAMES {
                 return None;
             }
-            Some((inputs(if f < JUMP_HOLD_FRAMES || f == KIT_DOUBLE_AT { JUMP } else { NEUTRAL }, 0), None))
+            Some((inputs(if f < jump_hold() || f == KIT_DOUBLE_AT { JUMP } else { NEUTRAL }, 0), None))
         }
         _ if f >= AIR_RUN_FRAMES => None,
         KIT_FULL_HOP => Some((inputs(jump_or_neutral, 0), None)),
@@ -914,7 +947,7 @@ const CALIB_FROM: u32 = 93;
 /// A case's input `t` frames after it settled, with the facing it started with.
 fn calib_input(case: Start, t: u32, lr: i32) -> (MappedInputs, Option<i32>) {
     let fair = unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_F };
-    let hold = |from: u32| if t >= from && t < from + JUMP_HOLD_FRAMES { JUMP } else { NEUTRAL };
+    let hold = |from: u32| if t >= from && t < from + jump_hold() { JUMP } else { NEUTRAL };
     match case {
         Start::Walk { stick, wait } => {
             if t < CALIB_WALK_FRAMES {
@@ -1236,7 +1269,7 @@ fn pre_roll_input(case: PreRoll, t: u32) -> MappedInputs {
         PreRoll::Turn { at, stick } if t >= at && t < at + 3 => inputs(NEUTRAL, stick),
         PreRoll::Jump { at, short, drift, double_after } => {
             let since = t.wrapping_sub(at);
-            let mut buttons = if t >= at && since < (if short { 1 } else { JUMP_HOLD_FRAMES }) { JUMP } else { NEUTRAL };
+            let mut buttons = if t >= at && since < (if short { 1 } else { jump_hold() }) { JUMP } else { NEUTRAL };
             if t >= at && double_after == Some(since) {
                 buttons = JUMP;
             }
@@ -1251,7 +1284,7 @@ fn pre_roll_input(case: PreRoll, t: u32) -> MappedInputs {
             let since = t - at;
             if since == after {
                 inputs(ATTACK, 0)
-            } else if since < (if short { 1 } else { JUMP_HOLD_FRAMES }) {
+            } else if since < (if short { 1 } else { jump_hold() }) {
                 inputs(JUMP, 0)
             } else {
                 inputs(NEUTRAL, 0)
@@ -1789,6 +1822,12 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
                             KIT_EARLY_4 => "early_nair_4",
                             KIT_EARLY_5 => "early_nair_5",
                             KIT_DOUBLE_N => "double_neutral",
+                            KIT_FF_EARLY => "ff_early",
+                            KIT_FF_TOP => "ff_top",
+                            KIT_FF_MID => "ff_mid",
+                            KIT_FF_LATE => "ff_late",
+                            KIT_FF_HELD => "ff_held",
+                            KIT_FF_DRIFT => "ff_drift",
                             KIT_FW_G_UP => "fw_ground_up",
                             KIT_FW_G_FWD_UP => "fw_ground_forward_up",
                             KIT_FW_G_FWD => "fw_ground_forward",
@@ -1853,7 +1892,15 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     let scenario = if LOOPING.load(Relaxed) { LOOP_SCENARIO.load(Relaxed) } else { SCENARIO.load(Relaxed) };
     if f == 0 {
         RUN_LR.store(if PostureModule::lr(module_accessor) < 0.0 { -1 } else { 1 }, Relaxed);
-        line(format!("R f={} run={} scenario={} lr={}", frame, RUN.load(Relaxed), scenario, RUN_LR.load(Relaxed)));
+        JUMP_HOLD.store(returns::jump_hold_frames_of(app::utility::get_kind(module_accessor)), Relaxed);
+        line(format!(
+            "R f={} run={} scenario={} lr={} jump_hold={}",
+            frame,
+            RUN.load(Relaxed),
+            scenario,
+            RUN_LR.load(Relaxed),
+            jump_hold()
+        ));
     }
     let mut mask = 0u32;
     for id in 0..8 {

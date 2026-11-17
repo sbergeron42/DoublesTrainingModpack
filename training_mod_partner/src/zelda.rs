@@ -264,4 +264,7 @@ pub const ZELDA_KIT: Kit<'static> = Kit {
     // Her run_accel_add + run_accel_mul. Her run is slower than her dash, so a run never speeds up to it.
     run_accel: 0.1733,
     turn_dash_lag: 2,
+    // Her fighter_param dive_speed_y: 1.6 times her fall speed.
+    dive_speed: 2.16,
+    aerial_rise: &[],
 };

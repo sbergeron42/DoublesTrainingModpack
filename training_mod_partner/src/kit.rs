@@ -245,6 +245,8 @@ pub struct FighterKit {
     /// next frame, g less each frame after, so the hop still peaks where it would. Switch 1, 13.0.5, 2026-11-12 (the movement pass,
     /// five fighters): exact for each. One on airborne frame 1 makes it a short hop. Used with a `move` line.
     pub cut_rise: Vec<(u32, f32)>,
+    /// `plan::Kit::aerial_rise`, from the move line's `aerial_rise` (comma separated): empty for none.
+    pub aerial_rise: Vec<f32>,
     /// Its jostle box tables (`jostle` lines; the push between fighters, `plan::Jostle`), by name: `jump_f`, `jump_b`, `double_f`,
     /// `double_b`, `fall` and `fall_aerial` by motion frame from 0, and each aerial's (`Aerial::name`) by game frame of the attack from
     /// 1. Each entry is (back, front, low, high) from its position along its facing (SSBU Reversing Agent
@@ -280,6 +282,8 @@ pub struct Movement {
     /// more than ground_brake (SSBU Reversing Agent docs/PARTNER_TURN.md: Zelda's 0.21 x 0.4724 + 0.105 = 0.2042, 0.088 over her
     /// 0.116, measured on Switch 1).
     pub turn_brake: Option<f32>,
+    /// The fast fall's speed (`dive`, its fighter_param dive_speed_y), if the move line has it.
+    pub dive_speed: Option<f32>,
 }
 
 /// The stick a turn is made with, as a fraction of full (the mod's 60 of 127).
@@ -358,6 +362,7 @@ impl FighterKit {
             fall_cap: 0.0,
             movement: None,
             cut_rise: Vec::new(),
+            aerial_rise: Vec::new(),
             jostle: Vec::new(),
         };
         for (n, line) in text.lines().enumerate() {
@@ -397,7 +402,11 @@ impl FighterKit {
                             (Ok(m), Ok(a)) => Some(round4(m * TURN_STICK + a - f("ground_brake")?)),
                             _ => None,
                         },
+                        dive_speed: number::<f32>(rest, "dive").ok(),
                     });
+                    if let Some(v) = rest.iter().find_map(|w| w.strip_prefix("aerial_rise=")) {
+                        kit.aerial_rise = floats(&v.split(',').collect::<Vec<_>>()).map_err(|e| format!("line {}: {e}", n + 1))?;
+                    }
                 }
                 "jostle" => {
                     let name = rest.first().ok_or_else(|| format!("line {}: no jostle table name", n + 1))?.to_string();
@@ -493,6 +502,9 @@ impl FighterKit {
                 run_speed: m.run_speed,
                 run_accel: m.run_accel,
                 turn_brake: m.turn_brake.unwrap_or(rest.turn_brake),
+                // A move line without it: no fast fall, rather than `rest`'s.
+                dive_speed: m.dive_speed.unwrap_or(0.0),
+                aerial_rise: &self.aerial_rise,
                 cut_rise: &self.cut_rise,
                 gravity: self.air_gravity,
                 ..base

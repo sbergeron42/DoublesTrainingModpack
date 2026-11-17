@@ -76,9 +76,16 @@ struct Record {
     // The jostle energy object's first GRAVITY_WORDS words, on the same frames (je=): it holds a normal and a pushed speed, each
     // with its own brake, which the flight model now reads (training_mod_partner::predict::JostleParts, 2026-11-15).
     jostle_raw: Option<[u32; GRAVITY_WORDS]>,
-    // The other kinetic energies' speeds (x, y), on the same frames: a hit moves its target by something more.
+    // The other kinetic energies' speeds (x, y), on the same frames: a hit moves its target by something more. Also on any frame in
+    // the air: Captain Falcon rises 3.1 on an aerial's first frame, and which energy (if any) moves him is the question (SSBU
+    // Reversing Agent docs/PARTNER_DI.md).
     energies: Option<[f32; ENERGY_SPEEDS]>,
+    // In the air: its ground collision shape (GroundModule::get_rhombus, false then true: x, y, z, w each), the shape's offset (x,
+    // y) and its correct kind (gr=), for the same question.
+    ground: Option<[f32; GROUND_WORDS]>,
 }
+
+const GROUND_WORDS: usize = 11;
 
 const ENERGY_SPEEDS: usize = 12;
 
@@ -326,6 +333,17 @@ fn write_rep(header: String, notes: Vec<String>, mut records: Vec<Record>) {
             }
             text.push('\n');
         }
+        if let Some(words) = &r.ground {
+            text.pop();
+            text.push_str(" gr=");
+            for (i, v) in words.iter().enumerate() {
+                if i > 0 {
+                    text.push(',');
+                }
+                text.push_str(&format!("{:.4}", v));
+            }
+            text.push('\n');
+        }
     }
     // Something else can hold the file for a while, an FTP read for one: on the Switch that cost 12 reps in 200.
     for _ in 0..WRITE_TRIES {
@@ -431,7 +449,8 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     } else {
         None
     };
-    let energies = if launched || in_hitstun {
+    let aloft = StatusModule::situation_kind(module_accessor) == *SITUATION_KIND_AIR;
+    let energies = if launched || in_hitstun || aloft {
         let ids = [
             *FIGHTER_KINETIC_ENERGY_ID_CONTROL,
             *FIGHTER_KINETIC_ENERGY_ID_MOTION,
@@ -449,6 +468,25 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
             }
         }
         Some(speeds)
+    } else {
+        None
+    };
+    let ground = if aloft {
+        let a = *GroundModule::get_rhombus(module_accessor, false);
+        let b = *GroundModule::get_rhombus(module_accessor, true);
+        Some([
+            a.x,
+            a.y,
+            a.z,
+            a.w,
+            b.x,
+            b.y,
+            b.z,
+            b.w,
+            GroundModule::get_offset_x(module_accessor),
+            GroundModule::get_offset_y(module_accessor),
+            GroundModule::get_correct(module_accessor) as f32,
+        ])
     } else {
         None
     };
@@ -493,6 +531,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
         gravity_raw,
         jostle_raw,
         energies,
+        ground,
     };
     if let Ok(mut records) = RECORDS.lock() {
         if records.len() < MAX_RECORDS {

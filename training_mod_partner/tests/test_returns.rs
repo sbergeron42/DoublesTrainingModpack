@@ -170,11 +170,13 @@ fn the_reach_map_finds_the_same_plans_for_every_move() {
     println!("{compared} plans compared");
 }
 
-/// Planning one step a frame finds the plan the whole search does: the first step that reaches gives exactly `plan`'s plan, and when
-/// `plan` doesn't reach, no step does. Each step is timed too, against the whole: what one frame pays at worst.
+/// Planning one step a frame finds the plan the whole search does: the first step that reaches gives exactly `plan`'s plan, unless its
+/// plan is thin (`THIN_MARGIN`): then the whole search goes on to later steps, and its plan ranks no worse (good with more of the
+/// other hurtboxes, or as many and at least the margin up to `WANTED_MARGIN`). When `plan` doesn't reach, no step does. Each step is timed too, against the whole: what one frame pays at worst.
 #[test]
 fn one_step_a_frame_plans_as_the_whole_search_does() {
-    use training_mod_partner::plan::{plan_step, steps, Cost, Jumps, Kit};
+    use training_mod_partner::plan::{plan_step, steps, Cost, Jumps, Kit, Plan, THIN_MARGIN, WANTED_MARGIN};
+    let rank = |p: &Plan| (2 - p.robust as u8 - p.deep as u8, !p.robust as u8, -p.margin.min(WANTED_MARGIN));
     let flights = load();
     let (mut compared, mut reached, mut whole_worst, mut step_worst) = (0, 0, 0f64, 0f64);
     for allow in [Jumps::Auto, Jumps::Full, Jumps::Short, Jumps::Double] {
@@ -204,7 +206,14 @@ fn one_step_a_frame_plans_as_the_whole_search_does() {
                     }
                     match whole.filter(|p| p.miss.is_none()) {
                         Some(w) => {
-                            assert_eq!(stepped, Some(w), "{allow:?} {ahead} ahead, {:.1}%, {start:?}", fl.damage);
+                            match stepped {
+                                Some(s) if s.plan.margin < THIN_MARGIN => assert!(
+                                    rank(&w.plan).partial_cmp(&rank(&s.plan)) != Some(core::cmp::Ordering::Greater),
+                                    "{allow:?} {ahead} ahead, {:.1}%, {start:?}: {w:?} against the first step's {s:?}",
+                                    fl.damage
+                                ),
+                                _ => assert_eq!(stepped, Some(w), "{allow:?} {ahead} ahead, {:.1}%, {start:?}", fl.damage),
+                            }
                             reached += 1;
                         }
                         None => assert!(stepped.is_none(), "{allow:?} {ahead} ahead, {:.1}%, {start:?}: {stepped:?}", fl.damage),
