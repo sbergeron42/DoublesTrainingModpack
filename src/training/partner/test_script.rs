@@ -16,11 +16,13 @@
 //! - F: the owned fighter, per frame during a run. O: another fighter, per frame during a run.
 //! - V: a fighter's saved values. L: a save state load began or ended. P: a fighter, per frame around a load.
 //! - C: an automatic load fired. Q: the automatic load trigger changed. Z: a rep loop ended, with the reps so far.
+//! - CY: a rep list's cycle: its load ended (and the frames skipped), every fighter at the pre-roll's start and at P1's input,
+//!   and the cycle ended early.
 //!
 //! The script runs in the fighter hook and publishes one input per frame, so an input published on frame N is written by
 //! the control call on frame N + 1. That's the path the partner's planner will use.
 
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::io::Write;
 use std::sync::Mutex;
 
@@ -146,6 +148,47 @@ const KIT_DASH_ATTACK_BACK: u32 = 111;
 const KIT_GRAB: u32 = 112;
 const KIT_GROUND_ITEMS: [u32; 10] =
     [KIT_JAB, KIT_FTILT, KIT_UTILT, KIT_DTILT, KIT_FSMASH, KIT_USMASH, KIT_DSMASH, KIT_DASH_ATTACK, KIT_DASH_ATTACK_BACK, KIT_GRAB];
+// Milestone 3 groundwork (2026-11-18), in KIT_GROUND's cycle after its attacks (kit_ground_move): ground movement from standing.
+// Walks at three sticks (40, 80, and ramped to 100 of 127, all under the dash's 0.85); dashes let go after 3, 9 and 20 script
+// frames; a dash back held into a run, then its brake; a dash turned back after 5 (the turn dash); a pivot (5 forward, 1 back,
+// let go) into a forward tilt; a standing turn, alone and into a forward tilt; up and forward smashes pressed 2 and 8 (up) or 2
+// and 6 (forward) frames into the dash; a dash attack on its second frame; a dash attack and an up smash from a run back; a tilt
+// pressed in the dash, after the dash is let go, and in a run's brake. Long runs go back, away from the target 60 units ahead.
+const KIT_GM_WALK_SLOW: u32 = 250;
+const KIT_GM_WALK_MID: u32 = 251;
+const KIT_GM_WALK_RAMP: u32 = 252;
+const KIT_GM_DASH_3: u32 = 253;
+const KIT_GM_DASH_9: u32 = 254;
+const KIT_GM_DASH_20: u32 = 255;
+const KIT_GM_RUN_BACK: u32 = 256;
+const KIT_GM_DASH_BACK_5: u32 = 257;
+const KIT_GM_PIVOT_FTILT: u32 = 258;
+const KIT_GM_TURN: u32 = 259;
+const KIT_GM_TURN_FTILT: u32 = 260;
+const KIT_GM_DASH_USMASH_2: u32 = 261;
+const KIT_GM_DASH_USMASH_8: u32 = 262;
+const KIT_GM_DASH_FSMASH_2: u32 = 263;
+const KIT_GM_DASH_FSMASH_6: u32 = 264;
+const KIT_GM_DASH_ATTACK_1: u32 = 265;
+const KIT_GM_RUN_ATTACK_BACK: u32 = 266;
+const KIT_GM_RUN_USMASH_BACK: u32 = 267;
+const KIT_GM_DASH_FTILT: u32 = 268;
+const KIT_GM_DASH_STOP_FTILT: u32 = 269;
+const KIT_GM_BRAKE_FTILT_BACK: u32 = 270;
+const KIT_GM_ITEMS: [u32; 21] = [
+    KIT_GM_WALK_SLOW, KIT_GM_WALK_MID, KIT_GM_WALK_RAMP, KIT_GM_DASH_3, KIT_GM_DASH_9, KIT_GM_DASH_20, KIT_GM_RUN_BACK,
+    KIT_GM_DASH_BACK_5, KIT_GM_PIVOT_FTILT, KIT_GM_TURN, KIT_GM_TURN_FTILT, KIT_GM_DASH_USMASH_2, KIT_GM_DASH_USMASH_8,
+    KIT_GM_DASH_FSMASH_2, KIT_GM_DASH_FSMASH_6, KIT_GM_DASH_ATTACK_1, KIT_GM_RUN_ATTACK_BACK, KIT_GM_RUN_USMASH_BACK,
+    KIT_GM_DASH_FTILT, KIT_GM_DASH_STOP_FTILT, KIT_GM_BRAKE_FTILT_BACK,
+];
+// KIT_GROUND's cycle: the attacks, then the ground movement.
+const KIT_GROUND_CYCLE: [u32; 31] = [
+    KIT_JAB, KIT_FTILT, KIT_UTILT, KIT_DTILT, KIT_FSMASH, KIT_USMASH, KIT_DSMASH, KIT_DASH_ATTACK, KIT_DASH_ATTACK_BACK, KIT_GRAB,
+    KIT_GM_WALK_SLOW, KIT_GM_WALK_MID, KIT_GM_WALK_RAMP, KIT_GM_DASH_3, KIT_GM_DASH_9, KIT_GM_DASH_20, KIT_GM_RUN_BACK,
+    KIT_GM_DASH_BACK_5, KIT_GM_PIVOT_FTILT, KIT_GM_TURN, KIT_GM_TURN_FTILT, KIT_GM_DASH_USMASH_2, KIT_GM_DASH_USMASH_8,
+    KIT_GM_DASH_FSMASH_2, KIT_GM_DASH_FSMASH_6, KIT_GM_DASH_ATTACK_1, KIT_GM_RUN_ATTACK_BACK, KIT_GM_RUN_USMASH_BACK,
+    KIT_GM_DASH_FTILT, KIT_GM_DASH_STOP_FTILT, KIT_GM_BRAKE_FTILT_BACK,
+];
 const KIT_PRESS_AT: u32 = 2;
 // Only in KIT_MOVE's cycle, each from standing, in forward and back pairs so the pass stays put:
 // - a full hop with the stick held all the way from KIT_DRIFT_FROM for KIT_DRIFT_FRAMES, then let go: air drift's accel, max, brake;
@@ -334,6 +377,20 @@ const WATCH_CYCLE_FRAMES: u32 = 270;
 // load ends `paused`, which a sweep's stats show.
 const LIST_CYCLE_FRAMES: u32 = 180;
 const WATCH_TILT_AT: u32 = 80;
+// A rep list's cycle can be shorter (milestone 2, 2026-11-18), as CYCLE_FILE on the SD says when the list starts:
+//   skip=<n>  the pre-roll starts n frames after this cycle's save state load has ended with every fighter standing still on
+//             the ground (the frames between are skipped), instead of on frame PRE_ROLL_FROM whatever the load took. If the
+//             load is still going by then, the cycle's clock waits for it (at most CYCLE_HOLD_MAX frames).
+//   end=<n>   the next rep's load comes n frames after this rep's outcome, once no fighter has a hitbox out, is in hitlag or has
+//             an article it didn't have at the pre-roll's start, instead of on frame LIST_CYCLE_FRAMES (still the longest a
+//             cycle runs: a rep running past it ends `paused`).
+// Either 0 or left out: the fixed cycle. Every list rep logs CY lines either way (the fighters at the pre-roll's start and
+// at P1's input), to check a shorter cycle sets each rep up as the fixed one does.
+const CYCLE_FILE: &str = "sd:/ultimate/TrainingModpack/partner/cycle.txt";
+const CYCLE_HOLD_MAX: u32 = 120;
+// A line is added as a rep list ends. A test run's input script waits for it (the recomp lane's SSBU_SEQ_DONE_FILE), so the
+// match is quit as soon as the list is done, however long its cycles took.
+const LIST_DONE_FILE: &str = "sd:/ultimate/TrainingModpack/partner/list_done.txt";
 
 // Frames from a rep starting to run to the scripted P1's forward tilt, counted in the input mapping hook.
 const P1_TILT_AFTER: u32 = 20;
@@ -400,6 +457,21 @@ static MOVING_STARTS: AtomicBool = AtomicBool::new(false);
 static PROBING: AtomicBool = AtomicBool::new(false);
 static LAST_PROBE: [AtomicU32; 4] = [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)];
 static CALIB_FRAME: AtomicU32 = AtomicU32::new(0);
+// CYCLE_FILE's skip= and end= for this list (0: off).
+static CYCLE_SKIP: AtomicU32 = AtomicU32::new(0);
+static CYCLE_END: AtomicU32 = AtomicU32::new(0);
+// This cycle: its load seen under way; over with every fighter still (or given up on); the frames the clock waited for it.
+static CYCLE_LOAD_SEEN: AtomicBool = AtomicBool::new(false);
+static CYCLE_ANCHORED: AtomicBool = AtomicBool::new(false);
+static CYCLE_HELD: AtomicU32 = AtomicU32::new(0);
+// The reps finished as P1's input came, and the cycle frame this cycle's rep finished on (u32::MAX: not yet).
+static CYCLE_FINISH_BASE: AtomicU32 = AtomicU32::new(0);
+static CYCLE_FINISHED_AT: AtomicU32 = AtomicU32::new(u32::MAX);
+// Per fighter, from its hook: standing still on the ground (WAIT, no speed, no hitlag); calm (no hitbox out, no hitlag, its
+// articles as at the pre-roll's start); its articles at the pre-roll's start.
+static STILL: [AtomicBool; 4] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+static CALM: [AtomicBool; 4] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+static SETUP_ARTS: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 
 /// Partner test batches (the recomp lane's one boot, many pairs, 2026-11-18): called when a new match creates the partner
 /// (doubles.rs create_fighter_entry_hook, entry 2). Everything the drill and the Right press change goes back to how a fresh
@@ -489,6 +561,18 @@ pub fn new_match() {
         p.store(u32::MAX, Relaxed);
     }
     CALIB_FRAME.store(0, Relaxed);
+    CYCLE_SKIP.store(0, Relaxed);
+    CYCLE_END.store(0, Relaxed);
+    CYCLE_LOAD_SEEN.store(false, Relaxed);
+    CYCLE_ANCHORED.store(false, Relaxed);
+    CYCLE_HELD.store(0, Relaxed);
+    CYCLE_FINISH_BASE.store(0, Relaxed);
+    CYCLE_FINISHED_AT.store(u32::MAX, Relaxed);
+    for e in 0..4 {
+        STILL[e].store(false, Relaxed);
+        CALM[e].store(false, Relaxed);
+        SETUP_ARTS[e].store(0, Relaxed);
+    }
     LIST_ON.store(false, Relaxed);
     P1_SMASH.store(false, Relaxed);
     if let Ok(mut list) = REP_LIST.lock() {
@@ -546,6 +630,81 @@ fn inputs_xy(buttons: Buttons, stick_x: i32, stick_y: i32) -> MappedInputs {
     input
 }
 
+/// KIT_GM_ITEMS' input on script frame `f` (KIT_GROUND_RUN_FRAMES each), `forward` and `back` the full stick each way.
+fn kit_ground_move(scenario: u32, f: u32, forward: i32, back: i32) -> Option<(MappedInputs, Option<i32>)> {
+    if f >= KIT_GROUND_RUN_FRAMES {
+        return None;
+    }
+    let smash = Buttons::from_bits_truncate(ATTACK.bits() | Buttons::SMASH.bits());
+    let tilt = |way: i32| inputs(ATTACK, TILT_STICK * way.signum());
+    let stick = |x: i32| inputs(NEUTRAL, x);
+    let input = match scenario {
+        KIT_GM_WALK_SLOW => stick(if f < 40 { 40 * forward.signum() } else { 0 }),
+        KIT_GM_WALK_MID => stick(if f < 40 { 80 * forward.signum() } else { 0 }),
+        KIT_GM_WALK_RAMP => stick(if f < 40 { (20 * (f as i32 + 1)).min(100) * forward.signum() } else { 0 }),
+        KIT_GM_DASH_3 => stick(if f < 3 { forward } else { 0 }),
+        KIT_GM_DASH_9 => stick(if f < 9 { forward } else { 0 }),
+        KIT_GM_DASH_20 => stick(if f < 20 { forward } else { 0 }),
+        KIT_GM_RUN_BACK => stick(if f < 40 { back } else { 0 }),
+        KIT_GM_DASH_BACK_5 => stick(if f < 5 { forward } else if f < 17 { back } else { 0 }),
+        KIT_GM_PIVOT_FTILT => match f {
+            0..=4 => stick(forward),
+            5 => stick(back),
+            10 => tilt(back),
+            _ => stick(0),
+        },
+        KIT_GM_TURN => stick(if f == 0 { 40 * back.signum() } else { 0 }),
+        KIT_GM_TURN_FTILT => match f {
+            0 => stick(40 * back.signum()),
+            2 => tilt(back),
+            _ => stick(0),
+        },
+        KIT_GM_DASH_USMASH_2 | KIT_GM_DASH_USMASH_8 | KIT_GM_DASH_FSMASH_2 | KIT_GM_DASH_FSMASH_6 => {
+            let at = match scenario {
+                KIT_GM_DASH_USMASH_2 | KIT_GM_DASH_FSMASH_2 => 2,
+                KIT_GM_DASH_FSMASH_6 => 6,
+                _ => 8,
+            };
+            let up = matches!(scenario, KIT_GM_DASH_USMASH_2 | KIT_GM_DASH_USMASH_8);
+            if f < at {
+                stick(forward)
+            } else if f == at {
+                if up { inputs_xy(smash, 0, STICK) } else { inputs_xy(smash, forward, 0) }
+            } else {
+                stick(0)
+            }
+        }
+        KIT_GM_DASH_ATTACK_1 => match f {
+            0 => stick(forward),
+            1 => inputs(ATTACK, forward),
+            _ => stick(0),
+        },
+        KIT_GM_RUN_ATTACK_BACK | KIT_GM_RUN_USMASH_BACK => match f {
+            0..=29 => stick(back),
+            30 if scenario == KIT_GM_RUN_ATTACK_BACK => inputs(ATTACK, back),
+            30 => inputs_xy(smash, 0, STICK),
+            _ => stick(0),
+        },
+        KIT_GM_DASH_FTILT => match f {
+            0..=3 => stick(forward),
+            4 => tilt(forward),
+            _ => stick(0),
+        },
+        KIT_GM_DASH_STOP_FTILT => match f {
+            0..=3 => stick(forward),
+            6 => tilt(forward),
+            _ => stick(0),
+        },
+        KIT_GM_BRAKE_FTILT_BACK => match f {
+            0..=29 => stick(back),
+            33 => tilt(back),
+            _ => stick(0),
+        },
+        _ => return None,
+    };
+    Some((input, None))
+}
+
 /// A scenario's input on a script frame, with the facing it started with. None when the run is over.
 fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)> {
     let forward = STICK * lr;
@@ -573,6 +732,7 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
             }
             Some((if f == FTILT_FRAME { inputs(ATTACK, TILT_STICK * lr) } else { inputs(NEUTRAL, 0) }, None))
         }
+        _ if KIT_GM_ITEMS.contains(&scenario) => kit_ground_move(scenario, f, forward, back),
         _ if KIT_GROUND_ITEMS.contains(&scenario) && f >= KIT_GROUND_RUN_FRAMES => None,
         _ if KIT_SPECIAL_ITEMS.contains(&scenario) && f >= KIT_SPECIAL_RUN_FRAMES => None,
         _ if KIT_DINS_ITEMS.contains(&scenario) && f >= KIT_DINS_RUN_FRAMES => None,
@@ -1417,6 +1577,36 @@ fn load_rep_list() -> usize {
     count
 }
 
+/// CYCLE_FILE's skip= and end= (0 for one left out, or with no file).
+fn read_cycle_file() -> (u32, u32) {
+    let Ok(text) = std::fs::read_to_string(CYCLE_FILE) else {
+        return (0, 0);
+    };
+    let (mut skip, mut end) = (0, 0);
+    for kv in text.split('#').next().unwrap_or("").split_whitespace() {
+        match kv.split_once('=') {
+            Some(("skip", v)) if v.parse::<u32>().is_ok() => skip = v.parse().unwrap_or(0),
+            Some(("end", v)) if v.parse::<u32>().is_ok() => end = v.parse().unwrap_or(0),
+            _ => keep_line(format!("X cycle file: {} unread", kv)),
+        }
+    }
+    (skip, end)
+}
+
+/// The list is done: a line in LIST_DONE_FILE, once this log and the reps' are on the SD.
+fn mark_list_done() {
+    rep::write_now();
+    flush();
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(LIST_DONE_FILE) {
+        let _ = f.write_all(format!("done f={}\n", FRAME.load(Relaxed)).as_bytes());
+    }
+}
+
+/// Whether every fighter in the match has the flag (from its hook).
+fn every_entry(flags: &[AtomicBool; 4]) -> bool {
+    (0..4).all(|e| !save_states::entry_is_active(e) || flags[e as usize].load(Relaxed))
+}
+
 fn lock_write_list(list: Vec<ListRep>) {
     if let Ok(mut l) = REP_LIST.lock() {
         *l = list;
@@ -1644,6 +1834,7 @@ fn watch_sweep() {
                 QUIET.store(true, Relaxed);
                 rep::set_logging(false);
                 keep_line(format!("K f={} rep_list done", FRAME.load(Relaxed)));
+                mark_list_done();
                 return;
             }
         }
@@ -1689,12 +1880,77 @@ fn watch_sweep() {
             }
         }
         save_states::request_load();
+        CYCLE_LOAD_SEEN.store(false, Relaxed);
+        CYCLE_ANCHORED.store(false, Relaxed);
+        CYCLE_HELD.store(0, Relaxed);
+        CYCLE_FINISHED_AT.store(u32::MAX, Relaxed);
+    }
+    if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) && list_cycle_shortcuts(t) {
+        return;
     }
     let cycle = if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) { LIST_CYCLE_FRAMES } else { WATCH_CYCLE_FRAMES };
     if t + 1 >= cycle {
         WATCH_FRAME.store(0, Relaxed);
         WATCH_CYCLES.fetch_add(1, Relaxed);
     }
+}
+
+/// A rep list's cycle at frame `t` (before this frame's step), with CYCLE_FILE's shortcuts: the frames between the load's end
+/// and the pre-roll skipped (skip=), and the cycle ended once its rep's outcome is in and every fighter is calm (end=).
+/// Whether it ended the cycle.
+fn list_cycle_shortcuts(t: u32) -> bool {
+    let frame = FRAME.load(Relaxed);
+    let cycle = WATCH_CYCLES.load(Relaxed);
+    let skip = CYCLE_SKIP.load(Relaxed);
+    if skip > 0 && !CYCLE_ANCHORED.load(Relaxed) {
+        let to = PRE_ROLL_FROM.saturating_sub(skip);
+        let loading = unsafe { save_states::is_loading() };
+        if loading {
+            CYCLE_LOAD_SEEN.store(true, Relaxed);
+        }
+        let ready = CYCLE_LOAD_SEEN.load(Relaxed) && !loading && every_entry(&STILL);
+        let held = CYCLE_HELD.load(Relaxed);
+        if ready || held >= CYCLE_HOLD_MAX {
+            CYCLE_ANCHORED.store(true, Relaxed);
+            let next = (t + 1).max(to);
+            keep_line(format!(
+                "CY f={} cycle={} load_end t={} held={} next={}{}",
+                frame,
+                cycle,
+                t,
+                held,
+                next,
+                if ready { "" } else { " gave_up" }
+            ));
+            WATCH_FRAME.store(next, Relaxed);
+        } else if t + 1 > to {
+            // Still loading at the pre-roll's set-up: the clock waits.
+            WATCH_FRAME.store(to, Relaxed);
+            CYCLE_HELD.fetch_add(1, Relaxed);
+        }
+    }
+    let end = CYCLE_END.load(Relaxed);
+    if end == 0 {
+        return false;
+    }
+    if t == WATCH_TILT_AT {
+        CYCLE_FINISH_BASE.store(feeder::reps_finished(), Relaxed);
+        return false;
+    }
+    if t < WATCH_TILT_AT {
+        return false;
+    }
+    if CYCLE_FINISHED_AT.load(Relaxed) == u32::MAX && feeder::reps_finished() != CYCLE_FINISH_BASE.load(Relaxed) {
+        CYCLE_FINISHED_AT.store(t, Relaxed);
+    }
+    let at = CYCLE_FINISHED_AT.load(Relaxed);
+    if at == u32::MAX || t < at + end || t + 1 >= LIST_CYCLE_FRAMES || !every_entry(&CALM) {
+        return false;
+    }
+    keep_line(format!("CY f={} cycle={} end t={} outcome_t={}", frame, cycle, t, at));
+    WATCH_FRAME.store(0, Relaxed);
+    WATCH_CYCLES.fetch_add(1, Relaxed);
+    true
 }
 
 /// Sets the Partner rows for this point in the sweep, and turns the Partner row off at the end.
@@ -1790,10 +2046,14 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         STARTS_SWEEPING.store([STARTS_SWEEP, AIR_SPECIAL_SWEEP, MOVING_SPECIAL_SWEEP].contains(&SCENARIO.load(Relaxed)), Relaxed);
         let listed = if SCENARIO.load(Relaxed) == STARTS_SWEEP { load_rep_list() } else { 0 };
         LIST_ON.store(listed > 0, Relaxed);
+        let (skip, end) = if listed > 0 { read_cycle_file() } else { (0, 0) };
+        CYCLE_SKIP.store(skip, Relaxed);
+        CYCLE_END.store(end, Relaxed);
         save_states::TEST_TARGET_PERCENT.store(u32::MAX, Relaxed);
         P1_SMASH.store(false, Relaxed);
         if listed > 0 {
             keep_line(format!("K f={} rep_list={}", frame, listed));
+            keep_line(format!("K f={} cycle skip={} end={}", frame, skip, end));
         }
         AIR_STARTS.store(SCENARIO.load(Relaxed) == AIR_SPECIAL_SWEEP, Relaxed);
         MOVING_STARTS.store(SCENARIO.load(Relaxed) == MOVING_SPECIAL_SWEEP, Relaxed);
@@ -1998,20 +2258,87 @@ pub fn on_write(input: MappedInputs) {
     }
 }
 
+/// A rep list's cycle, once a frame per fighter: its flags for the cycle's shortcuts (STILL, CALM), and a CY line at the
+/// pre-roll's start and at P1's input (Nana's too, `e=<entry>n`, with no flags: the load moves her with Popo).
+unsafe fn cycle_snapshot(boma: &mut BattleObjectModuleAccessor, entry: i32, nana: bool, frame: u32, status: i32, motion: u64) {
+    let w = WATCH_FRAME.load(Relaxed);
+    let (x, y) = (PostureModule::pos_x(boma), PostureModule::pos_y(boma));
+    let vx = KineticModule::get_sum_speed_x(boma, *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN);
+    let vy = KineticModule::get_sum_speed_y(boma, *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN);
+    let stop = StopModule::is_stop(boma);
+    let arts = article_mask(boma);
+    let attacking = (0..8).any(|id| AttackModule::is_attack(boma, id, false));
+    let situation = StatusModule::situation_kind(boma);
+    if !nana {
+        let e = entry as usize;
+        let still = status == *FIGHTER_STATUS_KIND_WAIT && situation == *SITUATION_KIND_GROUND && vx.abs() < 0.001 && vy.abs() < 0.001;
+        STILL[e].store(still && !stop, Relaxed);
+        if w == PRE_ROLL_FROM {
+            SETUP_ARTS[e].store(arts, Relaxed);
+        }
+        CALM[e].store(!attacking && !stop && arts == SETUP_ARTS[e].load(Relaxed), Relaxed);
+    }
+    if w != PRE_ROLL_FROM && w != WATCH_TILT_AT {
+        return;
+    }
+    let held = if entry == ENTRY && !nana {
+        format!(" owned={} taken={} held={}", partner::owns(ENTRY) as i32, returns::is_taken() as i32, returns::is_held() as i32)
+    } else {
+        String::new()
+    };
+    keep_line(format!(
+        "CY f={} cycle={} at={} e={}{} x={:.4} y={:.4} lr={} dmg={:.4} status={} motion={:#x} mf={:.3} sit={} vx={:.4} vy={:.4} stop={} arts={:#x} atk={} rep={}{}",
+        frame,
+        WATCH_CYCLES.load(Relaxed),
+        w,
+        entry,
+        if nana { "n" } else { "" },
+        x,
+        y,
+        PostureModule::lr(boma),
+        DamageModule::damage(boma, 0),
+        status,
+        motion,
+        MotionModule::frame(boma),
+        situation,
+        vx,
+        vy,
+        stop as i32,
+        arts,
+        attacking as i32,
+        rep::state() as u8,
+        held
+    ));
+}
+
+fn list_sweeping() -> bool {
+    WATCH_SWEEPING.load(Relaxed) && STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed)
+}
+
 /// From the fighter hook, which can run several times a frame: the first call per fighter per frame does the work.
 pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) {
+    static LAST_NANA_FRAME: AtomicU32 = AtomicU32::new(u32::MAX);
     let entry = WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
-    if !(0..4).contains(&entry) || app::utility::get_kind(module_accessor) == *FIGHTER_KIND_NANA {
+    if !(0..4).contains(&entry) {
         return;
     }
     let frame = FRAME.load(Relaxed);
     let status = StatusModule::status_kind(module_accessor);
     let motion = MotionModule::motion_kind(module_accessor);
+    if app::utility::get_kind(module_accessor) == *FIGHTER_KIND_NANA {
+        if list_sweeping() && LAST_NANA_FRAME.swap(frame, Relaxed) != frame {
+            cycle_snapshot(module_accessor, entry, true, frame, status, motion);
+        }
+        return;
+    }
     if LAST_STATUS[entry as usize].swap(status, Relaxed) != status {
         line(format!("S f={} entry={} status={} motion={:#x}", frame, entry, status, motion));
     }
     if LAST_FRAME[entry as usize].swap(frame, Relaxed) == frame {
         return;
+    }
+    if list_sweeping() {
+        cycle_snapshot(module_accessor, entry, false, frame, status, motion);
     }
     let (x, y) = (PostureModule::pos_x(module_accessor), PostureModule::pos_y(module_accessor));
     if entry == 0 {
@@ -2105,7 +2432,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
                     let items: &[u32] = match LOOP_CYCLE.load(Relaxed) {
                         1 => &AIRS_ITEMS,
                         2 => &KIT_ITEMS,
-                        3 => &KIT_GROUND_ITEMS,
+                        3 => &KIT_GROUND_CYCLE,
                         4 => &KIT_MOVE_ITEMS,
                         5 => &KIT_SPECIAL_ITEMS,
                         6 => &KIT_DINS_ITEMS,
@@ -2139,6 +2466,27 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
                             KIT_DASH_ATTACK => "dash_attack",
                             KIT_DASH_ATTACK_BACK => "dash_attack_back",
                             KIT_GRAB => "grab",
+                            KIT_GM_WALK_SLOW => "gm_walk_40",
+                            KIT_GM_WALK_MID => "gm_walk_80",
+                            KIT_GM_WALK_RAMP => "gm_walk_ramp_100",
+                            KIT_GM_DASH_3 => "gm_dash_3",
+                            KIT_GM_DASH_9 => "gm_dash_9",
+                            KIT_GM_DASH_20 => "gm_dash_20",
+                            KIT_GM_RUN_BACK => "gm_run_back_40",
+                            KIT_GM_DASH_BACK_5 => "gm_dash_back_5",
+                            KIT_GM_PIVOT_FTILT => "gm_pivot_ftilt",
+                            KIT_GM_TURN => "gm_turn",
+                            KIT_GM_TURN_FTILT => "gm_turn_ftilt",
+                            KIT_GM_DASH_USMASH_2 => "gm_dash_usmash_2",
+                            KIT_GM_DASH_USMASH_8 => "gm_dash_usmash_8",
+                            KIT_GM_DASH_FSMASH_2 => "gm_dash_fsmash_2",
+                            KIT_GM_DASH_FSMASH_6 => "gm_dash_fsmash_6",
+                            KIT_GM_DASH_ATTACK_1 => "gm_dash_attack_1",
+                            KIT_GM_RUN_ATTACK_BACK => "gm_run_attack_back",
+                            KIT_GM_RUN_USMASH_BACK => "gm_run_usmash_back",
+                            KIT_GM_DASH_FTILT => "gm_dash_ftilt",
+                            KIT_GM_DASH_STOP_FTILT => "gm_dash_stop_ftilt",
+                            KIT_GM_BRAKE_FTILT_BACK => "gm_brake_ftilt_back",
                             KIT_DRIFT_F => "drift_forward",
                             KIT_DRIFT_B => "drift_back",
                             KIT_RUN_JUMP_F => "run_jump_forward",

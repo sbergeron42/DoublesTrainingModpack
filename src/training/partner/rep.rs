@@ -208,11 +208,26 @@ pub fn set_logging(on: bool) {
 fn writer_loop() {
     loop {
         std::thread::sleep(WRITER_POLL);
-        let finished = QUEUE.lock().map(|mut q| core::mem::take(&mut *q)).unwrap_or_default();
-        for (header, notes, records) in finished {
-            write_rep(header, notes, records);
-        }
+        write_queued();
     }
+}
+
+// Held while reps are taken off the queue and written, so write_now returns only once every rep ended so far is on the SD.
+static WRITING: Mutex<()> = Mutex::new(());
+
+fn write_queued() {
+    let _writing = WRITING.lock();
+    let finished = QUEUE.lock().map(|mut q| core::mem::take(&mut *q)).unwrap_or_default();
+    for (header, notes, records) in finished {
+        write_rep(header, notes, records);
+    }
+}
+
+/// Writes the reps that have ended, now, on this thread: a test run's rep list is done, and its log has to be complete on the
+/// SD before the run is told so (test_script.rs mark_list_done).
+#[cfg(feature = "partner_test")]
+pub fn write_now() {
+    write_queued();
 }
 
 /// Starts a rep: the partner lets go of the stick, and the scene resets through the save state slot.
