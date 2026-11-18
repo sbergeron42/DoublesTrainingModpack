@@ -259,14 +259,20 @@ fn zeldas_planner_kit_from_her_file_is_her_hand_written_one() {
 /// repo's `.lab/partner/hurtfiles/gen_kit.py`: jumps from fighter params, aerial boxes from the scripts and animations): the same
 /// moves, and the same plans. Positions there are to 0.001 like the capture's, so a margin may differ in its third decimal: where no
 /// attempt lands, which near miss is reported as the closest can then differ (76 of 22,464 here; with the captured jumps, 34).
+///
+/// The capture pass logs a box where `ModelModule::joint_global_position_with_offset` puts it, which scales the offset by the bone's
+/// own scale; the game's hit doesn't (2026-11-17: Piranha Plant's forward air, on a bone at 3.48 times, missed Fox in 26 reps that
+/// the scaled boxes put 4 deep). So the generator now leaves the bone's scale out, and the kits built in move where a bone is
+/// scaled (Mario's forward, back and up air, Fox's forward and back air, Kirby's up air). This compares the captures with the same
+/// generator under the capture's rule (`GEN_BONE_SCALE=keep`, `tests/kits_scale_kept/`); Zelda has no scaled bone in an aerial.
 #[test]
 fn generated_boxes_give_the_captured_moves_and_plans() {
     const GENERATED: [(&str, &str); 5] = [
         ("zelda", include_str!("../kits/generated/zelda.kit")),
-        ("mario", include_str!("../kits/generated/mario.kit")),
-        ("kirby", include_str!("../kits/generated/kirby.kit")),
-        ("peach", include_str!("../kits/generated/peach.kit")),
-        ("fox", include_str!("../kits/generated/fox.kit")),
+        ("mario", include_str!("kits_scale_kept/mario.kit")),
+        ("kirby", include_str!("kits_scale_kept/kirby.kit")),
+        ("peach", include_str!("kits_scale_kept/peach.kit")),
+        ("fox", include_str!("kits_scale_kept/fox.kit")),
     ];
     let flights = load();
     let shape = mario_shape();
@@ -275,8 +281,10 @@ fn generated_boxes_give_the_captured_moves_and_plans() {
     for (name, text) in GENERATED {
         let captured = FighterKit::parse(kit_file(name).unwrap()).unwrap();
         let mut generated = FighterKit::parse(text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        // The jumps and boxes compared here; movement the same both sides (the captured kits have no move line).
+        // The jumps and boxes compared here; movement the same both sides (the captured kits have no move line), and no root motion
+        // (the move line's root_up_/root_along_ lists: Mario's back air, Peach's forward and back air; the capture has none).
         generated.movement = None;
+        generated.air_root = Default::default();
         let moves = |k: &FighterKit| k.hits.iter().map(|h| format!("{:?}", h)).collect::<Vec<_>>();
         assert_eq!(moves(&captured), moves(&generated), "{name}: the moves worked out from the boxes");
         for (hc, hg) in captured.hits.iter().zip(&generated.hits) {
