@@ -329,6 +329,10 @@ const KIT_TILT_Y: i32 = 50;
 
 // At The Hit has no reps to time the scripted P1 by: each cycle loads the save state, and P1 tilts this far in.
 const WATCH_CYCLE_FRAMES: u32 = 270;
+// A rep list's cycle: 4,350 starts sweep reps (milestone 2, PC, 2026-11-17) all had their outcome by frame 152 of the cycle, a
+// forward smash launches about 9 frames later than the tilt: 180 leaves some 20 frames over. A rep still running at the next
+// load ends `paused`, which a sweep's stats show.
+const LIST_CYCLE_FRAMES: u32 = 180;
 const WATCH_TILT_AT: u32 = 80;
 
 // Frames from a rep starting to run to the scripted P1's forward tilt, counted in the input mapping hook.
@@ -1566,7 +1570,8 @@ fn watch_sweep() {
         }
         save_states::request_load();
     }
-    if t + 1 >= WATCH_CYCLE_FRAMES {
+    let cycle = if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) { LIST_CYCLE_FRAMES } else { WATCH_CYCLE_FRAMES };
+    if t + 1 >= cycle {
         WATCH_FRAME.store(0, Relaxed);
         WATCH_CYCLES.fetch_add(1, Relaxed);
     }
