@@ -1625,9 +1625,17 @@ unsafe fn poll_css_team_toggle() {
 
     // X button: toggle team mode + re-layout CSS panels.
     if just_x {
+        COOLDOWN.store(10, Ordering::Relaxed);
+        css_toggle_team_mode();
+    }
+}
+
+/// Team/Solo on the Training character select: what X does (poll_css_team_toggle), and the partner test's automatic
+/// doubles set-up (auto_doubles_css_step). Runs in the draw hook, as the X press does.
+unsafe fn css_toggle_team_mode() {
+    {
         let new_val = !TEAM_MODE.load(Ordering::Relaxed);
         TEAM_MODE.store(new_val, Ordering::Relaxed);
-        COOLDOWN.store(10, Ordering::Relaxed);
         let scene = CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
         let orig_addr = PANEL_LAYOUT_ORIG_FN.load(Ordering::Relaxed);
         if scene != 0 && orig_addr != 0 {
@@ -1697,7 +1705,6 @@ unsafe fn poll_css_team_toggle() {
         } else {
             debug_log(&format!("CSS team toggle: team_mode={} (no scene/orig)", new_val));
         }
-        return;
     }
 }
 
@@ -3460,6 +3467,8 @@ pub unsafe fn css_btn_rule_draw(root_pane: &Pane, layout_name: &str) {
 
     // Poll P1 controller for team mode toggle (X button).
     poll_css_team_toggle();
+    #[cfg(feature = "partner_test")]
+    auto_doubles_css_step(scene);
 
     // Deferred CPU level restore: write saved levels to P3/P4 panels after
     // the game's CSS restoration loop has finished resetting them to default.
@@ -3806,6 +3815,90 @@ unsafe fn apply_deferred_p2_toggle(scene_ptr: *mut u8) {
     debug_log("css_scene_update: deferred P2 state_toggle → CPU (MainThread)");
 }
 
+/// Partner test only (2026-11-17): the doubles set-up the recomp lane's input script made with a press of X and stick holds
+/// counted in polls onto player 3's "None" panel. The holds miss under load (two lanes on one machine, frame captures), the
+/// partner then never joins and a pair logs nothing. With the file `AUTO_DOUBLES_FILE` on the SD, the Training character
+/// select switches to Team itself (css_toggle_team_mode, as X) and player 3 becomes a CPU on player 1's team (the
+/// default pairing of TEAM_COLORS), once per character select. SSBU Reversing Agent docs/PARTNER_CAST.md.
+#[cfg(feature = "partner_test")]
+const AUTO_DOUBLES_FILE: &str = "sd:/ultimate/TrainingModpack/partner/auto_doubles";
+#[cfg(feature = "partner_test")]
+static AUTO_DOUBLES_SCENE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "partner_test")]
+static AUTO_DOUBLES_WAIT: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "partner_test")]
+static DEFERRED_P3_TOGGLE: AtomicBool = AtomicBool::new(false);
+
+/// Draw hook, once player 2's panel UI is set up and 30 frames have passed: Team on, then player 3 to a CPU on MainThread
+/// (apply_deferred_p3_toggle). Nothing without the SD file.
+#[cfg(feature = "partner_test")]
+unsafe fn auto_doubles_css_step(scene: usize) {
+    if AUTO_DOUBLES_SCENE.load(Ordering::Relaxed) == scene {
+        return;
+    }
+    let s = scene as *const u8;
+    let vec = core::ptr::read_volatile(s.add(0x250) as *const usize);
+    let p2 = if vec == 0 { 0 } else { core::ptr::read_volatile((vec + 0x18) as *const usize) };
+    let ui = if p2 == 0 { 0 } else { core::ptr::read_volatile((p2 + 0x5E8) as *const usize) };
+    let ready = ui != 0
+        && core::ptr::read_volatile((ui + 0x178) as *const usize) != 0
+        && PANEL_LAYOUT_ORIG_FN.load(Ordering::Relaxed) != 0;
+    if !ready || AUTO_DOUBLES_WAIT.fetch_add(1, Ordering::Relaxed) < 30 {
+        return;
+    }
+    AUTO_DOUBLES_SCENE.store(scene, Ordering::Relaxed);
+    AUTO_DOUBLES_WAIT.store(0, Ordering::Relaxed);
+    if !std::path::Path::new(AUTO_DOUBLES_FILE).exists() {
+        return;
+    }
+    if !is_team_mode() {
+        css_toggle_team_mode();
+    }
+    DEFERRED_P3_TOGGLE.store(true, Ordering::Relaxed);
+    debug_log("auto doubles: team mode on; player 3 to become a CPU");
+}
+
+/// MainThread (state_toggle crashes elsewhere, see apply_deferred_p2_toggle): after the native Team Battle switch has run
+/// and player 3's panel UI is set up, player 3 None -> CPU and onto player 1's team. Gives up after 300 frames.
+#[cfg(feature = "partner_test")]
+unsafe fn apply_deferred_p3_toggle(scene_ptr: *mut u8) {
+    static WAITED: AtomicU32 = AtomicU32::new(0);
+    if !DEFERRED_P3_TOGGLE.load(Ordering::Relaxed) {
+        WAITED.store(0, Ordering::Relaxed);
+        return;
+    }
+    let vec = core::ptr::read_volatile(scene_ptr.add(0x250) as *const usize);
+    let vec_end = core::ptr::read_volatile(scene_ptr.add(0x258) as *const usize);
+    let panel = if vec == 0 || vec_end < vec + 0x30 { 0 } else { core::ptr::read_volatile((vec + 0x28) as *const usize) };
+    let ui = if panel == 0 { 0 } else { core::ptr::read_volatile((panel + 0x5E8) as *const usize) };
+    let ready = ui != 0
+        && core::ptr::read_volatile((ui + 0x178) as *const usize) != 0
+        && DEFERRED_TEAM_BATTLE.load(Ordering::Relaxed) < 0;
+    if !ready {
+        if WAITED.fetch_add(1, Ordering::Relaxed) >= 300 {
+            DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
+            debug_log("auto doubles: player 3's panel never got ready; P3 stays None");
+        }
+        return;
+    }
+    DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
+    let was = core::ptr::read_volatile((panel as *const u8).add(0x1F8) as *const u32);
+    if was != 1 {
+        let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+        type StateToggleFn = unsafe extern "C" fn(*mut u8, *mut u8, u32);
+        let state_toggle: StateToggleFn = core::mem::transmute(text + OFFSET_STATE_TOGGLE);
+        state_toggle(scene_ptr, (vec + 0x20) as *mut u8, 1); // None → CPU
+    }
+    let team = TEAM_COLORS[0].load(Ordering::Relaxed) as i32;
+    core::ptr::write_volatile((panel as *mut u8).add(PANEL_TEAM) as *mut i32, team);
+    debug_log(&format!(
+        "auto doubles: player 3 type {} -> {}, team {}",
+        was,
+        core::ptr::read_volatile((panel as *const u8).add(0x1F8) as *const u32),
+        team
+    ));
+}
+
 /// The Training character select's MainThread work, after the scene's own update each frame: the native
 /// Team Battle switch, P2 becoming a CPU after X to solo, then the panels' teams into TEAM_COLORS and the
 /// medal/hand colours that follow them.
@@ -3815,6 +3908,8 @@ pub unsafe fn css_scene_update_hook(scene: *mut u8, a1: u64, a2: u64, a3: u64, a
     if scene as usize == CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed) {
         apply_deferred_team_battle();
         apply_deferred_p2_toggle(scene);
+        #[cfg(feature = "partner_test")]
+        apply_deferred_p3_toggle(scene);
         sync_team_colors_from_panels();
         refresh_medal_hand_colors();
     }
@@ -3862,6 +3957,13 @@ pub unsafe fn css_setup_hook(parent: *const u8, mode_params: *mut u8, data_buf: 
     TEAM_BATTLE_SCENE.store(0, Ordering::Relaxed);
     // A pending P2 toggle belongs to the old scene.
     DEFERRED_P2_TOGGLE.store(false, Ordering::Relaxed);
+    // So does the partner test's automatic doubles set-up (and the new scene can reuse the old one's address).
+    #[cfg(feature = "partner_test")]
+    {
+        DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
+        AUTO_DOUBLES_SCENE.store(0, Ordering::Relaxed);
+        AUTO_DOUBLES_WAIT.store(0, Ordering::Relaxed);
+    }
     // And force the draw hook to re-cache: the new scene can land at the old
     // scene's address, which would leave the cached panes pointing into the
     // destroyed layout.
