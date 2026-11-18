@@ -470,6 +470,27 @@ fn get_stage_offset(stage_id: i32) -> f32 {
     *offsets.get(&stage_id).unwrap_or(&0.0)
 }
 
+/// Partner test, rep lists (2026-11-17): the target's (entry 1's) percent on the next save state loads, as f32 bits, instead of
+/// the save state's or a random one; u32::MAX for the profile's own choice. Set per rep by test_script.rs.
+#[cfg(feature = "partner_test")]
+pub static TEST_TARGET_PERCENT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// Applies TEST_TARGET_PERCENT to `module_accessor` if it's entry 1 and one is set; whether it did.
+#[cfg(feature = "partner_test")]
+unsafe fn test_target_percent(module_accessor: &mut app::BattleObjectModuleAccessor) -> bool {
+    let bits = TEST_TARGET_PERCENT.load(core::sync::atomic::Ordering::Relaxed);
+    if bits == u32::MAX || WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID) != 1 {
+        return false;
+    }
+    set_damage(module_accessor, f32::from_bits(bits));
+    true
+}
+
+#[cfg(not(feature = "partner_test"))]
+unsafe fn test_target_percent(_module_accessor: &mut app::BattleObjectModuleAccessor) -> bool {
+    false
+}
+
 fn set_damage(module_accessor: &mut app::BattleObjectModuleAccessor, damage: f32) {
     unsafe {
         DamageModule::heal(
@@ -758,7 +779,7 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
                         read_with(&MENU, |m| m.save_damage_player)
                     ),
                 }
-            } else {
+            } else if !test_target_percent(module_accessor) {
                 let profile = current_profile();
                 match profile.save_damage_cpu {
                     SaveDamage::SAVED => {

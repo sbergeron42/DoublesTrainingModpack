@@ -31,7 +31,8 @@ use smash::lib::lua_const::*;
 use training_mod_sync::*;
 
 use crate::common::consts::{
-    Delay, PartnerFighter, PartnerJump, PartnerMove, PartnerPositioning, PartnerPummels, PartnerStimulus, PartnerTakeover, PartnerThrow, SaveStateSlot,
+    Delay, Direction, PartnerFighter, PartnerJump, PartnerMove, PartnerPositioning, PartnerPummels, PartnerStimulus, PartnerTakeover, PartnerThrow,
+    SaveStateSlot,
 };
 use crate::common::input::{Buttons, Controller, MappedInputs};
 use crate::common::menu::QUICK_MENU_ACTIVE;
@@ -1205,6 +1206,118 @@ const AIR_PICK: &[u32] = &[5, 6, 7, 29, 30];
 // 120 cycles.
 const MOVING_PICK: &[u32] = &[1, 8, 9, 31, 32, 33];
 
+/// A rep list (milestone 2, 2026-11-17): with `REP_LIST_FILE` on the SD, the starts sweep runs one rep a cycle from it instead of
+/// STARTS_PICK, each rep with its own start, Return move, target percent, P1 launch and target DI, so a pair can cover every
+/// aerial at several distances and percents (SSBU Reversing Agent docs/PARTNER_CAST.md, "Rep lists"). One rep a line, `#` for
+/// comments, keys in any order, any left out taking the default:
+///   start=<start_case id, default 0> phase=<0..9, default 0> move=auto|nair|fair|bair|uair|dair pct=<target percent, default the
+///   save state's> p1=tilt|smash di=none|all|inout
+/// The list is read when the starts sweep starts. Each rep is tagged 1000 + its line's index in the list.
+const REP_LIST_FILE: &str = "sd:/ultimate/TrainingModpack/partner/reps.txt";
+
+#[derive(Clone, Copy)]
+struct ListRep {
+    start: u32,
+    phase: u32,
+    moves: PartnerMove,
+    percent: Option<f32>,
+    smash: bool,
+    di: Direction,
+    di_name: &'static str,
+}
+
+static REP_LIST: Mutex<Vec<ListRep>> = Mutex::new(Vec::new());
+static LIST_ON: AtomicBool = AtomicBool::new(false);
+/// This cycle's P1 launch: a forward smash (full stick with A on one frame) instead of the forward tilt.
+static P1_SMASH: AtomicBool = AtomicBool::new(false);
+
+fn parse_rep(line: &str) -> Option<ListRep> {
+    let line = line.split('#').next().unwrap_or("").trim();
+    if line.is_empty() {
+        return None;
+    }
+    let mut rep =
+        ListRep { start: 0, phase: 0, moves: PartnerMove::AUTO, percent: None, smash: false, di: Direction::empty(), di_name: "none" };
+    for kv in line.split_whitespace() {
+        let (k, v) = kv.split_once('=')?;
+        match k {
+            "start" => rep.start = v.parse().ok()?,
+            "phase" => rep.phase = v.parse().ok()?,
+            "move" => {
+                rep.moves = match v {
+                    "auto" => PartnerMove::AUTO,
+                    "nair" => PartnerMove::NEUTRAL_AIR,
+                    "fair" => PartnerMove::FORWARD_AIR,
+                    "bair" => PartnerMove::BACK_AIR,
+                    "uair" => PartnerMove::UP_AIR,
+                    "dair" => PartnerMove::DOWN_AIR,
+                    _ => return None,
+                }
+            }
+            "pct" => rep.percent = Some(v.parse().ok()?),
+            "p1" => rep.smash = v == "smash",
+            "di" => {
+                rep.di_name = match v {
+                    "none" => "none",
+                    "inout" => "inout",
+                    "all" => "all",
+                    _ => return None,
+                };
+                rep.di = match v {
+                    "none" => Direction::empty(),
+                    "inout" => Direction::IN.union(Direction::OUT),
+                    "all" => [
+                        Direction::UP_OUT,
+                        Direction::UP,
+                        Direction::UP_IN,
+                        Direction::IN,
+                        Direction::DOWN_IN,
+                        Direction::DOWN,
+                        Direction::DOWN_OUT,
+                        Direction::NEUTRAL,
+                    ]
+                    .iter()
+                    .fold(Direction::OUT, |all, d| all.union(*d)),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(rep)
+}
+
+/// Reads REP_LIST_FILE into REP_LIST: how many reps (0 with no file). A line that doesn't read is skipped and logged.
+fn load_rep_list() -> usize {
+    let Ok(text) = std::fs::read_to_string(REP_LIST_FILE) else {
+        lock_write_list(Vec::new());
+        return 0;
+    };
+    let mut list = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        match parse_rep(line) {
+            Some(rep) => list.push(rep),
+            None if !line.split('#').next().unwrap_or("").trim().is_empty() => {
+                keep_line(format!("X rep_list line {} unread: {}", n + 1, line.trim()));
+            }
+            None => {}
+        }
+    }
+    let count = list.len();
+    lock_write_list(list);
+    count
+}
+
+fn lock_write_list(list: Vec<ListRep>) {
+    if let Ok(mut l) = REP_LIST.lock() {
+        *l = list;
+    }
+}
+
+fn list_rep(cycle: u32) -> Option<ListRep> {
+    REP_LIST.lock().ok()?.get(cycle as usize).copied()
+}
+
 fn start_id(step: u32) -> Option<u32> {
     if AIR_STARTS.load(Relaxed) {
         return AIR_PICK.get(step as usize).copied();
@@ -1222,10 +1335,15 @@ fn start_id(step: u32) -> Option<u32> {
 /// A step of the starts sweep at cycle `phase` of it: what the partner does, the slot, and how many cycles the step is.
 /// Slot 1 has Zelda facing you; slot 2 facing away, for her to turn around.
 fn start_case(step: u32, phase: u32) -> Option<(PreRoll, SaveStateSlot, u32)> {
+    start_case_id(start_id(step)?, phase)
+}
+
+/// `start_case` by the start's own number (a rep list names it directly).
+fn start_case_id(id: u32, phase: u32) -> Option<(PreRoll, SaveStateSlot, u32)> {
     use SaveStateSlot as Slot;
     let toward = -STICK; // the slots have you to her left
     let p = phase % 10;
-    Some(match start_id(step)? {
+    Some(match id {
         0 => (PreRoll::Walk { stick: toward, from: LAUNCH_AT - 15 - p * 3 }, Slot::S1, 20),
         1 => (PreRoll::Walk { stick: -70, from: LAUNCH_AT - 15 - p * 3 }, Slot::S1, 20),
         2 => (PreRoll::Walk { stick: STICK, from: LAUNCH_AT - 30 }, Slot::S1, 5),
@@ -1270,6 +1388,10 @@ fn start_case(step: u32, phase: u32) -> Option<(PreRoll, SaveStateSlot, u32)> {
 }
 
 fn current_start() -> Option<(PreRoll, SaveStateSlot, u32)> {
+    if LIST_ON.load(Relaxed) {
+        let rep = list_rep(WATCH_CYCLES.load(Relaxed))?;
+        return start_case_id(rep.start, rep.phase);
+    }
     let mut done = WATCH_CYCLES.load(Relaxed);
     let mut step = 0;
     while let Some((.., cycles)) = start_case(step, 0) {
@@ -1343,6 +1465,11 @@ fn pre_roll() {
 fn watch_step(step: u32) -> Option<(PartnerStimulus, Delay, SaveStateSlot, u32)> {
     use PartnerStimulus as Stim;
     use SaveStateSlot as Slot;
+    if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) {
+        // A rep list: one step a cycle, so the step is the list's index.
+        let rep = list_rep(step)?;
+        return start_case_id(rep.start, rep.phase).map(|(_, slot, _)| (Stim::MOVE_START, Delay::D15, slot, 1));
+    }
     if STARTS_SWEEPING.load(Relaxed) {
         return start_case(step, 0).map(|(_, slot, cycles)| (Stim::MOVE_START, Delay::D15, slot, cycles));
     }
@@ -1362,6 +1489,31 @@ fn watch_step(step: u32) -> Option<(PartnerStimulus, Delay, SaveStateSlot, u32)>
         3 => (Stim::MOVE_START, Delay::D15, Slot::S4, 20), // your pass misses
         _ => return None,
     })
+}
+
+/// A rep list's rep `index`, before its cycle's load: the target's percent on the load, P1's launch, and the target's DI (every
+/// CPU profile's, so whichever the target uses). Past the list's end, the save state's percent and the forward tilt again.
+fn apply_list_rep(index: u32) {
+    let rep = list_rep(index);
+    save_states::TEST_TARGET_PERCENT.store(rep.and_then(|r| r.percent).map_or(u32::MAX, f32::to_bits), Relaxed);
+    P1_SMASH.store(rep.map_or(false, |r| r.smash), Relaxed);
+    if let Some(rep) = rep {
+        let mut profiles = lock_write(&training_mod_consts::PROFILES);
+        for p in profiles.iter_mut() {
+            p.di_state = rep.di;
+        }
+        keep_line(format!(
+            "Y f={} list_rep={} start={} phase={} move={} pct={} p1={} di={}",
+            FRAME.load(Relaxed),
+            index,
+            rep.start,
+            rep.phase,
+            rep.moves,
+            rep.percent.map_or(-1.0, |p| p),
+            if rep.smash { "smash" } else { "tilt" },
+            rep.di_name
+        ));
+    }
 }
 
 /// Once a frame during the At The Hit sweep: loads the save state at the start of each cycle, and sets the rows for its step.
@@ -1390,17 +1542,27 @@ fn watch_sweep() {
                     (PartnerStimulus::MOVE_START, Delay::D15, SaveStateSlot::S1)
                 }
             };
-            rep::set_tag(if STARTS_SWEEPING.load(Relaxed) {
+            rep::set_tag(if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) {
+                1000 + step
+            } else if STARTS_SWEEPING.load(Relaxed) {
                 start_id(step).map_or(51, |id| id + 51)
             } else if WATCH_TABLE.load(Relaxed) == 1 {
                 step + 71
             } else {
                 step + 41
             });
-            let mut menu = lock_write(&MENU);
-            menu.partner_stimulus = stimulus;
-            menu.partner_reaction = reaction;
-            menu.save_state_slot = slot;
+            {
+                let mut menu = lock_write(&MENU);
+                menu.partner_stimulus = stimulus;
+                menu.partner_reaction = reaction;
+                menu.save_state_slot = slot;
+                if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) {
+                    menu.partner_return_moves = list_rep(step).map_or(PartnerMove::AUTO, |r| r.moves);
+                }
+            }
+            if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) {
+                apply_list_rep(step);
+            }
         }
         save_states::request_load();
     }
@@ -1468,6 +1630,12 @@ pub fn on_input_frame(p1: &Controller) {
 }
 
 fn handle_dpad(p1: &Controller, frame: u32) {
+    // With a rep list on the SD, start on the starts sweep: Right alone runs it (no Down presses, which P1 also taunts with).
+    static LIST_CHECKED: AtomicBool = AtomicBool::new(false);
+    if !LIST_CHECKED.swap(true, Relaxed) && std::path::Path::new(REP_LIST_FILE).exists() {
+        SCENARIO.store(STARTS_SWEEP, Relaxed);
+        keep_line(format!("N f={} scenario={} (rep list on the SD)", frame, STARTS_SWEEP));
+    }
     if p1.current_buttons.zl() || p1.current_buttons.zr() {
         return; // the mod's combos
     }
@@ -1492,6 +1660,13 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         && [WATCH_SWEEP, STARTS_SWEEP, SPECIAL_WATCH_SWEEP, AIR_SPECIAL_SWEEP, MOVING_SPECIAL_SWEEP].contains(&SCENARIO.load(Relaxed))
     {
         STARTS_SWEEPING.store([STARTS_SWEEP, AIR_SPECIAL_SWEEP, MOVING_SPECIAL_SWEEP].contains(&SCENARIO.load(Relaxed)), Relaxed);
+        let listed = if SCENARIO.load(Relaxed) == STARTS_SWEEP { load_rep_list() } else { 0 };
+        LIST_ON.store(listed > 0, Relaxed);
+        save_states::TEST_TARGET_PERCENT.store(u32::MAX, Relaxed);
+        P1_SMASH.store(false, Relaxed);
+        if listed > 0 {
+            keep_line(format!("K f={} rep_list={}", frame, listed));
+        }
         AIR_STARTS.store(SCENARIO.load(Relaxed) == AIR_SPECIAL_SWEEP, Relaxed);
         MOVING_STARTS.store(SCENARIO.load(Relaxed) == MOVING_SPECIAL_SWEEP, Relaxed);
         WATCH_TABLE.store((SCENARIO.load(Relaxed) == SPECIAL_WATCH_SWEEP) as u32, Relaxed);
@@ -1626,8 +1801,10 @@ pub fn on_p1_mapped(out: *mut MappedInputs) {
     }
     if WATCH_SWEEPING.load(Relaxed) && read_with(&MENU, |m| m.partner_takeover) == PartnerTakeover::AT_THE_HIT {
         if WATCH_FRAME.load(Relaxed) == WATCH_TILT_AT {
+            // A rep list's rep may ask for the forward smash: the full stick on the frame A is pressed reads as a smash input.
+            let stick = if P1_SMASH.load(Relaxed) { STICK } else { TILT_STICK };
             unsafe {
-                *out = inputs(ATTACK, TILT_STICK * P1_LR.load(Relaxed));
+                *out = inputs(ATTACK, stick * P1_LR.load(Relaxed));
             }
         }
         return;
