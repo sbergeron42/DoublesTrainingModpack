@@ -3828,6 +3828,15 @@ static AUTO_DOUBLES_SCENE: AtomicUsize = AtomicUsize::new(0);
 static AUTO_DOUBLES_WAIT: AtomicU32 = AtomicU32::new(0);
 #[cfg(feature = "partner_test")]
 static DEFERRED_P3_TOGGLE: AtomicBool = AtomicBool::new(false);
+/// Partner test batches (the recomp lane's one boot, many pairs, 2026-11-18): after Quit Training the character select's
+/// restore brings player 4 back as a CPU (by design, for the Training menu's No. of CPUs), which would put a fourth
+/// fighter into the next pair's match. After player 3's set-up, player 4 goes back to an empty panel.
+#[cfg(feature = "partner_test")]
+static DEFERRED_P4_NONE: AtomicBool = AtomicBool::new(false);
+/// The panel type an empty slot has (panel + 0x1F8), as player 3's panel showed it before becoming a CPU on the first
+/// character select; u32::MAX until seen. state_toggle takes it back as the new type.
+#[cfg(feature = "partner_test")]
+static EMPTY_PANEL_TYPE: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// Draw hook, once player 2's panel UI is set up and 30 frames have passed: Team on, then player 3 to a CPU on MainThread
 /// (apply_deferred_p3_toggle). Nothing without the SD file.
@@ -3882,7 +3891,11 @@ unsafe fn apply_deferred_p3_toggle(scene_ptr: *mut u8) {
         return;
     }
     DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
+    DEFERRED_P4_NONE.store(true, Ordering::Relaxed);
     let was = core::ptr::read_volatile((panel as *const u8).add(0x1F8) as *const u32);
+    if was != 1 && was != 0 {
+        EMPTY_PANEL_TYPE.store(was, Ordering::Relaxed);
+    }
     if was != 1 {
         let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
         type StateToggleFn = unsafe extern "C" fn(*mut u8, *mut u8, u32);
@@ -3899,6 +3912,44 @@ unsafe fn apply_deferred_p3_toggle(scene_ptr: *mut u8) {
     ));
 }
 
+/// MainThread, after apply_deferred_p3_toggle: player 4 a CPU (the restore after Quit Training) goes back to an empty
+/// panel of the type player 3 had at the first character select. Waits for player 4's panel UI; gives up after 300 frames.
+#[cfg(feature = "partner_test")]
+unsafe fn apply_deferred_p4_none(scene_ptr: *mut u8) {
+    static WAITED: AtomicU32 = AtomicU32::new(0);
+    if !DEFERRED_P4_NONE.load(Ordering::Relaxed) {
+        WAITED.store(0, Ordering::Relaxed);
+        return;
+    }
+    let vec = core::ptr::read_volatile(scene_ptr.add(0x250) as *const usize);
+    let vec_end = core::ptr::read_volatile(scene_ptr.add(0x258) as *const usize);
+    let panel = if vec == 0 || vec_end < vec + 0x40 { 0 } else { core::ptr::read_volatile((vec + 0x38) as *const usize) };
+    let ui = if panel == 0 { 0 } else { core::ptr::read_volatile((panel + 0x5E8) as *const usize) };
+    let ready = ui != 0 && core::ptr::read_volatile((ui + 0x178) as *const usize) != 0;
+    if !ready {
+        if WAITED.fetch_add(1, Ordering::Relaxed) >= 300 {
+            DEFERRED_P4_NONE.store(false, Ordering::Relaxed);
+            debug_log("auto doubles: player 4's panel never got ready");
+        }
+        return;
+    }
+    DEFERRED_P4_NONE.store(false, Ordering::Relaxed);
+    let was = core::ptr::read_volatile((panel as *const u8).add(0x1F8) as *const u32);
+    let empty = EMPTY_PANEL_TYPE.load(Ordering::Relaxed);
+    if was == 1 && empty != u32::MAX {
+        let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+        type StateToggleFn = unsafe extern "C" fn(*mut u8, *mut u8, u32);
+        let state_toggle: StateToggleFn = core::mem::transmute(text + OFFSET_STATE_TOGGLE);
+        state_toggle(scene_ptr, (vec + 0x30) as *mut u8, empty); // CPU → empty
+    }
+    debug_log(&format!(
+        "auto doubles: player 4 type {} -> {} (empty = {})",
+        was,
+        core::ptr::read_volatile((panel as *const u8).add(0x1F8) as *const u32),
+        empty
+    ));
+}
+
 /// The Training character select's MainThread work, after the scene's own update each frame: the native
 /// Team Battle switch, P2 becoming a CPU after X to solo, then the panels' teams into TEAM_COLORS and the
 /// medal/hand colours that follow them.
@@ -3910,6 +3961,8 @@ pub unsafe fn css_scene_update_hook(scene: *mut u8, a1: u64, a2: u64, a3: u64, a
         apply_deferred_p2_toggle(scene);
         #[cfg(feature = "partner_test")]
         apply_deferred_p3_toggle(scene);
+        #[cfg(feature = "partner_test")]
+        apply_deferred_p4_none(scene);
         sync_team_colors_from_panels();
         refresh_medal_hand_colors();
     }
@@ -3961,6 +4014,7 @@ pub unsafe fn css_setup_hook(parent: *const u8, mode_params: *mut u8, data_buf: 
     #[cfg(feature = "partner_test")]
     {
         DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
+        DEFERRED_P4_NONE.store(false, Ordering::Relaxed);
         AUTO_DOUBLES_SCENE.store(0, Ordering::Relaxed);
         AUTO_DOUBLES_WAIT.store(0, Ordering::Relaxed);
     }
@@ -4320,6 +4374,11 @@ pub unsafe fn css_confirm_hook(param_1: *mut u8, param_2: *mut u8) {
 ///   3. No override — keep the cloned kind from CPU1.
 #[skyline::hook(offset = OFFSET_CREATE_FIGHTER_ENTRY)]
 pub unsafe fn create_fighter_entry_hook(inner: *mut u8, entry_id: u32, init_data: *mut u8) {
+    // Partner test batches (one boot, many pairs, 2026-11-18): each match's partner creation starts the drill afresh.
+    #[cfg(feature = "partner_test")]
+    if entry_id == 2 && TRAINING_CSS.load(Ordering::Relaxed) {
+        crate::training::partner::test_script::new_match();
+    }
     if TRAINING_CSS.load(Ordering::Relaxed) && !init_data.is_null() && (entry_id == 2 || entry_id == 3) {
         let original_kind = core::ptr::read_volatile(init_data.add(0x18) as *const i32);
 

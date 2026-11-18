@@ -133,6 +133,37 @@ pub fn set_tag(tag: u32) {
     TAG.store(tag, Relaxed);
 }
 
+/// Partner test batches (the recomp lane's one boot, many pairs, 2026-11-18): a new match's rep state as a fresh boot has
+/// it. Finished reps still queued for the writer thread stay queued (they are the last pair's).
+#[cfg(feature = "partner_test")]
+pub fn new_match() {
+    STATE.store(RepState::Idle as u8, Relaxed);
+    REP.store(0, Relaxed);
+    BEGIN_FRAME.store(0, Relaxed);
+    READY_FRAME.store(0, Relaxed);
+    LOAD_SEEN.store(false, Relaxed);
+    SETTLE_TIMED_OUT.store(false, Relaxed);
+    LAST_STEP_FRAME.store(0, Relaxed);
+    for a in &AT_REST {
+        a.store(true, Relaxed);
+    }
+    LOGGING.store(false, Relaxed);
+    DROPPED.store(0, Relaxed);
+    for f in &LAST_LOG_FRAME {
+        f.store(-1, Relaxed);
+    }
+    if let Ok(mut r) = RECORDS.lock() {
+        r.clear();
+    }
+    if let Ok(mut n) = NOTES.lock() {
+        n.clear();
+    }
+    if let Ok(mut d) = DETAIL.lock() {
+        d.clear();
+    }
+    TAG.store(0, Relaxed);
+}
+
 /// How many reps have begun.
 pub fn count() -> u32 {
     REP.load(Relaxed)

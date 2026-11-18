@@ -139,6 +139,8 @@ pub unsafe fn handle_get_command_flag_cat(
 /// Sets CURRENT_CPU_ENTRY_ID from a module_accessor so eidx() returns the correct fighter.
 /// Must be called at the top of every hook that uses per-entry state.
 pub unsafe fn set_current_entry_id(module_accessor: &mut BattleObjectModuleAccessor) {
+    #[cfg(feature = "partner_test")]
+    crate::training::partner::test_script::fresh_rng_if_due();
     let entry_id = WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
     CURRENT_CPU_ENTRY_ID.store(entry_id, core::sync::atomic::Ordering::Relaxed);
 }

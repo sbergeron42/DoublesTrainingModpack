@@ -20,7 +20,7 @@
 //! The script runs in the fighter hook and publishes one input per frame, so an input published on frame N is written by
 //! the control call on frame N + 1. That's the path the partner's planner will use.
 
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::io::Write;
 use std::sync::Mutex;
 
@@ -400,6 +400,111 @@ static MOVING_STARTS: AtomicBool = AtomicBool::new(false);
 static PROBING: AtomicBool = AtomicBool::new(false);
 static LAST_PROBE: [AtomicU32; 4] = [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)];
 static CALIB_FRAME: AtomicU32 = AtomicU32::new(0);
+
+/// Partner test batches (the recomp lane's one boot, many pairs, 2026-11-18): called when a new match creates the partner
+/// (doubles.rs create_fighter_entry_hook, entry 2). Everything the drill and the Right press change goes back to how a fresh
+/// boot has it before its first Right press: this script's run state (the scenario stays: the rep list's), the menu (as it
+/// was at the first match), the save states (slots reloaded from the file, no load under way, no target percent) and the rep
+/// log, so a pair's reps don't depend on the pair before it in the same process. Without this the last pair's drill keeps
+/// cycling into the next match (its first save state load kills the target on frame 1).
+/// Batch runs (the recomp lane's one boot, many pairs, 2026-11-18): the menu options' random picks (byteflags' get_random,
+/// e.g. the tech option) come from rand's thread_rng, not the game's streams. A run of its own seeds the battle thread's
+/// generator at the match's first pick, from nn::os::GenerateRandomBytes (the runtime's fixed stream, which batch mode puts
+/// back where match 1 had it). So from match 2 on, that generator is swapped for its clone at the first hook on the battle
+/// thread that reads a CPU profile: rand's clone has nothing buffered and reseeds at its first use, as a new one does.
+/// The battle thread is P1's input-mapping hook's (the game's main thread); the loading thread that runs the first fighter
+/// hooks of a match has a thread_rng of its own (bt12: the swap made there seeded a new one and left the battle one going).
+static MATCHES: AtomicU32 = AtomicU32::new(0);
+static FRESH_RNG_DUE: AtomicBool = AtomicBool::new(false);
+static BATTLE_THREAD: AtomicUsize = AtomicUsize::new(0);
+
+pub fn fresh_rng_if_due() {
+    if !FRESH_RNG_DUE.load(Relaxed) {
+        return;
+    }
+    let me = unsafe { skyline::nn::os::GetCurrentThread() } as usize;
+    if me == 0 || me != BATTLE_THREAD.load(Relaxed) || !FRESH_RNG_DUE.swap(false, Relaxed) {
+        return;
+    }
+    // rand 0.7.4 (the skyline-rs fork, src/rngs/thread.rs): ThreadRng is one Rc<UnsafeCell<ReseedingRng<Core, OsRng>>>,
+    // with Core = ChaCha12Core (src/rngs/std.rs) on every target but emscripten.
+    type Inner = rand::rngs::adapter::ReseedingRng<rand_chacha::ChaCha12Core, rand::rngs::OsRng>;
+    let rc: std::rc::Rc<core::cell::UnsafeCell<Inner>> = unsafe { core::mem::transmute(rand::thread_rng()) };
+    unsafe {
+        let r = &mut *rc.get();
+        *r = r.clone();
+    }
+    keep_line(format!("N f={} random picks: generator emptied, reseeds at its first pick", FRAME.load(Relaxed)));
+}
+
+pub fn new_match() {
+    static BOOT_MENU: Mutex<Option<crate::common::consts::TrainingModpackMenu>> = Mutex::new(None);
+    if let Ok(mut boot) = BOOT_MENU.lock() {
+        match *boot {
+            None => *boot = Some(read_with(&MENU, |m| *m)),
+            Some(m) => *lock_write(&MENU) = m,
+        }
+    }
+    JUMP_HOLD.store(6, Relaxed);
+    RUNNING.store(false, Relaxed);
+    RUN.store(0, Relaxed);
+    SCRIPT_FRAME.store(0, Relaxed);
+    RUN_LR.store(1, Relaxed);
+    SETTLE.store(0, Relaxed);
+    LOOPING.store(false, Relaxed);
+    LOOP_SCENARIO.store(FAIR, Relaxed);
+    REP_SCRIPT_STARTED.store(false, Relaxed);
+    LOOP_CYCLE.store(0, Relaxed);
+    LOOP_CYCLE_N.store(0, Relaxed);
+    TRIGGER.store(NO_TRIGGER, Relaxed);
+    TRIGGER_READY.store(true, Relaxed);
+    WAS_LOADING.store(false, Relaxed);
+    LOAD_WINDOW.store(0, Relaxed);
+    LOADS.store(0, Relaxed);
+    for f in &LAST_FRAME {
+        f.store(0, Relaxed);
+    }
+    for s in &LAST_STATUS {
+        s.store(-1, Relaxed);
+    }
+    SWEEPING.store(false, Relaxed);
+    SWEEP_BASE.store(0, Relaxed);
+    SWEEP_STEP.store(u32::MAX, Relaxed);
+    P1_SCRIPTED.store(false, Relaxed);
+    RETURN_SWEEPING.store(false, Relaxed);
+    QUIET.store(false, Relaxed);
+    PLANNING_ON.store(true, Relaxed);
+    P1_LR.store(1, Relaxed);
+    SWEEP_TABLE.store(0, Relaxed);
+    WATCH_SWEEPING.store(false, Relaxed);
+    WATCH_FRAME.store(0, Relaxed);
+    WATCH_CYCLES.store(0, Relaxed);
+    CALIBRATING.store(false, Relaxed);
+    STARTS_SWEEPING.store(false, Relaxed);
+    WATCH_TABLE.store(0, Relaxed);
+    AIR_STARTS.store(false, Relaxed);
+    MOVING_STARTS.store(false, Relaxed);
+    PROBING.store(false, Relaxed);
+    for p in &LAST_PROBE {
+        p.store(u32::MAX, Relaxed);
+    }
+    CALIB_FRAME.store(0, Relaxed);
+    LIST_ON.store(false, Relaxed);
+    P1_SMASH.store(false, Relaxed);
+    if let Ok(mut list) = REP_LIST.lock() {
+        list.clear();
+    }
+    unsafe {
+        crate::training::save_states::new_match();
+    }
+    rep::new_match();
+    crate::training::partner::hurt::clear_memory();
+    crate::training::frame_counter::new_match();
+    if MATCHES.fetch_add(1, Relaxed) > 0 {
+        FRESH_RNG_DUE.store(true, Relaxed);
+    }
+    keep_line(format!("N f={} new match: drill state as at boot", FRAME.load(Relaxed)));
+}
 
 fn line(text: String) {
     // During rep loops and the feeder, the drill log is what's being measured.
@@ -1527,6 +1632,21 @@ fn watch_sweep() {
     }
     let t = WATCH_FRAME.fetch_add(1, Relaxed);
     if t == 0 {
+        // A rep list runs once (partner test batches, the recomp lane's one boot, many pairs, 2026-11-18): after its last
+        // cycle the drill stops instead of starting the list again. Training's menu doesn't stop this timer, so a match quit
+        // after the list could otherwise land in the next cycle's save state load, which carries a dead target into the
+        // next match. (Not STARTS_SWEEPING: pre_roll clears it as soon as the list has no next rep, and the default table
+        // then started again at step 0.)
+        if LIST_ON.load(Relaxed) {
+            let listed = REP_LIST.lock().map_or(0, |l| l.len()) as u32;
+            if listed > 0 && WATCH_CYCLES.load(Relaxed) >= listed {
+                WATCH_SWEEPING.store(false, Relaxed);
+                QUIET.store(true, Relaxed);
+                rep::set_logging(false);
+                keep_line(format!("K f={} rep_list done", FRAME.load(Relaxed)));
+                return;
+            }
+        }
         let mut done = WATCH_CYCLES.load(Relaxed);
         let mut step = 0;
         while let Some((.., cycles)) = watch_step(step) {
@@ -1604,6 +1724,9 @@ fn sweep() {
 /// Once per frame, from the input mapping hook for P1.
 pub fn on_input_frame(p1: &Controller) {
     let frame = FRAME.fetch_add(1, Relaxed) + 1;
+    if BATTLE_THREAD.load(Relaxed) == 0 {
+        BATTLE_THREAD.store(unsafe { skyline::nn::os::GetCurrentThread() } as usize, Relaxed);
+    }
     if read_with(&MENU, |m| m.partner) != PartnerFighter::OFF && !rep::logging() && !QUIET.load(Relaxed) {
         rep::set_logging(true);
     }

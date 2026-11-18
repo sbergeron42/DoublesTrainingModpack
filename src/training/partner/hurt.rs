@@ -275,6 +275,15 @@ unsafe fn unhittable(boma: &mut BattleObjectModuleAccessor, file: &FighterHurt) 
     off
 }
 
+/// Partner test batches (the recomp lane's one boot, many pairs, 2026-11-18): a new match forgets the hurtboxes seen so
+/// far, as a fresh boot starts with none (remembered ones are preferred over the files' when planning).
+#[cfg(feature = "partner_test")]
+pub fn clear_memory() {
+    if let Ok(mut m) = MEMORY.lock() {
+        m.clear();
+    }
+}
+
 /// How many animation frames are remembered, for the log.
 pub fn remembered() -> usize {
     MEMORY.lock().map_or(0, |m| m.len())

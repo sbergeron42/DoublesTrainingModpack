@@ -141,6 +141,19 @@ pub fn tick_real() {
     }
 }
 
+/// Partner test batches (the recomp lane's one boot, many pairs, 2026-11-18): a new match's counters as at boot, the
+/// in-game frame count from 0 and every counter stopped at 0.
+#[cfg(feature = "partner_test")]
+pub fn new_match() {
+    INGAME_FRAMES.store(0, Ordering::Relaxed);
+    INGAME_TICK_DUE.store(false, Ordering::Relaxed);
+    let len = COUNTER_LEN.load(Ordering::Relaxed);
+    for c in COUNTERS.iter().take(len) {
+        c.count.store(0, Ordering::Relaxed);
+        c.should_count.store(false, Ordering::Relaxed);
+    }
+}
+
 pub fn reset_all() {
     let len = COUNTER_LEN.load(Ordering::Relaxed);
     for i in 0..len {

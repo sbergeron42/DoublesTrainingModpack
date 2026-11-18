@@ -175,6 +175,16 @@ pub fn load_from_file() -> SaveStateSlots {
     defaults
 }
 
+/// Partner test batches (the recomp lane's one boot, many pairs, 2026-11-18): a new match starts the save states as a fresh
+/// boot does: the slots as the file has them, no load under way, no target percent left from the last rep.
+#[cfg(feature = "partner_test")]
+pub unsafe fn new_match() {
+    *SAVE_STATE_SLOTS.data_ptr() = load_from_file();
+    MIRROR_STATE = 1.0;
+    RANDOM_SLOT = 0;
+    TEST_TARGET_PERCENT.store(u32::MAX, core::sync::atomic::Ordering::Relaxed);
+}
+
 pub unsafe fn save_to_file() {
     let save_states_str = toml::to_string_pretty(&*SAVE_STATE_SLOTS.data_ptr())
         .expect("Error serializing save state information");

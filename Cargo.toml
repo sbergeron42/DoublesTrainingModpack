@@ -43,6 +43,10 @@ log = "0.4.17"
 byte-unit = "4.0.18"
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
 anyhow = "1.0.72"
+# With partner_test: batch runs (one boot, many pairs) put the menu options' random picks (byteflags: rand's thread_rng)
+# back where a run of its own has them, each match.
+rand = { version = "0.7.4", optional = true }
+rand_chacha = { git = "https://github.com/skyline-rs/rand", optional = true }
 
 [patch.crates-io]
 native-tls = { git = "https://github.com/skyline-rs/rust-native-tls", branch = "switch-timeout-panic" }
@@ -71,7 +75,7 @@ outside_training_mode = []
 layout_arc_from_file = []
 doubles_debug_log = []
 # The practice partner's test script, driven by P1's D-pad. Never in a release build.
-partner_test = []
+partner_test = ["rand", "rand_chacha"]
 # Return decides from the hit, before the DI shows, but only logs what it would have done (`early`) and goes as before.
 partner_shadow_early = []
 # With partner_test: each other fighter's hurtboxes in hitstun, with their depth, in the drill log (U3 lines), every frame.
