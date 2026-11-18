@@ -1157,6 +1157,9 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
             p = p.step(b, px, py, lr, target, (path_offset + (n - path_from)) as usize - 1);
         }
     }
+    // Past the frames the push is followed through it stays where it got to: an attack can outlast them (Young Link's down air
+    // from high up, against Donkey Kong: the index ran to 64 and the mod panicked; box, 2026-11-18).
+    let shift_on = |k: u32| shifts[(k as usize).min(PUSH_FRAMES - 1)];
     // How far the unwanted boxes stayed clear on the frames before the one that hits: a near miss there counts against the margin
     // as one on the hit's frame does. Mario's neutral air (box, 2026-11-15, SSBU Reversing Agent docs/PARTNER_CAST.md): its clean
     // hit on frames 3 to 5 met Donkey Kong before the planned late hit in 4 of 30 reps, every plan at the preferred margin.
@@ -1175,7 +1178,7 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
         if ti < target.path.len() && !landed(ti) && !on_frame.is_empty() {
             // Too far for any box: skip checking each (most of the search).
             let (px, py) = at(n);
-            let px = px + shifts[k as usize];
+            let px = px + shift_on(k);
             let far = far_gap(px, py, boxes.reach, target, ti, bounds);
             if far > 0.0 {
                 window_on = window_on.min(offset);
@@ -1198,7 +1201,7 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
         // boxes have higher ids and can't take the hit from it.
         let mut first: Option<(&Hitbox, f32, f32, usize)> = None; // the box, gap, how far the target is past it the way it sends, index
         let (px, py) = at(n);
-        let px = px + shifts[k as usize];
+        let px = px + shift_on(k);
         let mut unwanted_gap = f32::MAX;
         let mut frame_unwanted = f32::MAX;
         let first_wanted = on_frame.iter().filter(|w| kit.attack.wants(w)).map(|w| w.id).min();
@@ -1729,6 +1732,20 @@ mod tests {
 
     fn at(path: &[(f32, f32)], lands: Option<usize>) -> Target<'_> {
         Target { path, lands, you_x: -1000.0, stun: &[], percent: 40.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0, jostle: &[] }
+    }
+
+    #[test]
+    fn an_attack_longer_than_the_push_is_followed_is_planned() {
+        // Young Link's down air from high up against Donkey Kong (box, 2026-11-18): the attack's boxes went on past PUSH_FRAMES,
+        // the push's index reached 64 and the mod panicked. One box on attack frame 70, and a hop long enough to get there.
+        let hop: &'static [f32] = Box::leak(vec![30.0f32; 160].into_boxed_slice());
+        let late: &'static [Hitbox] = Box::leak(Box::new([Hitbox {
+            frame: 70, id: 0, forward: 0.0, up: 0.0, radius: 6.0, damage: 10.0, kbg: 100.0, bkb: 20.0, to: (0.0, 0.0), depth: (0.0, 0.0),
+        }]));
+        let kit = Kit { hop, attack: Move { boxes: late, wanted_from: 0.0, wanted_below: f32::MAX, ..FAIR_LATE }, ..kit() };
+        assert!(Boxes::new(&kit).frames.len() > PUSH_FRAMES);
+        let path = vec![(-3.0, 30.0); 200];
+        let _ = plan(&kit, Partner::Standing { x: 0.0, y: 0.0 }, -1.0, &at(&path, None), 1);
     }
 
     #[test]
