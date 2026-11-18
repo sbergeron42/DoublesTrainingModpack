@@ -1158,6 +1158,26 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     // A special the Return Move row forces: only it is planned (no aerial, no going before the DI shows). From the row: At The Hit
     // keeps `special` unset until it takes one (`watch`).
     let forced = forced_special(r.moves).filter(|_| partner_is_zelda());
+    // The row's aerial (for Auto, every aerial) has no hit the planner can plan with: the kit leaves it out (`FighterKit::skipped`:
+    // boxes of one damage that send different ways can't be told apart by what they deal, as most down airs' meteor and Sakurai
+    // boxes, or none of its boxes launches). There's nothing to wait for, so the partner isn't held and its AI goes on. Before, the
+    // rep waited as if facing the wrong way, was let go near the end and logged busy once the AI ran: 511 of the box's first 7,471
+    // rep-matrix reps (2026-11-18, SSBU Reversing Agent docs/PARTNER_CAST.md).
+    if forced.is_none() && options.iter().all(Option::is_none) {
+        let one_aerial = matches!(
+            r.moves,
+            PartnerMove::FORWARD_AIR
+                | PartnerMove::FAIR_SWEET_SPOT
+                | PartnerMove::BACK_AIR
+                | PartnerMove::BAIR_SWEET_SPOT
+                | PartnerMove::NEUTRAL_AIR
+                | PartnerMove::UP_AIR
+                | PartnerMove::DOWN_AIR
+                | PartnerMove::DAIR_METEOR
+        );
+        let message = if one_aerial { "No return: that move isn't in its kit" } else { "No return: no move in its kit sends your way" };
+        return Watched::Over("no_move", message.to_string());
+    }
     // Every move the row allows needs a turn from here: in the air that won't change.
     let wrong_round = options.iter().flatten().all(|&(_, turn)| turn);
     let Some(launched) = r.launch_final else {
