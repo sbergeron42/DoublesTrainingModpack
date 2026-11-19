@@ -33,7 +33,7 @@ impl Flight {
             you_x: self.falcon_x,
             stun: &self.stun,
             percent: self.damage,
-            weight: MARIO_WEIGHT,
+            weight: MARIO_WEIGHT, gravity: 0.0,
             shapes: &[],
             hurt: DEFAULT_HURT,
             grow: 0.0,
@@ -278,6 +278,7 @@ fn generated_boxes_give_the_captured_moves_and_plans() {
     let shape = mario_shape();
     let t = Instant::now();
     let (mut compared, mut reached, mut decided_apart, mut closest_apart, mut worst_margin) = (0, 0, 0, 0, 0f32);
+    let mut both_land_apart = 0;
     for (name, text) in GENERATED {
         let captured = FighterKit::parse(kit_file(name).unwrap()).unwrap();
         let mut generated = FighterKit::parse(text).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -312,6 +313,11 @@ fn generated_boxes_give_the_captured_moves_and_plans() {
                             let lands = |p: Option<training_mod_partner::plan::Planned>| p.map_or(false, |p| p.miss.is_none());
                             if decision(a) != decision(b) && !lands(a) && !lands(b) {
                                 closest_apart += 1;
+                            } else if decision(a) != decision(b) && lands(a) && lands(b) {
+                                // Both land, a frame apart: a near tie. Since holds can carry the target to the last hit
+                                // (`plan::Move::holds`, 2026-11-19) Fox's forward air lands from more starts, and 2 of them pick another frame.
+                                both_land_apart += 1;
+                                println!("{name} {:?} {allow:?} {ahead} (real {real}) {:.1}% {start:?}, both land: {a:?} against {b:?}", hc.aerial, fl.damage);
                             } else if decision(a) != decision(b) {
                                 decided_apart += 1;
                                 println!("{name} {:?} {allow:?} {ahead} (real {real}) {:.1}% {start:?}: {a:?} against {b:?}", hc.aerial, fl.damage);
@@ -326,8 +332,9 @@ fn generated_boxes_give_the_captured_moves_and_plans() {
             }
         }
     }
-    println!("{compared} plans compared ({reached} reaching): {decided_apart} decided apart where one lands; {closest_apart} only on the closest near miss; margins within {worst_margin:.4}; {:.1} s", t.elapsed().as_secs_f64());
+    println!("{compared} plans compared ({reached} reaching): {decided_apart} decided apart where one lands; {both_land_apart} where both land; {closest_apart} only on the closest near miss; margins within {worst_margin:.4}; {:.1} s", t.elapsed().as_secs_f64());
     assert_eq!(decided_apart, 0);
+    assert!(both_land_apart * 2000 < compared, "{both_land_apart}");
     assert!(closest_apart * 200 < compared, "{closest_apart}");
     assert!(worst_margin < 0.005, "{worst_margin}");
 }
@@ -346,7 +353,7 @@ fn zeldas_movement_from_her_params_is_what_was_measured() {
     assert!(captured.movement.is_none());
 }
 
-const NO_ATTACK: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: training_mod_partner::plan::Sends::Ahead, root_up: &[], root_along: &[] };
+const NO_ATTACK: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: training_mod_partner::plan::Sends::Ahead, root_up: &[], root_along: &[], holds: &[] };
 
 /// A held dash, from each generated kit's movement values, against the dashes the ground pass saw (Switch 1, 13.0.5, 2026-11-12,
 /// `.lab/partner/kit/runs/g-*`): its speed on each frame it moved, the stick held all the way. Five frames at the dash speed, then

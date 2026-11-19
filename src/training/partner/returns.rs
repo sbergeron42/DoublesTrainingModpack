@@ -244,7 +244,7 @@ fn partner_air_jostle(motion: u64) -> &'static [[f32; 4]] {
         .map_or(&[], |(_, t)| k.jostle_table(t))
 }
 // Before a rep's move is chosen.
-const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[] };
+const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[] };
 const NO_HIT: Hit = Hit {
     aerial: Aerial::Fair,
     sends: Sends::Ahead,
@@ -399,6 +399,8 @@ struct Rep {
     scratch: Vec<Capsule>,
     target_percent: f32,
     target_weight: f32,
+    // Its gravity (air_accel_y): how a multi-hit's hold lets it fall between hits (`plan::Target::gravity`).
+    target_gravity: f32,
     lands: Option<usize>,
     // The plan made at the launch, and the one being followed (made on `plan_frame`; the latest when airborne).
     first: Option<(Plan, Option<Miss>)>,
@@ -459,9 +461,11 @@ struct Rep {
     // The Return Move row's special, if it chose one (not At The Hit), and its plan, made once.
     special: Option<Special>,
     special_plan: Option<SpecialPlan>,
-    // Nayru's Love: its multi-hits that landed before the last hit (`hit` is the last hit's), and where the floor ran for Farore's
-    // Wind's plan.
+    // Nayru's Love's multi-hits, or an aerial's holds (`Move::holds`), that landed before the last hit (`hit` is the last hit's),
+    // and where the floor ran for Farore's Wind's plan.
     multi_hits: u32,
+    // Frames the partner spent in hitlag since her aerial started: a multi-hit's holds put its last hit that much later.
+    attack_stopped: u32,
     floor: (f32, f32),
     // Auto: how long planning its specials took.
     special_us: u32,
@@ -543,6 +547,7 @@ impl Rep {
             scratch: Vec::new(),
             target_percent: 0.0,
             target_weight: 0.0,
+            target_gravity: 0.0,
             lands: None,
             first: None,
             plan: None,
@@ -589,6 +594,7 @@ impl Rep {
             special: None,
             special_plan: None,
             multi_hits: 0,
+            attack_stopped: 0,
             floor: (0.0, 0.0),
             special_us: 0,
             over_air: false,
@@ -699,7 +705,7 @@ impl Rep {
             you_x: self.p1_x,
             stun: &f.stun[shift..],
             percent: self.target_percent,
-            weight: self.target_weight,
+            weight: self.target_weight, gravity: self.target_gravity,
             shapes,
             hurt: DEFAULT_HURT,
             grow: 0.0,
@@ -716,7 +722,7 @@ impl Rep {
             you_x: self.p1_x,
             stun: &self.stun[shift.min(self.stun.len())..],
             percent: self.target_percent,
-            weight: self.target_weight,
+            weight: self.target_weight, gravity: self.target_gravity,
             shapes: &self.shapes[shift.min(self.shapes.len())..],
             hurt: DEFAULT_HURT,
             grow: 0.0,
@@ -944,6 +950,7 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
         r.fan_hit = now;
         r.target_percent = damage;
         r.target_weight = WorkModule::get_param_float(boma, hash40("weight"), 0);
+        r.target_gravity = WorkModule::get_param_float(boma, hash40("air_accel_y"), 0);
         for stick in DI_FAN {
             let flown = predict(&hitlag_end_from_hit(&on_hit, stick), PREDICT_FRAMES, |from, to| flight::ground(boma, from, to));
             let mut f = FanFlight { path: Vec::with_capacity(hold as usize + flown.frames.len()), stun: Vec::new(), lands: None };
@@ -989,8 +996,10 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
         r.hit_attackers = attackers;
     }
     if rose && r.attack_frame.is_some() && r.hit.is_none() && (!r.watch || by_partner) {
-        // Nayru's Love's multi-hits (2%, 2.1 fresh) come before its last hit (5% or 4%): the last is the return's.
-        if r.special == Some(Special::NayrusLove) && rose_by < NAYRU_MULTI_BELOW {
+        // Nayru's Love's multi-hits (2%, 2.1 fresh) come before its last hit (5% or 4%): the last is the return's. So do an
+        // aerial's holds (Pit's neutral air's 0.7% loop before its 4.5%: `Move::holds`): the hit is the one after them.
+        let held = r.special.is_none() && r.attack.holds_with(rose_by);
+        if held || (r.special == Some(Special::NayrusLove) && rose_by < NAYRU_MULTI_BELOW) {
             r.multi_hits += 1;
         } else {
             r.hit = Some((now, rose_by));
@@ -1021,6 +1030,7 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
         r.stun.extend(predicted.frames.iter().map(|f| f.hitstun_left));
         r.target_percent = damage;
         r.target_weight = WorkModule::get_param_float(boma, hash40("weight"), 0);
+        r.target_gravity = WorkModule::get_param_float(boma, hash40("air_accel_y"), 0);
         r.lands = match predicted.contact {
             Some((n, Contact::Floor)) => Some(n - 1),
             _ => None,
@@ -1098,6 +1108,9 @@ fn outcome(r: &mut Rep) -> (&'static str, String) {
             };
             ("hit", format!("{}{}{}", move_name(&r.chosen).1, way, reacted))
         }
+    } else if r.multi_hits > 0 {
+        // Its holds met the target and the last hit didn't: dropped, or never caught.
+        ("multi_only", format!("Missed: only {} of the multi-hit", r.multi_hits))
     } else if r.blind && !r.planning {
         ("unplanned", "Missed (planning off)".to_string())
     } else if r.blind {
@@ -2062,7 +2075,13 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         publish(pad_xy(held, stick, down), Some(kind), r, now);
         r.last_stick = stick.signum();
         let last_box = r.attack.boxes.iter().map(|b| b.frame).max().unwrap_or(0);
-        if now.wrapping_sub(attacked) >= last_box + ATTACK_DONE_AFTER || (!in_air && now > attacked + 1) {
+        if StopModule::is_stop(boma) {
+            r.attack_stopped += 1;
+        }
+        // Counted in the aerial's own frames: each hit's hitlag holds it (Pit's neutral air's holds put its last hit some 30
+        // frames later).
+        let shown = now.wrapping_sub(attacked).saturating_sub(r.attack_stopped);
+        if shown >= last_box + ATTACK_DONE_AFTER || (!in_air && now > attacked + 1) {
             partner::publish(MappedInputs::empty(), None);
             return Some(outcome(r));
         }

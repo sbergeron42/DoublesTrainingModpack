@@ -12,7 +12,8 @@
 //! For Zelda this gives the moves written for her by hand (`zelda.rs`), box for box: the forward and back airs' late hits and sweet
 //! spots, the neutral air's last hit, the up air (17% and 12% together), and the down air's late hit and meteor.
 
-use crate::plan::{DoubleAnim, Hitbox, Kit, Move, Sends};
+use crate::knockback::Lr;
+use crate::plan::{DoubleAnim, Hitbox, Hold, Kit, Move, Sends};
 
 /// The kit files built in, by fighter name.
 pub const KIT_FILES: [(&str, &str); 5] = [
@@ -152,6 +153,42 @@ pub struct KitBox {
     pub status: i32,
 }
 
+/// A separate early hit lasts at most this many frames: Ganondorf's neutral air's first kick is out 6 (frames 7 to 12). Bowser
+/// Jr.'s down air holds one 24-frame window (frames 15 to 38), re-hitting: a drag.
+const SEPARATE_HIT_FRAMES: u32 = 8;
+
+/// Whether an aerial's holds before its first launching box drag the target into it (`plan::Move::holds`): fixed knockback, an
+/// autolink angle, a loop of 3 or more hits, or one window longer than `SEPARATE_HIT_FRAMES`. Otherwise its one or two early hits
+/// are separate hits with angles of their own (Captain Falcon's neutral air: a 4% kick at 74 degrees, then the 6% hit 5 frames
+/// later), and a plan through them is the hit-choice plan's "full" move, not the aerial's default (the user, 2026-11-19: "Nair 1
+/// vs Nair 2", and "Full Nair" with tighter spacing). Of the cast's 78 multi-hit aerials 5 have separate hits: Captain Falcon's,
+/// Chrom's, Roy's and Ganondorf's neutral airs and Duck Hunt's down air (SSBU Reversing Agent `.lab/partner/airs/runs/multi/survey.py`).
+fn drags(boxes: &[KitBox], aerial: Aerial) -> bool {
+    let air = || boxes.iter().filter(move |b| b.aerial == aerial && b.in_air());
+    let Some(launch_from) = air().filter(|b| !b.holds()).map(|b| b.hitbox.frame).min() else { return false };
+    let early: Vec<&KitBox> = air().filter(|b| b.holds() && b.hitbox.frame < launch_from).collect();
+    if early.is_empty() {
+        return true; // its holds come after its first launching box: nothing before it to plan through
+    }
+    if early.iter().any(|b| b.fkb > 0.0 || AUTOLINK.contains(&b.angle)) {
+        return true;
+    }
+    let mut frames: Vec<u32> = early.iter().map(|b| b.hitbox.frame).collect();
+    frames.sort_unstable();
+    frames.dedup();
+    let (mut windows, mut longest, mut run) = (1, 1, 1);
+    for w in frames.windows(2) {
+        if w[1] > w[0] + 1 {
+            windows += 1;
+            run = 1;
+        } else {
+            run += 1;
+        }
+        longest = longest.max(run);
+    }
+    windows >= 3 || longest > SEPARATE_HIT_FRAMES
+}
+
 impl KitBox {
     /// It can hit a target in the air, during the aerial itself.
     pub fn in_air(&self) -> bool {
@@ -161,6 +198,15 @@ impl KitBox {
     /// It holds the target in rather than launching it: fixed knockback, an autolink angle, or little knockback growth.
     pub fn holds(&self) -> bool {
         self.fkb > 0.0 || AUTOLINK.contains(&self.angle) || self.hitbox.kbg < HOLD_KBG
+    }
+
+    /// Its send mode as the knockback model takes it: one by position, back, or else the way the attacker faces.
+    pub fn lr(&self) -> Lr {
+        match self.send {
+            SendMode::Pos => Lr::Position,
+            SendMode::Back => Lr::Back,
+            _ => Lr::Forward,
+        }
     }
 
     /// Which way it launches the target, or None for a way the planner doesn't check yet: back toward the attacker, or a send mode
@@ -229,6 +275,8 @@ pub struct FighterKit {
     pub boxes: Vec<KitBox>,
     /// Each aerial's boxes that can hit a target in the air, in `AERIALS` order, by frame then id.
     air: [Vec<Hitbox>; 5],
+    /// Each aerial's holds among them (`plan::Move::holds`), in `AERIALS` order.
+    holds: [Vec<Hold>; 5],
     /// The moves it can return with, aerial by aerial, then by the way they send and their tier.
     pub hits: Vec<Hit>,
     /// The launching boxes no move is made from, and why.
@@ -389,6 +437,7 @@ impl FighterKit {
             double_status: -1,
             boxes: Vec::new(),
             air: Default::default(),
+            holds: Default::default(),
             hits: Vec::new(),
             skipped: Vec::new(),
             double_rise: 0.0,
@@ -517,6 +566,13 @@ impl FighterKit {
             let mut boxes: Vec<Hitbox> = kit.boxes.iter().filter(|b| b.aerial == a && b.in_air()).map(|b| b.hitbox).collect();
             boxes.sort_by_key(|b| (b.frame, b.id));
             kit.air[a.index()] = boxes;
+            let holds: Vec<&KitBox> = kit.boxes.iter().filter(|b| b.aerial == a && b.in_air() && b.holds()).collect();
+            kit.holds[a.index()] = if drags(&kit.boxes, a) {
+                holds.iter().map(|b| Hold { frame: b.hitbox.frame, id: b.hitbox.id, fkb: b.fkb, angle: b.angle, lr: b.lr() }).collect()
+            } else {
+                Vec::new()
+            };
+            kit.holds[a.index()].sort_by_key(|h| (h.frame, h.id));
         }
         kit.work_out_hits();
         Ok(kit)
@@ -542,6 +598,7 @@ impl FighterKit {
             sends: hit.sends,
             root_up: up,
             root_along: along,
+            holds: &self.holds[hit.aerial.index()],
         }
     }
 
@@ -709,6 +766,41 @@ box dair f=9 id=0 x=0 y=0 to=0,0 r=5 dmg=2 ang=270 kbg=100 fkb=0 bkb=20 send=pos
         assert_eq!(nair.len(), 1);
         assert_eq!((nair[0].sends, nair[0].wanted_from, nair[0].wanted_below), (Sends::Away, 3.75, f32::MAX));
         assert!(nair[0].dealt_clear);
+        // Its autolink box holds: the planner's move knows it (`plan::Move::holds`).
+        assert_eq!(k.attack(nair[0]).holds, [Hold { frame: 2, id: 0, fkb: 0.0, angle: 367, lr: Lr::Position }]);
+        assert!(k.attack(fair[0]).holds.is_empty());
+    }
+
+    #[test]
+    fn only_holds_that_drag_are_planned_through() {
+        // Each aerial: early boxes on the frames given (kbg 25 bkb 50 at 74 degrees unless said), then a 6% launcher on frame 20.
+        let kit = |early: &[(u32, &str)]| {
+            let mut text = String::from("fighter t kind=98
+full_hop 2 3.5 4.5 5 5 4.5 3.5 2 0.5
+short_hop 1 1.5 1.5 1 0.5
+double_jump shows=2 status=12 2 3.5 5.5 7.25 8.75 10 11 11.75 12.25 12.5 12.5
+");
+            for (f, rest) in early {
+                let rest = if rest.is_empty() { "ang=74 kbg=25 fkb=0" } else { rest };
+                text.push_str(&format!("box nair f={f} id=1 x=3 y=4 to=0,0 r=3 dmg=4 {rest} bkb=50 send=forward sit=0x3 status=54
+"));
+            }
+            text.push_str("box nair f=20 id=0 x=3 y=4 to=0,0 r=5 dmg=6 ang=361 kbg=120 fkb=0 bkb=45 send=forward sit=0x3 status=54
+");
+            let k = FighterKit::parse(&text).unwrap();
+            let hit = *k.hits_of(Aerial::Nair).next().unwrap();
+            k.attack(&hit).holds.len()
+        };
+        // Captain Falcon's neutral air: one kick of 2 frames, then the last hit: separate hits.
+        assert_eq!(kit(&[(7, ""), (8, "")]), 0);
+        // Two kicks: still separate.
+        assert_eq!(kit(&[(7, ""), (8, ""), (12, ""), (13, "")]), 0);
+        // An autolink kick, or one with fixed knockback, links into the last hit (Link's forward air, Fox's up air): a drag.
+        assert_eq!(kit(&[(7, "ang=367 kbg=25 fkb=0"), (8, "ang=367 kbg=25 fkb=0")]), 2);
+        assert_eq!(kit(&[(7, "ang=74 kbg=100 fkb=40")]), 1);
+        // A loop of three (Mario's down air), or one window longer than SEPARATE_HIT_FRAMES re-hitting (Bowser Jr.'s): drags.
+        assert_eq!(kit(&[(5, ""), (8, ""), (11, "")]), 3);
+        assert_eq!(kit(&(5..15).map(|f| (f, "")).collect::<Vec<_>>()), 10);
     }
 
     #[test]

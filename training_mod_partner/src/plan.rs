@@ -24,6 +24,8 @@
 //! kept going the way they were; 32 with 15 left, against 15.1 given, were sent back). The hitstun a hit gives is the
 //! game's knockback formula times 0.4 (`hitstun`).
 
+use crate::knockback::{self, Lr};
+
 /// One hitbox of an attack on one attack frame, as an offset from the attacker (forward along its facing, up).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hitbox {
@@ -95,6 +97,8 @@ pub struct Target<'a> {
     /// Its percent now, and its weight.
     pub percent: f32,
     pub weight: f32,
+    /// Its gravity (`air_accel_y`): how it falls between a multi-hit's holds (`held`). 0: not modelled.
+    pub gravity: f32,
     /// Its real hurtboxes on each frame of `path`, where known. Elsewhere (and if empty) `hurt` stands in.
     pub shapes: &'a [Option<Vec<Capsule>>],
     pub hurt: Hurt,
@@ -239,6 +243,45 @@ pub fn hitstun(b: &Hitbox, percent: f32, weight: f32) -> f32 {
     kb * 0.4
 }
 
+/// `hitstun` for a hold: with fixed knockback, the game's formula takes 1 + fkb / 2 in place of the percent's part
+/// (`knockback::knockback`).
+pub fn hold_stun(b: &Hitbox, h: &Hold, percent: f32, weight: f32) -> f32 {
+    if h.fkb <= 0.0 {
+        return hitstun(b, percent, weight);
+    }
+    let kb = ((1.0 + h.fkb / 2.0) * 200.0 / (weight + 100.0) * 1.4 + 18.0) * b.kbg / 100.0 + b.bkb;
+    kb * 0.4
+}
+
+/// A plan whose wanted hit comes through a hold (`held`) is never more than this sure: the held target's flight between the hits is
+/// modelled only roughly. Less than `THIN_MARGIN`, so Auto takes an aerial that lands without a hold first, and a plan without one
+/// beats it from this up. On the box (test batch mh1, 2026-11-19), planned surer than plans without one, they took Captain Falcon's
+/// neutral air from 6 hits of 10 to 1 and Zelda's from 4 to 2, while Pit's went from 1 to 9 and Lucas's from 0 to 10.
+pub const HELD_MARGIN: f32 = 0.25;
+
+/// A plan through a hold's margin, `m` its depth: under `HELD_MARGIN`, in the same order. Capped flat instead (test batch mh2), every
+/// such plan tied and the soonest won over the deepest: Lucas's neutral air went from 10 hits of 10 to 7, Pit's from 9 to 7.
+fn held_margin(m: f32) -> f32 {
+    if m <= 0.0 {
+        m
+    } else {
+        HELD_MARGIN * m / (m + 1.0)
+    }
+}
+
+/// The speed a hold launches the target at, world x and y, for a partner facing `lr` with the target `side` of it (-1 or 1); None
+/// for an autolink angle (365 to 368), which carries the target along with the partner.
+fn hold_launch(b: &Hitbox, h: &Hold, lr: f32, side: f32, percent: f32, weight: f32) -> Option<(f32, f32)> {
+    if (363..=368).contains(&h.angle) {
+        return None;
+    }
+    let kb = hold_stun(b, h, percent, weight) / 0.4;
+    let kh = knockback::HitBox { damage: b.damage, angle: h.angle, kbg: b.kbg, fkb: h.fkb, bkb: b.bkb, lr: h.lr };
+    let (sin, cos) = knockback::launch_angle(&kh, kb, false).to_radians().sin_cos();
+    let speed = kb * crate::knockback_data::COMMON.damage_speed_mul;
+    Some((speed * cos * kh.direction(lr, side), speed * sin))
+}
+
 /// A hit must give at least this many frames more hitstun than the target has left, so the prediction's error can't make it
 /// fall short. Checked against the weakest wanted box on the frame: with real hurtboxes on the Switch, 31 hits with 18.41
 /// frames left all kept the target's launch and 67 with 6.41 to 17.41 left all replaced it. That's the 17.94 frames boxes 1
@@ -291,11 +334,43 @@ pub struct Move<'a> {
     /// her 8.9 back on its 7th, Pikachu's 6.7, Mario's 4.0 (box kit captures, exact; SSBU Reversing Agent docs/PARTNER_DI.md).
     pub root_up: &'a [f32],
     pub root_along: &'a [f32],
+    /// Its boxes that hold the target in rather than launch it (`kit::KitBox::holds`): a multi-hit aerial's drag before its last
+    /// hit, Pit's neutral air's 0.7% loop before the 4.5% on frame 25. Empty for a move without (Zelda's own data). A hold the
+    /// planner doesn't want that meets the target first doesn't miss: it catches the target if it gives more hitstun than is
+    /// left, and the last hit has to reach it where it's held; else the target flies on and the last hit has to meet it there
+    /// (`attack_at`). 79 aerials of the cast have holds before their first launching box (SSBU Reversing Agent
+    /// `.lab/partner/airs/runs/multi/survey.py`, 2026-11-19).
+    pub holds: &'a [Hold],
+}
+
+/// A box that holds the target (`Move::holds`), by its frame and id, with what its launch needs besides the box: its fixed
+/// knockback (0 for none), angle and send mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hold {
+    pub frame: u32,
+    pub id: u32,
+    pub fkb: f32,
+    pub angle: u32,
+    pub lr: Lr,
 }
 
 impl Move<'_> {
     pub fn wants(&self, b: &Hitbox) -> bool {
         b.damage >= self.wanted_from && b.damage < self.wanted_below
+    }
+
+    /// The hold `b` is, if it's one the move doesn't want.
+    pub fn unwanted_hold(&self, b: &Hitbox) -> Option<&Hold> {
+        if self.wants(b) {
+            return None;
+        }
+        self.holds.iter().find(|h| h.frame == b.frame && h.id == b.id)
+    }
+
+    /// The damage a hold deals and isn't the hit: below the wanted range, from a move that has holds. The mod waits past it for
+    /// the last hit (`returns.rs`).
+    pub fn holds_with(&self, dealt: f32) -> bool {
+        !self.holds.is_empty() && dealt < self.wanted_from
     }
 
     /// How far along its facing and how much higher its root has moved the partner `k` frames after the aerial showed.
@@ -1151,8 +1226,10 @@ impl Boxes {
         }
         let far = |b: &Hitbox| (b.forward * b.forward + b.up * b.up).sqrt().max(((b.forward + b.to.0).powi(2) + (b.up + b.to.1).powi(2)).sqrt()) + b.radius;
         let reach = kit.attack.boxes.iter().map(far).fold(0.0, f32::max);
-        let wanted_reach = kit.attack.boxes.iter().filter(|b| kit.attack.wants(b)).map(far).fold(0.0, f32::max);
-        let wanted = frames.iter().map(|f| f.iter().any(|b| kit.attack.wants(b))).collect();
+        // A hold that meets the target first can still end in the wanted hit (`attack_at`): for the map, holds count as wanted.
+        let counts = |b: &Hitbox| kit.attack.wants(b) || kit.attack.unwanted_hold(b).is_some();
+        let wanted_reach = kit.attack.boxes.iter().filter(|b| counts(b)).map(far).fold(0.0, f32::max);
+        let wanted = frames.iter().map(|f| f.iter().any(|b| counts(b))).collect();
         let cut_hops = kit
             .cut_rise
             .iter()
@@ -1407,6 +1484,31 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
         if first.is_none() {
             early_unwanted = early_unwanted.min(frame_unwanted);
         }
+        if let Some((b, g, _, ti)) = first {
+            if let Some(h) = kit.attack.unwanted_hold(b) {
+                let stun_left = if target.stun.is_empty() { 0.0 } else { target.stun.get(ti).copied().unwrap_or(0.0) };
+                let given = hold_stun(b, h, target.percent, target.weight);
+                if given > stun_left + STUN_MARGIN {
+                    // It catches the target: the last hit has to reach it where the holds take it.
+                    let (offset_on, k_on) = (offset, k);
+                    let pos = |k: u32| {
+                        let (x, y) = at(attack_on + k - 1);
+                        (x + shift_on(k), y)
+                    };
+                    return held(kit, boxes, lr, &pos, ti, attack_on, k, (b, h), given, target, bounds)
+                        .map(|(dk, margin, kind)| {
+                            let margin = if kind == Hit::Good { held_margin(margin.min(-g)) } else { margin.min(-g) };
+                            Trial { hit: Some((offset_on + dk, k_on + dk, margin, kind)), closest, window_on }
+                        })
+                        .unwrap_or(Trial { hit: Some((offset, k, -g, Hit::WrongHitbox)), closest, window_on });
+                }
+                if given < stun_left - STUN_MARGIN {
+                    // Too weak to change its launch: the target flies on, and the last hit has to meet it there.
+                    continue;
+                }
+                return Trial { hit: Some((offset, k, -g, Hit::WrongHitbox)), closest, window_on };
+            }
+        }
         if let Some((b, g, ahead, ti)) = first {
             let stun_left = target.stun.get(ti).copied().unwrap_or(0.0);
             // A short hop's aerial deals 0.85 of its damage, but its knockback still uses the move's own damage (only the percent it
@@ -1431,6 +1533,95 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
     }
     Trial { hit: None, closest, window_on }
 }
+
+/// After a hold caught the target on attack frame `k0` (`attack_at`), with the target on frame `ti` of its path and `given` frames
+/// of hitstun: the boxes after meet it where the holds take it. Each hold that meets it launches it anew (`hold_launch`: its speed
+/// losing `predict::LAUNCH_DECAY` a frame, and falling from rest by its `Target::gravity`), and an autolink hold carries it along
+/// with the partner; hitlag freezes both, so frames are counted in the attack's own. A hold gives its hitstun anew if that's more
+/// than is left. The first other box to meet it decides: a wanted one is the hit, if it gives more hitstun than is left and, for one
+/// that sends away from the partner, the target is on your side of it. One that sends ahead or behind sends it the way the partner
+/// faces, wherever it's held (`knockback::HitBox::direction`). The attack frames after `k0` it hits on, the margin (how deep the
+/// wanted box meets it; `attack_at` squeezes it under `HELD_MARGIN`), and the kind; None if its hitstun runs out first, or the move ends. `at` is the
+/// partner's position on attack frame k; `caught` the hold that caught it.
+fn held(kit: &Kit, boxes: &Boxes, lr: f32, at: &dyn Fn(u32) -> (f32, f32), ti: usize, attack_on: u32, k0: u32, caught: (&Hitbox, &Hold),
+        given: f32, target: &Target, bounds: &[Option<Bound>]) -> Option<(u32, f32, Hit)> {
+    let (tx0, _) = target.path[ti];
+    // The target's way from where it was caught (its path's frame `ti`), its launch speed, and its fall speed.
+    let (mut dx, mut dy) = (0.0f32, 0.0f32);
+    let launch = |b: &Hitbox, h: &Hold, k: u32, dx: f32| {
+        let side = if tx0 + dx >= at(k).0 { 1.0 } else { -1.0 };
+        hold_launch(b, h, lr, side, target.percent, target.weight)
+    };
+    let mut speed = launch(caught.0, caught.1, k0, 0.0);
+    let mut fall = 0.0f32;
+    let (mut stun, mut since) = (given, k0);
+    for k in k0 + 1..boxes.frames.len() as u32 {
+        if attack_on + k - 1 >= kit.hop.len() as u32 {
+            return None; // landed first, as in attack_at
+        }
+        let left = stun - (k - since) as f32;
+        if left <= 0.0 {
+            return None;
+        }
+        let (px, py) = at(k);
+        match speed {
+            None => {
+                let (qx, qy) = at(k - 1);
+                (dx, dy) = (dx + px - qx, dy + py - qy);
+            }
+            Some((vx, vy)) => {
+                fall = (fall + target.gravity).min(FALL_FROM_HOLD_CAP);
+                (dx, dy) = (dx + vx, dy + vy - fall);
+                let v = (vx * vx + vy * vy).sqrt();
+                let slower = (v - crate::predict::LAUNCH_DECAY).max(0.0);
+                speed = Some(if v > 0.0 { (vx * slower / v, vy * slower / v) } else { (0.0, 0.0) });
+            }
+        }
+        let on_frame = &boxes.frames[k as usize];
+        let mut first: Option<(&Hitbox, f32)> = None;
+        for b in on_frame.iter() {
+            let (z, dz) = box_depth(kit, lr, b);
+            let g = target.gap(ti, px + lr * b.forward - dx, py + b.up - dy, z, (lr * b.to.0, b.to.1, dz), b.radius, bounds);
+            if g <= 0.0 && first.map_or(true, |f| b.id < f.0.id) {
+                first = Some((b, g));
+            }
+        }
+        let Some((b, g)) = first else { continue };
+        if let Some(h) = kit.attack.unwanted_hold(b) {
+            let s = hold_stun(b, h, target.percent, target.weight);
+            if s > left {
+                (stun, since) = (s, k);
+                speed = launch(b, h, k, dx);
+                fall = 0.0;
+            }
+            continue;
+        }
+        if !kit.attack.wants(b) {
+            return Some((k - k0, g, Hit::WrongHitbox));
+        }
+        let weakest = on_frame
+            .iter()
+            .filter(|w| kit.attack.wants(w))
+            .map(|w| hitstun(w, target.percent, target.weight))
+            .fold(hitstun(b, target.percent, target.weight), f32::min);
+        if weakest < left + STUN_MARGIN {
+            return Some((k - k0, 0.0, Hit::WrongWay));
+        }
+        let side = match kit.attack.sends {
+            Sends::Away => (tx0 + dx - px) * (target.you_x - tx0 - dx).signum(),
+            _ => f32::MAX,
+        };
+        if side <= 0.0 {
+            return Some((k - k0, side, Hit::WrongWay));
+        }
+        return Some((k - k0, (-g).min(side), Hit::Good));
+    }
+    None
+}
+
+/// The fastest a held target falls between holds: a fall speed of its own would cap it lower, but the holds come too close
+/// together for that to matter.
+const FALL_FROM_HOLD_CAP: f32 = 3.0;
 
 /// Where a plan's time went, for the drill log: each pass's microseconds (full hop, short hop, running start, double jump, in
 /// that order), the setup before them, and what each did: arcs worked out, attacks tried in full, attacks the reach map answered,
@@ -1898,7 +2089,7 @@ mod tests {
     }
 
     fn at(path: &[(f32, f32)], lands: Option<usize>) -> Target<'_> {
-        Target { path, lands, you_x: -1000.0, stun: &[], percent: 40.0, weight: 98.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0, jostle: &[] }
+        Target { path, lands, you_x: -1000.0, stun: &[], percent: 40.0, weight: 98.0, gravity: 0.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0, jostle: &[] }
     }
 
     #[test]
@@ -2652,7 +2843,7 @@ mod tests {
     ];
 
     fn around(sends: Sends) -> Kit<'static> {
-        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends, root_up: &[], root_along: &[] };
+        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends, root_up: &[], root_along: &[], holds: &[] };
         Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) }
     }
 
@@ -2690,12 +2881,105 @@ mod tests {
             Hitbox { frame: 6, id: 1, forward: 0.0, up: 8.0, radius: 30.0, damage: 2.5, kbg: 10.0, bkb: 30.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             Hitbox { frame: 9, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
-        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[] };
+        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &[] };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) };
         let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let t = Target { you_x: -100.0, ..at(&target, None) };
         let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &t, 1).unwrap();
         assert!(p.miss.is_some(), "{p:?}");
+    }
+
+    /// The multi-hit of `an_earlier_unwanted_box_spoils_the_hit` as a hold (`Move::holds`), its last hit on attack frame `last`:
+    /// planned against a target hanging 6 behind her, you further that way, with `stun` frames of hitstun left on every frame.
+    fn held_plan(last: u32, stun: f32) -> Planned {
+        let boxes: &'static [Hitbox] = Box::leak(Box::new([
+            Hitbox { frame: 6, id: 1, forward: 0.0, up: 8.0, radius: 30.0, damage: 2.5, kbg: 10.0, bkb: 30.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
+            Hitbox { frame: last, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
+        ]));
+        const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 0.0, angle: 367, lr: Lr::Position }];
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS };
+        let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
+        let target: &'static [(f32, f32)] = Box::leak(vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80].into_boxed_slice());
+        let stun: &'static [f32] = Box::leak(vec![stun; 80].into_boxed_slice());
+        let t = Target { you_x: -100.0, stun: if stun[0] > 0.0 { stun } else { &[] }, ..at(target, None) };
+        plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &t, 1).unwrap()
+    }
+
+    #[test]
+    fn a_hold_that_meets_the_target_first_carries_it_to_the_last_hit() {
+        // Its hitstun (13.3 frames at 40%) holds a target with none left until the last hit, three frames on.
+        let b = Hitbox { frame: 6, id: 1, forward: 0.0, up: 8.0, radius: 30.0, damage: 2.5, kbg: 10.0, bkb: 30.0, to: (0.0, 0.0), depth: (0.0, 0.0) };
+        assert!((hold_stun(&b, &Hold { frame: 6, id: 1, fkb: 0.0, angle: 367, lr: Lr::Position }, 40.0, 98.0) - 13.26).abs() < 0.01);
+        let p = held_plan(9, 0.0);
+        assert!(p.miss.is_none() && p.plan.hit_frame == 9 && p.plan.margin > 0.0, "{p:?}");
+    }
+
+    #[test]
+    fn a_hold_too_weak_to_change_the_launch_lets_the_target_fly_on_to_the_last_hit() {
+        // 20 frames left: the hold's 13.3 doesn't change its launch, and the last hit's 34.9 does.
+        let p = held_plan(9, 20.0);
+        assert!(p.miss.is_none() && p.plan.hit_frame == 9, "{p:?}");
+        // 13.5 left: too near the hold's own to say which.
+        assert!(matches!(held_plan(9, 13.5).miss, Some(Miss::WrongHitbox)));
+    }
+
+    #[test]
+    fn a_held_target_gets_away_if_the_last_hit_comes_after_its_hitstun() {
+        // The hold's 13.3 frames are over by attack frame 20.
+        assert!(held_plan(19, 0.0).miss.is_none());
+        assert!(held_plan(21, 0.0).miss.is_some());
+    }
+
+    #[test]
+    fn a_hold_launches_the_target_at_its_knockbacks_speed_and_an_autolink_carries_it() {
+        // Fixed knockback 30 at 48 degrees: knockback 40.63, so 1.219 a frame.
+        let b = Hitbox { frame: 4, id: 0, forward: 0.0, up: 0.0, radius: 3.0, damage: 0.7, kbg: 100.0, bkb: 0.0, to: (0.0, 0.0), depth: (0.0, 0.0) };
+        let h = Hold { frame: 4, id: 0, fkb: 30.0, angle: 48, lr: Lr::Forward };
+        let (vx, vy) = hold_launch(&b, &h, 1.0, -1.0, 50.0, 98.0).unwrap();
+        assert!((vx - 1.2189 * 48f32.to_radians().cos()).abs() < 1e-3 && (vy - 1.2189 * 48f32.to_radians().sin()).abs() < 1e-3, "{vx} {vy}");
+        // Facing left it goes left; by position, to the target's side.
+        assert!(hold_launch(&b, &h, -1.0, 1.0, 50.0, 98.0).unwrap().0 < 0.0);
+        assert!(hold_launch(&b, &Hold { lr: Lr::Position, ..h }, 1.0, -1.0, 50.0, 98.0).unwrap().0 < 0.0);
+        assert!(hold_launch(&b, &Hold { angle: 367, ..h }, 1.0, 1.0, 50.0, 98.0).is_none());
+    }
+
+    #[test]
+    fn a_hold_that_launches_the_target_away_drops_it_before_the_last_hit() {
+        // A hold over the last hit's box, six frames before it. As an autolink it carries the target into the last hit. Sending it
+        // straight away from her at fixed knockback 100 (2.7 a frame) takes it 15 units across first, out of the box's reach (7 and
+        // the hurtbox's 4): with no air drift she can't follow.
+        let plan_with = |angle: u32, fkb: f32| {
+            let boxes: &'static [Hitbox] = Box::leak(Box::new([
+                Hitbox { frame: 6, id: 1, forward: 0.0, up: 8.0, radius: 7.0, damage: 1.0, kbg: 100.0, bkb: 0.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
+                Hitbox { frame: 12, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
+            ]));
+            let holds: &'static [Hold] = Box::leak(Box::new([Hold { frame: 6, id: 1, fkb, angle, lr: Lr::Position }]));
+            let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds };
+            let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
+            let target = vec![(-4.0, ZELDA_FULL_HOP[12] - 6.0); 80];
+            plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&target, None), 1).unwrap()
+        };
+        let carried = plan_with(367, 30.0);
+        assert!(carried.miss.is_none() && carried.plan.hit_frame == 12 && carried.plan.margin <= HELD_MARGIN, "{carried:?}");
+        let pushed = plan_with(0, 100.0);
+        assert!(pushed.miss.is_some(), "{carried:?} {pushed:?}");
+    }
+
+    #[test]
+    fn plans_through_a_hold_keep_their_order_under_the_cap() {
+        let ms = [0.05, 0.4, 1.2, 5.9, 50.0];
+        let held: Vec<f32> = ms.iter().map(|&m| held_margin(m)).collect();
+        assert!(held.windows(2).all(|w| w[0] < w[1]) && held.iter().all(|&h| h > 0.0 && h < HELD_MARGIN && h < THIN_MARGIN), "{held:?}");
+        assert_eq!(held_margin(-0.5), -0.5);
+    }
+
+    #[test]
+    fn a_fixed_knockback_hold_gives_the_same_hitstun_at_any_percent() {
+        let b = Hitbox { frame: 4, id: 0, forward: 0.0, up: 0.0, radius: 3.0, damage: 0.7, kbg: 100.0, bkb: 0.0, to: (0.0, 0.0), depth: (0.0, 0.0) };
+        let h = Hold { frame: 4, id: 0, fkb: 30.0, angle: 48, lr: Lr::Forward };
+        assert_eq!(hold_stun(&b, &h, 0.0, 98.0), hold_stun(&b, &h, 150.0, 98.0));
+        // (1 + 15) x 200 / 198 x 1.4 + 18 = 40.6 knockback.
+        assert!((hold_stun(&b, &h, 0.0, 98.0) - 40.63 * 0.4).abs() < 0.01);
     }
 
     #[test]
@@ -2706,7 +2990,7 @@ mod tests {
             Hitbox { frame: 6, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             Hitbox { frame: 7, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
-        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[] };
+        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[] };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let low = vec![(0.0, -22.5); 120];
         let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&low, None), 1).unwrap();

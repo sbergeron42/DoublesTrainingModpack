@@ -377,6 +377,20 @@ const WATCH_CYCLE_FRAMES: u32 = 270;
 // forward smash launches about 9 frames later than the tilt: 180 leaves some 20 frames over. A rep still running at the next
 // load ends `paused`, which a sweep's stats show.
 const LIST_CYCLE_FRAMES: u32 = 180;
+// With end= (the cycle ends once its rep's outcome is in) the longest a cycle runs is longer: a multi-hit aerial's holds put its
+// last hit later by their hitlag, and its rep then waits up to 30 frames for the launch (box, test batch mh1, 2026-11-19: 5 of
+// Mewtwo's 59 reps against Samus ended `paused`; the one looked at had its last hit on cycle frame 153, after 4 holds). Only a
+// rep still running reaches it.
+const LIST_CYCLE_MAX_FRAMES: u32 = 260;
+
+/// The longest a rep list's cycle runs: `LIST_CYCLE_MAX_FRAMES` with end=, else `LIST_CYCLE_FRAMES`.
+fn list_cycle_frames() -> u32 {
+    if CYCLE_END.load(Relaxed) > 0 {
+        LIST_CYCLE_MAX_FRAMES
+    } else {
+        LIST_CYCLE_FRAMES
+    }
+}
 const WATCH_TILT_AT: u32 = 80;
 // A rep list's cycle can be shorter (milestone 2, 2026-11-18), as CYCLE_FILE on the SD says when the list starts:
 //   skip=<n>  the pre-roll starts n frames after this cycle's save state load has ended with every fighter standing still on
@@ -1906,7 +1920,7 @@ fn watch_sweep() {
     if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) && list_cycle_shortcuts(t) {
         return;
     }
-    let cycle = if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) { LIST_CYCLE_FRAMES } else { WATCH_CYCLE_FRAMES };
+    let cycle = if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) { list_cycle_frames() } else { WATCH_CYCLE_FRAMES };
     if t + 1 >= cycle {
         WATCH_FRAME.store(0, Relaxed);
         WATCH_CYCLES.fetch_add(1, Relaxed);
@@ -1962,7 +1976,7 @@ fn list_cycle_shortcuts(t: u32) -> bool {
         CYCLE_FINISHED_AT.store(t, Relaxed);
     }
     let at = CYCLE_FINISHED_AT.load(Relaxed);
-    if at == u32::MAX || t < at + end || t + 1 >= LIST_CYCLE_FRAMES || !every_entry(&CALM) {
+    if at == u32::MAX || t < at + end || t + 1 >= list_cycle_frames() || !every_entry(&CALM) {
         return false;
     }
     keep_line(format!("CY f={} cycle={} end t={} outcome_t={}", frame, cycle, t, at));
