@@ -1086,7 +1086,7 @@ pub enum GroundKind {
 
 impl GroundKind {
     /// Its input keeps the stick along the dash (the forward smash's flick, a dash attack pressed with the stick held), so the frame it
-    /// shows on moves as a held dash does; the rest let it go.
+    /// shows on moves as a held dash does; the rest let it go. A dash attack is only planned this way (`plan_ground`).
     fn holds_stick(self) -> bool {
         matches!(self, GroundKind::ForwardSmash | GroundKind::DashAttack)
     }
@@ -1324,7 +1324,9 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 }
             }
         }
-        for hold in 1..=GROUND_MAX_HOLD {
+        // A dash attack only with the stick held through its press: pressed after the stick was let go, the PC lane's sample batch
+        // (m3d, 2026-11-19) got a jab (36) or no attack (33) of 69, against 22 dash attacks of 22 held.
+        for hold in (1..=GROUND_MAX_HOLD).filter(|_| m.kind != GroundKind::DashAttack) {
             let path = ground_path(kit, x, way, back, hold, tail);
             // After the dash's stick, and its lead (published from press - lead on, after the dash's last at hold - 1).
             let Some(from) = (hold + m.lead.max(1)..tail - 2).find(|&t| ground_starts(path[t as usize].state).allows(m.kind)) else { continue };
