@@ -172,6 +172,24 @@ fn file_for(kind: i32) -> Option<FighterHurt> {
     })
 }
 
+/// The animation state `ahead` reads, as a replay's `PT` line carries it (the agent repo's offline replay, 2026-11-19): the
+/// fighter's kind, motion, frame, rate, end frame, facing, scale, the parts attacks can't hit (`unhittable`), and whether its
+/// file has the motion. From these and the same file the host computes the same hurtboxes `ahead` does.
+#[cfg(feature = "partner_test")]
+pub unsafe fn pose_state(boma: &mut BattleObjectModuleAccessor) -> String {
+    let (kind, motion) = (app::utility::get_kind(boma), MotionModule::motion_kind(boma));
+    let (frame, rate, end) = (MotionModule::frame(boma), MotionModule::rate(boma), MotionModule::end_frame(boma));
+    let (lr, size) = (PostureModule::lr(boma), PostureModule::scale(boma));
+    let (file, off) = match FILES.lock() {
+        Ok(mut files) => match files.entry(kind).or_insert_with(|| file_for(kind)).as_ref() {
+            Some(f) if f.animation(motion).is_some() => (true, unhittable(boma, f)),
+            _ => (false, 0),
+        },
+        Err(_) => (false, 0),
+    };
+    format!("kind={} motion={:#x} frame={} rate={} end={} lr={} scale={} off={:#x} file={}", kind, motion, frame, rate, end, lr, size, off, file as u8)
+}
+
 /// From the fighter hook: reads a fighter's hurtbox file the first time the fighter is seen (at the start of a match), so the
 /// first launch doesn't read the SD card in the frame it plans in.
 pub unsafe fn warm(boma: &mut BattleObjectModuleAccessor) {

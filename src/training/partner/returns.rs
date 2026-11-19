@@ -1052,6 +1052,23 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
         }
         r.target_motion = MotionModule::motion_kind(boma);
         r.launch_final = Some(now);
+        // The offline replay's target (the agent repo, 2026-11-19): the flight, its hitstun and the pose its hurtboxes come from.
+        #[cfg(feature = "partner_test")]
+        {
+            let path: Vec<String> = r.path.iter().map(|(x, y)| format!("{x},{y}")).collect();
+            let stun: Vec<String> = r.stun.iter().map(|v| v.to_string()).collect();
+            rep::note(format!(
+                "PT f={} {} lands={} pct={} w={} g={} path={} stun={}",
+                now,
+                hurt::pose_state(boma),
+                r.lands.map_or(-1, |l| l as i64),
+                r.target_percent,
+                r.target_weight,
+                r.target_gravity,
+                path.join(";"),
+                stun.join(",")
+            ));
+        }
         r.predict_us = us_since(start);
         // How well the fan held the flight: its nearest member 20 frames on (path[19] is on now + 20).
         if let Some(&(x, y)) = r.path.get(19) {
@@ -1264,6 +1281,40 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     // first move that landed at all. Planning it a step a frame cost returns and saved no frames: a plan's slowest frames, 2.6 to 2.8
     // ms, missed no vsync on the Training stage or Town and City (Switch 2, 2026-11-10; the agent repo's docs/PARTNER_HOPS.md,
     // "Frames").
+    // The offline replay's inputs for this frame's plan (the agent repo, 2026-11-19): the partner, its options in order and the
+    // rep's state the kit takes; the target is the rep's `PT` line, shifted to now.
+    #[cfg(feature = "partner_test")]
+    {
+        let opts: Vec<String> = usable
+            .iter()
+            .flatten()
+            .map(|(h, t)| format!("{}:{:?}:{}:{}:{}", h.aerial.name(), h.sends, h.wanted_from, h.wanted_below, *t as u8))
+            .collect();
+        rep::note(format!(
+            "PI f={} lf={} pk={} start={} x={} y={} vx={} vy={} lr={} turn={} room={} room_back={} allow={:?} short={} double_on={} ff={}              push={},{} p1={} extra_none={} opts={}",
+            now,
+            launched,
+            PARTNER_KIND.load(Relaxed),
+            if air_from.is_some() { "air" } else { "ground" },
+            x,
+            y,
+            vx,
+            vy,
+            lr,
+            turn_frames,
+            run_room(r.partner, x, lr, status),
+            run_room(r.partner, x, -lr, status),
+            r.jumps,
+            r.short as u8,
+            r.double_on,
+            r.fast_fall_on,
+            r.push_now.0,
+            r.push_now.1,
+            r.p1_x,
+            r.extra_found_none as u8,
+            opts.join(";")
+        ));
+    }
     let mut cost = NO_COST;
     let mut planned: Option<Planned> = None;
     let (mut turn, mut facing) = (0, lr);
@@ -1353,6 +1404,31 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             }
         }
     }
+    #[cfg(feature = "partner_test")]
+    rep::note(match &planned {
+        Some(p) => format!(
+            "PO f={} hit={}:{}:{} turn={} plan={},{},{},{},{},{},{},{},{},{},{} miss={:?} arcs={}",
+            now,
+            r.chosen.aerial.name(),
+            r.chosen.wanted_from,
+            r.chosen.wanted_below,
+            turn,
+            p.plan.jump_on,
+            p.plan.run,
+            p.plan.short as u8,
+            p.plan.double_on,
+            p.plan.fast_fall_on,
+            p.plan.stick,
+            p.plan.attack_on,
+            p.plan.hit_on,
+            p.plan.hit_frame,
+            p.plan.margin,
+            p.plan.sling,
+            p.miss,
+            cost.arcs.iter().sum::<u32>()
+        ),
+        None => format!("PO f={} none arcs={}", now, cost.arcs.iter().sum::<u32>()),
+    });
     r.tries += 1;
     let took = us_since(timer);
     if took > r.plan_us {
@@ -1661,14 +1737,17 @@ fn choices(moves: PartnerMove, away: bool) -> [Option<(Hit, bool)>; CHOICES] {
         out[1] = b;
         out
     };
+    // A partner other than Zelda asked for an aerial lands any of its hits (`any_of`): her rows keep the late hit, with the sweet
+    // spots their own rows.
+    let asked = |a: Aerial| if partner_is_zelda() { two(with_turn(weakest(a)), None) } else { any_of(a, away) };
     match moves {
-        PartnerMove::FORWARD_AIR => two(with_turn(weakest(Aerial::Fair)), None),
+        PartnerMove::FORWARD_AIR => asked(Aerial::Fair),
         PartnerMove::FAIR_SWEET_SPOT => two(with_turn(strongest(Aerial::Fair)), None),
-        PartnerMove::BACK_AIR => two(with_turn(weakest(Aerial::Bair)), None),
+        PartnerMove::BACK_AIR => asked(Aerial::Bair),
         PartnerMove::BAIR_SWEET_SPOT => two(with_turn(strongest(Aerial::Bair)), None),
-        PartnerMove::NEUTRAL_AIR => two(with_turn(weakest(Aerial::Nair)), None),
-        PartnerMove::UP_AIR => two(with_turn(weakest(Aerial::Uair)), None),
-        PartnerMove::DOWN_AIR => two(with_turn(weakest(Aerial::Dair)), None),
+        PartnerMove::NEUTRAL_AIR => asked(Aerial::Nair),
+        PartnerMove::UP_AIR => asked(Aerial::Uair),
+        PartnerMove::DOWN_AIR => asked(Aerial::Dair),
         PartnerMove::DAIR_METEOR => two(with_turn(strongest(Aerial::Dair)), None),
         _ if !partner_is_zelda() => auto_any(away),
         _ if away => two(with_turn(weakest(Aerial::Bair)), with_turn(weakest(Aerial::Fair))),
@@ -1703,6 +1782,43 @@ fn auto_any(away: bool) -> [Option<(Hit, bool)>; CHOICES] {
     found.sort_by_key(|&(_, turn, first)| (turn, first));
     let mut out = [None; CHOICES];
     for (slot, (hit, turn, _)) in out.iter_mut().zip(found) {
+        *slot = Some((hit, turn));
+    }
+    out
+}
+
+/// An aerial asked for, for a partner other than Zelda: any of its hits (the hit-choice plan, SSBU Reversing Agent
+/// docs/PARTNER_HIT_CHOICE.md). For each way it sends, its weakest hit with the stronger tiers above it that send the same way
+/// (`with_tiers_above`): those that send toward you (ahead, behind, away) first, then up and down; those that need no turn
+/// first; then the soonest. Before, it was the weakest hit only (Zelda's rule for her late forward and back air), and a stronger
+/// box with a lower id met the target first: Pit's back air wants its 8% box, mostly under the 12% one, and landed 15% of its
+/// reps; Falco's 29% (M2, 2026-11-19, docs/PARTNER_CAST.md "The weakest partners", cause 3).
+fn any_of(aerial: Aerial, away: bool) -> [Option<(Hit, bool)>; CHOICES] {
+    let kit = partner_kit();
+    let mut ways: Vec<Sends> = Vec::new();
+    for h in kit.hits_of(aerial) {
+        if !ways.contains(&h.sends) {
+            ways.push(h.sends);
+        }
+    }
+    let mut found: Vec<(Hit, bool, bool, u32)> = ways
+        .into_iter()
+        .filter_map(|way| {
+            let hit = kit.hits_of(aerial).copied().filter(|h| h.sends == way).min_by(|x, y| x.damage.0.total_cmp(&y.damage.0))?;
+            let hit = with_tiers_above(hit);
+            let first = kit
+                .air_boxes(aerial)
+                .iter()
+                .filter(|b| b.damage >= hit.wanted_from && b.damage < hit.wanted_below)
+                .map(|b| b.frame as u32)
+                .min()?;
+            let toward = matches!(way, Sends::Ahead | Sends::Behind | Sends::Away);
+            Some((hit, turns(hit, away), toward, first))
+        })
+        .collect();
+    found.sort_by_key(|&(_, turn, toward, first)| (!toward, turn, first));
+    let mut out = [None; CHOICES];
+    for (slot, (hit, turn, _, _)) in out.iter_mut().zip(found) {
         *slot = Some((hit, turn));
     }
     out
