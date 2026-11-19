@@ -203,3 +203,18 @@ fn sd_kits_read_with_their_ground_lines() {
     }
     println!("{kits} kits: {planned} ground moves planned ({hits} hits); none planned for {none:?}; planned moves with no hit: {no_hit:?}");
 }
+
+#[test]
+fn zeldas_up_smash_plans_in_little_time() {
+    // Her up smash follows its holds (a multi-hit): the slowest ground plan on the PC lane's recomp (100 ms, m3d).
+    let k = FighterKit::parse(&format!("{}{}", kit_file("zelda").unwrap(), ground_kit_file(17))).unwrap();
+    let falling: Vec<(f32, f32)> = (1..=30).map(|i| (30.0 - i as f32 * 0.3, 30.0 - i as f32)).collect();
+    let t = std::time::Instant::now();
+    let mut found = 0;
+    for hit in k.ground_hits.iter().filter(|h| h.mv == GroundMove::Usmash) {
+        let kit = k.kit(k.ground_attack(hit), &ZELDA_KIT);
+        let p = plan_ground(&kit, &k.ground_motion(hit.mv), 10.0, 0.0, 1.0, (200.0, 200.0), None, &Target { lands: Some(29), ..target(&falling) }, 1);
+        found += p.map_or(0, |p| p.miss.is_none() as u32);
+    }
+    println!("Zelda's up smash: {found} plans in {} us", t.elapsed().as_micros());
+}

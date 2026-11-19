@@ -1244,6 +1244,12 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         if applied + first_box > horizon && earliest_window != u32::MAX {
             return;
         }
+        // A plan robust, deep and at the preferred margin is only beaten by one that hits sooner (`rank`): an attack whose first box
+        // comes after it can't. Zelda's up smash (a multi-hit followed through its holds, `held`) took up to 100 ms a plan on the
+        // PC lane's recomp before this (sample batch m3d, 2026-11-19).
+        if best.map_or(false, |b| b.robust && b.deep && b.margin >= WANTED_MARGIN && applied + first_box > b.hit_on) {
+            return;
+        }
         let pos = ground_attack_path(kit, m, p.lr, x1, v1, frames);
         // Not past the stage's edge, through the attack (a dash attack's root carries Mario 28 units on).
         if pos.iter().any(|&(px, _)| (px - x) * facing > room.0 || (x - px) * facing > room.1) {
