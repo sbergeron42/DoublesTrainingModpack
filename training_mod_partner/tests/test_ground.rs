@@ -1,0 +1,147 @@
+//! Milestone 3: ground attacks in the kits and the planner (SSBU Reversing Agent docs/PARTNER_GROUND.md).
+
+use training_mod_partner::kit::*;
+use training_mod_partner::plan::*;
+use training_mod_partner::zelda::ZELDA_KIT;
+
+fn kit_of(kind: i32) -> FighterKit {
+    FighterKit::parse(&generated_kit_file(kind).unwrap()).unwrap()
+}
+
+fn close(got: &[(f32, f32)], want: &[f32]) {
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (k, ((x, _), w)) in got.iter().zip(want).enumerate() {
+        assert!((x - w).abs() < 0.001, "frame {}: {x} against {w} ({got:?})", k + 1);
+    }
+}
+
+#[test]
+fn the_built_in_kits_read_their_ground_moves() {
+    for kind in [0, 6, 7, 13] {
+        let k = kit_of(kind);
+        for g in GROUND_MOVES {
+            // Every straight move of these five was captured, and the movement rule had all of them exactly.
+            assert!(k.ground_planned(g), "{} {}: {:?} {:?}", k.name, g.name(), k.ground_check, k.ground_moves);
+        }
+        assert!(k.ground_hits_of(GroundMove::Ftilt).count() > 0, "{}", k.name);
+    }
+    // Zelda's go with her captured kit.
+    let zelda = FighterKit::parse(&format!("{}{}", kit_file("zelda").unwrap(), ground_kit_file(20))).unwrap();
+    assert!(zelda.ground_planned(GroundMove::Usmash));
+    assert!(zelda.ground_hits_of(GroundMove::Dtilt).count() > 0);
+}
+
+#[test]
+fn a_ground_attack_moves_the_partner_as_the_captures_have_it() {
+    let k = kit_of(0);
+    let path = |g: GroundMove, x1: f32, v1: f32, n: u32| {
+        let hit = k.ground_hits_of(g).next().unwrap();
+        let kit = k.kit(k.ground_attack(hit), &ZELDA_KIT);
+        ground_attack_path(&kit, &k.ground_motion(g), 1.0, x1, v1, n)
+    };
+    // Mario's forward tilt from standing at 10 (its motion moves him: his root, 6 units out and back).
+    close(&path(GroundMove::Ftilt, 10.0, 0.0, 6), &[10.0, 11.25, 13.311, 15.1136, 16.0, 16.0]);
+    // Out of a dash let go (gm_dash_stop_ftilt): the root from where its first frame is.
+    close(&path(GroundMove::Ftilt, 32.514, 0.6821, 5), &[32.514, 33.764, 35.825, 37.6276, 38.514]);
+    // His up smash pressed on the dash's second frame (gm_dash_usmash_2): its 6-frame start and the smash's first frame slide at
+    // twice his ground brake (0.102), then its root.
+    close(
+        &path(GroundMove::Usmash, 13.872, 1.936, 9),
+        &[13.872, 15.604, 17.132, 18.456, 19.576, 20.492, 21.204, 19.785, 18.4345],
+    );
+    // A move whose motion doesn't move the fighter slides on, less the brake: Fox's up smash (gm_dash_usmash_2, his 0.115).
+    let fox = kit_of(7);
+    let hit = fox.ground_hits_of(GroundMove::Usmash).next().unwrap();
+    let kit = fox.kit(fox.ground_attack(hit), &ZELDA_KIT);
+    let m = fox.ground_motion(GroundMove::Usmash);
+    assert!(!m.moves && m.start == 2, "{m:?}");
+    close(&ground_attack_path(&kit, &m, 1.0, 14.18, 2.09, 5), &[14.18, 16.04, 17.67, 19.185, 20.585]);
+}
+
+/// A target hovering at (x, y) for 60 frames: it doesn't land.
+fn hovering(x: f32, y: f32) -> Vec<(f32, f32)> {
+    vec![(x, y); 60]
+}
+
+fn target(path: &[(f32, f32)]) -> Target<'_> {
+    Target {
+        path,
+        lands: None,
+        you_x: -100.0,
+        stun: &[],
+        percent: 60.0,
+        weight: 98.0,
+        gravity: 0.0,
+        shapes: &[],
+        hurt: DEFAULT_HURT,
+        grow: 0.0,
+        jostle: &[],
+    }
+}
+
+#[test]
+fn the_partner_attacks_where_it_stands_or_dashes_there_first() {
+    let k = kit_of(0);
+    let plan = |g: GroundMove, path: &[(f32, f32)]| {
+        let hit = *k.ground_hits_of(g).last().unwrap();
+        let kit = k.kit(k.ground_attack(&hit), &ZELDA_KIT);
+        plan_ground(&kit, &k.ground_motion(g), 10.0, 0.0, 1.0, (200.0, 200.0), &target(path), 1)
+    };
+    // In reach of his forward tilt where he stands: no dash.
+    let p = plan(GroundMove::Ftilt, &hovering(28.0, 3.0)).unwrap();
+    assert_eq!(p.miss, None, "{p:?}");
+    assert!(!p.plan.dash, "{p:?}");
+    // 40 ahead: a dash first; a dash attack can come out of it.
+    let p = plan(GroundMove::DashAttack, &hovering(50.0, 4.0)).unwrap();
+    assert_eq!(p.miss, None, "{p:?}");
+    assert!(p.plan.dash && !p.plan.back && p.plan.lr == 1.0, "{p:?}");
+    // 40 behind: a dash back, which turns him round.
+    let p = plan(GroundMove::Ftilt, &hovering(-30.0, 3.0)).unwrap();
+    assert_eq!(p.miss, None, "{p:?}");
+    assert!(p.plan.dash && p.plan.back && p.plan.lr == -1.0, "{p:?}");
+    // Out of the stage's room: no dash that far.
+    let hit = *k.ground_hits_of(GroundMove::DashAttack).last().unwrap();
+    let kit = k.kit(k.ground_attack(&hit), &ZELDA_KIT);
+    let far = hovering(50.0, 4.0);
+    // (Every dash that reaches runs past it: nothing to try.)
+    let p = plan_ground(&kit, &k.ground_motion(GroundMove::DashAttack), 10.0, 0.0, 1.0, (10.0, 10.0), &target(&far), 1);
+    assert!(p.map_or(true, |p| p.miss.is_some()), "{p:?}");
+}
+
+#[test]
+fn a_ground_plan_takes_little_time() {
+    let k = kit_of(0);
+    let far = hovering(40.0, 6.0);
+    let t = std::time::Instant::now();
+    let mut n = 0;
+    for hit in k.ground_hits.iter().filter(|h| k.ground_planned(h.mv)) {
+        let kit = k.kit(k.ground_attack(hit), &ZELDA_KIT);
+        let _ = plan_ground(&kit, &k.ground_motion(hit.mv), 10.0, 0.0, 1.0, (200.0, 200.0), &target(&far), 1);
+        n += 1;
+    }
+    let us = t.elapsed().as_micros();
+    println!("{n} ground hits planned in {us} us against a target hovering 30 ahead");
+    // Falling from 25 up, 30 ahead, landing on offset 25: the search stops at what lands first.
+    let falling: Vec<(f32, f32)> = (1..=25).map(|i| (40.0, 25.0 - i as f32)).collect();
+    let t = std::time::Instant::now();
+    for hit in k.ground_hits.iter().filter(|h| k.ground_planned(h.mv)) {
+        let kit = k.kit(k.ground_attack(hit), &ZELDA_KIT);
+        let _ = plan_ground(&kit, &k.ground_motion(hit.mv), 10.0, 0.0, 1.0, (200.0, 200.0), &Target { lands: Some(24), ..target(&falling) }, 1);
+    }
+    println!("{n} ground hits planned in {} us against one falling, landing on offset 25", t.elapsed().as_micros());
+}
+
+#[test]
+#[ignore]
+fn show_marios_ground_hits() {
+    let k = kit_of(0);
+    for h in &k.ground_hits {
+        println!("{:?}", h);
+    }
+    for (g, why) in &k.ground_skipped {
+        println!("skipped {} {why}", g.name());
+    }
+    for b in k.ground_air_boxes(GroundMove::Ftilt) {
+        println!("ftilt f={} id={} x={} y={} r={} dmg={}", b.frame, b.id, b.forward, b.up, b.radius, b.damage);
+    }
+}

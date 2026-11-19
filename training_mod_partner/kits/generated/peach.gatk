@@ -1,0 +1,7 @@
+# peach: how its ground attacks move it (milestone 3), SSBU Reversing Agent .lab/partner/hurtfiles/gm_attack.py.
+# gmotion: 1 where the move's motion moves the fighter (motion_list.bin's move flag): its root motion replaces the speed.
+# gcheck: the rule's worst error over the move's items in the ground capture pass (kit/runs/kg), in units.
+# gstart: frames of the up and down smash's start from standing (ATTACK_HI4_START, ATTACK_LW4_START), sliding at 2x the brake.
+gmotion jab=1 dash_attack=1 ftilt=1 ftilt_hi=0 ftilt_lw=0 utilt=0 dtilt=1 fsmash=1 fsmash_hi=1 fsmash_lw=1 usmash=0 dsmash=0
+gcheck jab=0.000 ftilt=0.000 utilt=0.000 dtilt=0.000 fsmash=0.000 usmash=0.000 dsmash=0.000 dash_attack=0.000
+gstart usmash=9 dsmash=2

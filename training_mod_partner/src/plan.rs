@@ -1053,8 +1053,90 @@ pub struct GroundStarts {
     pub tilt: bool,
     pub forward_smash: bool,
     pub up_smash: bool,
+    pub down_smash: bool,
     pub dash_attack: bool,
     pub jump: bool,
+}
+
+impl GroundStarts {
+    pub fn allows(&self, kind: GroundKind) -> bool {
+        match kind {
+            GroundKind::Jab => self.jab,
+            GroundKind::Tilt => self.tilt,
+            GroundKind::ForwardSmash => self.forward_smash,
+            GroundKind::UpSmash => self.up_smash,
+            GroundKind::DownSmash => self.down_smash,
+            GroundKind::DashAttack => self.dash_attack,
+        }
+    }
+}
+
+/// A ground attack as the planner sees it (milestone 3): which states an input brings it out of (`ground_starts`), and how the stick
+/// goes with its input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroundKind {
+    Jab,
+    /// The forward, up and down tilts.
+    Tilt,
+    ForwardSmash,
+    UpSmash,
+    DownSmash,
+    DashAttack,
+}
+
+impl GroundKind {
+    /// Its input keeps the stick along the dash (the forward smash's flick, a dash attack pressed with the stick held), so the frame it
+    /// shows on moves as a held dash does; the rest let it go.
+    fn holds_stick(self) -> bool {
+        matches!(self, GroundKind::ForwardSmash | GroundKind::DashAttack)
+    }
+}
+
+/// How a ground attack moves the partner (`ground_attack_path`), from its kit (`kit::FighterKit::ground_motion`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundMotion {
+    pub kind: GroundKind,
+    /// Its motion moves the fighter (motion_list.bin's move flag): from its second frame on the root motion (`Move::root_along`,
+    /// `root_up`) replaces the speed. Else the speed slides on, less `ground_brake` a frame.
+    pub moves: bool,
+    /// An up or down smash's start (ATTACK_HI4_START, ATTACK_LW4_START), in frames: from its second frame through the attack's first
+    /// after it, the speed loses `SMASH_START_BRAKE` times `ground_brake` a frame. 0 for the other moves.
+    pub start: u32,
+}
+
+/// An up or down smash's start brakes this many times the ground brake (Mario's up smash out of a dash: 1.658, 1.454, 1.25, his
+/// ground_brake 0.102; the cast's ground captures, 2026-11-19).
+pub const SMASH_START_BRAKE: f32 = 2.0;
+
+/// Where a ground attack has the partner on each of its frames from 1 (the first): its position along the ground and its root's
+/// height. Frame 1 is the ground path's own frame (at `x1`, moving `v1`, signed: the dash, run or brake it came out of, with the stick
+/// as its input leaves it); after it, per `GroundMotion`. The partner faces `lr`.
+///
+/// Against the ground capture pass of all 77 partners (the agent repo's `.lab/partner/hurtfiles/gm_attack.py`, 2026-11-19): 557 of the
+/// 610 captured moves within 0.05 units on every frame up to their last box (standing, and out of a dash, a run, its brake, a turn and
+/// a dash back). The rest are mostly moves the generator already has trouble with (Bayonetta's, Hero's, Terry's, Sora's, Villager's,
+/// Isabelle's, Inkling's, Sephiroth's), left out by the kit (`kit::FighterKit::ground_planned`).
+pub fn ground_attack_path(kit: &Kit, m: &GroundMotion, lr: f32, x1: f32, v1: f32, frames: u32) -> Vec<(f32, f32)> {
+    let root = |v: &[f32], k: u32| if k == 0 || v.is_empty() { 0.0 } else { v[(k as usize).min(v.len()) - 1] };
+    let (along, up) = (kit.attack.root_along, kit.attack.root_up);
+    let mut out = Vec::with_capacity(frames as usize);
+    let (mut x, mut v) = (x1, v1);
+    for k in 1..=frames {
+        if k > 1 {
+            let slows = |v: f32, by: f32| v.signum() * (v.abs() - by).max(0.0);
+            v = if m.start > 0 && k <= m.start + 1 {
+                slows(v, SMASH_START_BRAKE * kit.ground_brake)
+            } else if m.moves {
+                0.0
+            } else {
+                slows(v, kit.ground_brake)
+            };
+            // The root's motion frame k - 1 shows on attack frame k.
+            x += v + lr * (root(along, k - 1) - root(along, k - 2));
+        }
+        out.push((x, root(up, k.saturating_sub(1))));
+    }
+    out
 }
 
 /// The dash frame from which a tilt input in a dash let go brings out the tilt: common.prc dash_enable_attack_frame (13) + 1.
@@ -1070,7 +1152,7 @@ pub const DASH_SMASH_TO: u32 = 5;
 /// - braking out of a run: the tilt at once (Mario, Fox, Kirby, Peach, Zelda and the rest: a forward tilt 4 frames in). The jab and
 ///   the smashes out of the brake weren't captured: left out until they are.
 pub fn ground_starts(state: Ground) -> GroundStarts {
-    let all = GroundStarts { jab: true, tilt: true, forward_smash: true, up_smash: true, dash_attack: false, jump: true };
+    let all = GroundStarts { jab: true, tilt: true, forward_smash: true, up_smash: true, down_smash: true, dash_attack: false, jump: true };
     match state {
         Ground::Wait | Ground::Stopped => all,
         Ground::Dash { n, let_go } => GroundStarts {
@@ -1078,12 +1160,182 @@ pub fn ground_starts(state: Ground) -> GroundStarts {
             tilt: let_go && n >= DASH_TILT_FROM,
             forward_smash: n <= DASH_SMASH_TO,
             up_smash: true,
+            down_smash: false,
             dash_attack: true,
             jump: true,
         },
         Ground::Run => GroundStarts { up_smash: true, dash_attack: true, jump: true, ..Default::default() },
         Ground::RunBrake(_) => GroundStarts { tilt: true, jump: true, ..Default::default() },
     }
+}
+
+/// A return on the ground (milestone 3): a ground attack where the partner stands, or out of a dash (forward, or back, which turns
+/// it round). Offsets as `Plan`'s: an input applied on offset p shows on p + 1. The dash's stick is applied on `start_on` (ground_path's
+/// frame t is on offset start_on - 1 + t), and the attack's input on `start_on + press`; standing, the attack's on `start_on`
+/// (`press` 0). Either way the attack's frame k shows on offset start_on + press + k.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundPlan {
+    pub start_on: u32,
+    /// A dash first, held `hold` frames (`ground_path`'s hold), and whether it's a dash back.
+    pub dash: bool,
+    pub back: bool,
+    pub hold: u32,
+    /// The attack's input, published on ground_path's frame `press`.
+    pub press: u32,
+    /// The facing the attack has: the partner's, or after a dash back the other way.
+    pub lr: f32,
+    /// As `Plan`'s.
+    pub hit_on: u32,
+    pub hit_frame: u32,
+    pub margin: f32,
+    pub robust: bool,
+    pub deep: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundPlanned {
+    pub plan: GroundPlan,
+    pub miss: Option<Miss>,
+}
+
+/// A dash held this long at most before a ground attack, as a run before a jump (`MAX_RUN`).
+pub const GROUND_MAX_HOLD: u32 = MAX_RUN;
+/// After letting a dash go, an attack's input up to this many frames after the first it may come on (`ground_starts`).
+pub const GROUND_LET_GO_WAIT: u32 = 16;
+
+/// Heights for `attack_at` on the ground: it ends a move on its last airborne frame, and a ground attack has none.
+static GROUND_HOP: [f32; 256] = [0.0; 256];
+
+/// Plans a return on the ground with `kit.attack` (a ground hit's `Move`: `kit::FighterKit::ground_attack`) moving as `m`, from a partner
+/// standing at `x` (on the ground at `y`) facing `facing`, against `target`. `earliest`: the first offset an input may be applied on, as
+/// `plan`'s. `room`: how far it may dash along its facing and against it, (ahead, behind), short of the stage's edge. Tries the attack
+/// standing, applied on `earliest` to `MAX_WAIT` later; out of a dash held (the forward smash and dash attack, the stick on through
+/// it) pressed on each of its frames; and out of a dash let go after 1 to `GROUND_MAX_HOLD` frames, pressed from the first frame
+/// `ground_starts` allows it for `GROUND_LET_GO_WAIT` more. Ranks plans as `plan` does.
+pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, room: (f32, f32), target: &Target, earliest: u32)
+                   -> Option<GroundPlanned> {
+    let earliest = earliest.max(1);
+    let gk = Kit { hop: &GROUND_HOP, jostle: NO_JOSTLE, ..*kit };
+    let kit = &gk;
+    let boxes = Boxes::new(kit);
+    let frames = boxes.frames.len() as u32;
+    if frames < 2 {
+        return None;
+    }
+    let bounds: Vec<Option<Bound>> = target.shapes.iter().map(|s| s.as_deref().map(bound)).collect();
+    let first_box = kit.attack.boxes.iter().map(|b| b.frame).min().unwrap_or(1);
+    let horizon = target.lands.unwrap_or(target.path.len()) as u32;
+    let mut best: Option<GroundPlan> = None;
+    let mut closest: Option<(GroundPlan, f32)> = None;
+    let mut soonest: Option<GroundPlan> = None;
+    let (mut wrong_box, mut wrong_way, mut earliest_window) = (false, false, u32::MAX);
+    let rank = |q: &GroundPlan| (2 - q.robust as u8 - q.deep as u8, !q.robust as u8, -q.margin.min(WANTED_MARGIN), q.hit_on, -q.margin);
+    // One attack: applied on offset `applied`, its first frame at x1 moving v1, facing lr.
+    let mut attack = |p: GroundPlan, x1: f32, v1: f32| {
+        let applied = p.start_on + p.press;
+        if applied + first_box > horizon && earliest_window != u32::MAX {
+            return;
+        }
+        let pos = ground_attack_path(kit, m, p.lr, x1, v1, frames);
+        // Not past the stage's edge, through the attack (a dash attack's root carries Mario 28 units on).
+        if pos.iter().any(|&(px, _)| (px - x) * facing > room.0 || (x - px) * facing > room.1) {
+            return;
+        }
+        let at = |n: u32| {
+            let (px, up) = pos[(n as usize - 1).min(pos.len() - 1)];
+            (px, y + up)
+        };
+        let trial = |t: &Target| attack_at(kit, &boxes, p.lr, 1, applied + 1, 1, t, &bounds, &[], at);
+        let t = trial(target);
+        if t.window_on < earliest_window {
+            earliest_window = t.window_on;
+            soonest = Some(GroundPlan { hit_on: t.window_on, margin: f32::NEG_INFINITY, ..p });
+        }
+        match t.hit {
+            Some((hit_on, hit_frame, margin, Hit::Good)) => {
+                let q = GroundPlan { hit_on, hit_frame, margin, ..p };
+                let beats = |q: &GroundPlan| best.map_or(true, |b| rank(q).partial_cmp(&rank(&b)) == Some(core::cmp::Ordering::Less));
+                let good_with = |hurt: Hurt, grow: f32| matches!(trial(&Target { hurt, grow, ..*target }).hit, Some((_, _, _, Hit::Good)));
+                let robust = beats(&GroundPlan { robust: true, deep: true, ..q }) && good_with(HURT_ENVELOPE, SHAPE_SLACK);
+                let deep = beats(&GroundPlan { robust, deep: true, ..q }) && good_with(HURT_CORE, -SHAPE_SLACK);
+                let q = GroundPlan { robust, deep, ..q };
+                if beats(&q) {
+                    best = Some(q);
+                }
+            }
+            Some((_, _, _, Hit::WrongHitbox)) => wrong_box = true,
+            Some((_, _, _, Hit::WrongWay)) => wrong_way = true,
+            None => {
+                if closest.map_or(true, |(_, g)| t.closest < g) && t.closest < f32::MAX {
+                    closest = Some((GroundPlan { hit_on: t.window_on, margin: -t.closest, ..p }, t.closest));
+                }
+            }
+        }
+    };
+    let plain = GroundPlan {
+        start_on: earliest,
+        dash: false,
+        back: false,
+        hold: 0,
+        press: 0,
+        lr: facing,
+        hit_on: 0,
+        hit_frame: 0,
+        margin: 0.0,
+        robust: false,
+        deep: false,
+    };
+    // Standing.
+    if ground_starts(Ground::Wait).allows(m.kind) {
+        for a in earliest..=earliest + MAX_WAIT {
+            attack(GroundPlan { start_on: a, ..plain }, x, 0.0);
+        }
+    }
+    // Out of a dash: ground_path's frame t + 2 is the attack's first (its input published on t shows two frames later).
+    let tail = GROUND_MAX_HOLD + GROUND_LET_GO_WAIT + DASH_TILT_FROM + 3;
+    for back in [false, true] {
+        let way = if back { -facing } else { facing };
+        let room = if back { room.1 } else { room.0 };
+        let dashed = GroundPlan { dash: true, back, lr: way, ..plain };
+        let inside = |gx: f32| (gx - x) * way <= room;
+        if m.kind.holds_stick() {
+            let path = ground_path(kit, x, way, back, u32::MAX / 2, GROUND_MAX_HOLD + 3);
+            for press in 2..=GROUND_MAX_HOLD {
+                let Some(f) = path.get(press as usize + 2) else { break };
+                if ground_starts(path[press as usize].state).allows(m.kind) && inside(f.x) {
+                    attack(GroundPlan { hold: press + 1, press, ..dashed }, f.x, way * f.speed);
+                }
+            }
+        }
+        for hold in 1..=GROUND_MAX_HOLD {
+            let path = ground_path(kit, x, way, back, hold, tail);
+            let Some(from) = (hold + 1..tail - 2).find(|&t| ground_starts(path[t as usize].state).allows(m.kind)) else { continue };
+            for press in from..=(from + GROUND_LET_GO_WAIT).min(tail - 3) {
+                let f = path[press as usize + 2];
+                if ground_starts(path[press as usize].state).allows(m.kind) && inside(f.x) {
+                    attack(GroundPlan { hold, press, ..dashed }, f.x, way * f.speed);
+                }
+            }
+        }
+    }
+    if let Some(plan) = best {
+        return Some(GroundPlanned { plan, miss: None });
+    }
+    if let Some(l) = target.lands {
+        if earliest_window as usize > l {
+            let plan = soonest?;
+            return Some(GroundPlanned { plan, miss: Some(Miss::TooLate(earliest_window - l as u32)) });
+        }
+    }
+    let (plan, by) = closest.or(soonest.map(|p| (p, f32::INFINITY)))?;
+    let miss = if wrong_way {
+        Miss::WrongWay
+    } else if wrong_box {
+        Miss::WrongHitbox
+    } else {
+        Miss::OutOfReach(by)
+    };
+    Some(GroundPlanned { plan, miss: Some(miss) })
 }
 
 type V3 = [f32; 3];
