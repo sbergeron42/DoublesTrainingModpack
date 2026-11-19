@@ -1147,9 +1147,10 @@ pub const DASH_TILT_FROM: u32 = 14;
 /// The last dash frame a smash input brings out the forward smash on (common.prc dash_s4_frame 6). The ground captures pressed it on
 /// the input frames t = 2 and 6 (dash frames 1 and 5): a forward smash, then a dash attack. The PC lane's audit pair (m3audit,
 /// 2026-11-19) pressed it on dash frame 5 for a planned forward smash and got the dash attack (status 41), and a dash attack pressed
-/// with the stick held on dash frame 1 came out a forward smash (status 45): the window is t < 6, dash frames 1 to 4, and in it a
-/// held stick with A is the smash (`plan_ground` keeps a held dash attack out of it).
-pub const DASH_SMASH_TO: u32 = 4;
+/// with the stick held on dash frame 1 came out a forward smash (status 45). The sample batch (m3e) settled it: forward smashes
+/// pressed on t = 2 to 4 (dash frames 1 to 3) came out, 7 of 7; on t = 5 (dash frame 4) a dash attack, 9 of 9. In the window a held
+/// stick with A is the smash (`plan_ground` keeps a held dash attack out of it).
+pub const DASH_SMASH_TO: u32 = 3;
 
 /// What an attack input on a frame in `state` brings out. In the captures, for all 12 fighters:
 /// - standing: everything;
