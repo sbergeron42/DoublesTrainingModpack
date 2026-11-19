@@ -47,10 +47,10 @@ use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
 use training_mod_partner::plan::{
-    fall_step, plan_costed, plan_on, plan_steps, with_double, with_fast_fall, Capsule, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
+    fall_step, plan_costed, plan_ground, plan_on, plan_steps, with_double, with_fast_fall, Capsule, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
-use training_mod_partner::kit::{generated_kit_file, kit_file, Aerial, FighterKit, Hit, AERIALS, KIT_SD};
+use training_mod_partner::kit::{generated_kit_file, ground_kit_file, kit_file, Aerial, FighterKit, GroundHit, GroundMove, Hit, AERIALS, KIT_SD};
 use training_mod_partner::knockback::{hitlag_end_from_hit, DI_FAN};
 use training_mod_partner::predict::{predict, Contact, Point};
 use training_mod_partner::specials::{plan_best_air, plan_best_moving, plan_best_over, plan_best_over_air, plan_best_over_moving, plan_one,
@@ -76,6 +76,12 @@ const ATTACK: Buttons =
 const SPECIAL: Buttons =
     Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::SPECIAL.bits() | Buttons::SPECIAL_RAW.bits());
 const STICK: i8 = 127;
+/// A ground attack's inputs, as the ground capture pass pressed them (test_script.rs, KIT_GROUND): a forward tilt with the stick at
+/// 70 of 127 along the facing, the up and down tilts at 50 (below the tap jump and the smash), the smashes with the Smash Attack
+/// button and the stick full.
+const GROUND_TILT_STICK: i8 = 70;
+const GROUND_TILT_Y: i8 = 50;
+const SMASH: Buttons = Buttons::from_bits_truncate(ATTACK.bits() | Buttons::SMASH.bits());
 // Held through the jump squat, for a full hop: its jump_squat_frame + 3 (6 for the 3 of every fighter but one), at least
 // JUMP_HOLD_FRAMES. Kazuya's squat is 6: let go after 6 frames, he short hops (Switch 1, 2026-11-17).
 const JUMP_HOLD_FRAMES: u32 = 6;
@@ -142,8 +148,11 @@ const FLOOR_PROBE: f32 = 6.0;
 // Zelda's kit, read once from her kit file (one capture pass on the Switch): her jumps, her aerials' boxes and the moves worked out
 // from them. What a pass doesn't measure (the jump squat, ground movement, the double jump's earliest frames and speed across, how
 // an early attack cuts the hop's rise) is hers from `zelda.rs`.
-static ZELDA_FILE_KIT: Lazy<FighterKit> =
-    Lazy::new(|| FighterKit::parse(kit_file("zelda").unwrap_or_default()).expect("the partner's kit file reads"));
+static ZELDA_FILE_KIT: Lazy<FighterKit> = Lazy::new(|| {
+    // Her ground attacks (milestone 3) from the game's files, after her captured aerials.
+    let text = format!("{}{}", kit_file("zelda").unwrap_or_default(), ground_kit_file(20));
+    FighterKit::parse(&text).expect("the partner's kit file reads")
+});
 /// Each other fighter kind's kit, read the first time it's asked for (None: no kit file, or one with no moves). Built in for Mario,
 /// Kirby, Fox and Peach, or else on the SD card (`KIT_SD`), worked out from the game's files with their movement (`move` line).
 static KITS: Mutex<BTreeMap<i32, Option<&'static FighterKit>>> = Mutex::new(BTreeMap::new());
@@ -482,6 +491,14 @@ struct Rep {
     // The target's FIGHTER_INSTANCE_WORK_ID_INT_SUCCEED_ATTACKER_ENTRY_ID (a bit per entry that hit it) on the last frame its damage
     // rose after the return's attack started.
     hit_attackers: i32,
+    // Milestone 3: the Return Move row's ground attack, if it's one, and once taken (At The Hit) the hit it plans with and its plan.
+    ground_move: Option<GroundMove>,
+    ground_hit: Option<GroundHit>,
+    ground_plan: Option<GroundPlan>,
+    ground_us: u32,
+    // The attack status the partner showed after the press (FIGHTER_STATUS_KIND_ATTACK .. ATTACK_HI4), and `attack_seen` its first
+    // frame: that the input brought out the planned move, when planned.
+    ground_status: i32,
 }
 
 impl Rep {
@@ -606,6 +623,11 @@ impl Rep {
             over_air: false,
             hit_target_x: 0.0,
             hit_attackers: 0,
+            ground_move: None,
+            ground_hit: None,
+            ground_plan: None,
+            ground_us: 0,
+            ground_status: -1,
         }
     }
 
@@ -801,7 +823,7 @@ pub fn begin() {
         PartnerJump::DOUBLE_JUMP => Jumps::Double,
         _ => Jumps::Auto,
     };
-    let moves = read_with(&MENU, |m| m.partner_return_moves);
+    let moves = read_with(&MENU, |m| m.partner_return_attacks);
     if let Ok(mut r) = REP.lock() {
         let (mut path, mut stun) = (core::mem::take(&mut r.path), core::mem::take(&mut r.stun));
         let (mut shapes, scratch) = (core::mem::take(&mut r.shapes), core::mem::take(&mut r.scratch));
@@ -826,6 +848,22 @@ pub fn begin() {
         r.reaction = reaction.into_delay();
         r.planning = PLANNING.load(Relaxed);
         r.special = forced_special(moves);
+        r.ground_move = ground_move_of(moves);
+    }
+}
+
+/// The ground attack the Return Move row asks for, if it's one (milestone 3).
+fn ground_move_of(moves: PartnerMove) -> Option<GroundMove> {
+    match moves {
+        PartnerMove::JAB => Some(GroundMove::Jab),
+        PartnerMove::DASH_ATTACK => Some(GroundMove::DashAttack),
+        PartnerMove::FORWARD_TILT => Some(GroundMove::Ftilt),
+        PartnerMove::UP_TILT => Some(GroundMove::Utilt),
+        PartnerMove::DOWN_TILT => Some(GroundMove::Dtilt),
+        PartnerMove::FORWARD_SMASH => Some(GroundMove::Fsmash),
+        PartnerMove::UP_SMASH => Some(GroundMove::Usmash),
+        PartnerMove::DOWN_SMASH => Some(GroundMove::Dsmash),
+        _ => None,
     }
 }
 
@@ -1115,6 +1153,9 @@ fn outcome(r: &mut Rep) -> (&'static str, String) {
     if let Some(p) = r.special_plan {
         return special_outcome(r, p);
     }
+    if let Some(gh) = r.ground_hit {
+        return ground_outcome(r, gh);
+    }
     let reacted = match (r.first_input, r.stimulus_frame()) {
         (Some(input), Some(s)) => format!(" (+{}f)", input as i64 - s as i64),
         _ => String::new(),
@@ -1200,6 +1241,9 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         r.status_at_hit = status;
     }
     let away = (r.p1_x - x) * lr <= 0.0;
+    if let Some(mv) = r.ground_move {
+        return watch_ground(r, boma, now, x, vx, lr, status, mv);
+    }
     let options = choices(r.moves, away);
     // A special the Return Move row forces: only it is planned (no aerial, no going before the DI shows). From the row: At The Hit
     // keeps `special` unset until it takes one (`watch`).
@@ -1939,6 +1983,15 @@ fn other_boxes(hit: &Hit) -> &'static str {
     }
 }
 
+/// A wanted damage range, for the log.
+fn wanted_range(from: f32, below: f32) -> String {
+    if below == f32::MAX {
+        format!("{}-up", from)
+    } else {
+        format!("{}-{}", from, below)
+    }
+}
+
 /// The move's wanted damage range, for the log.
 fn wanted(hit: &Hit) -> String {
     if hit.wanted_below == f32::MAX {
@@ -2063,6 +2116,14 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
 
     if r.special.is_some() {
         return special_frame(r, boma, now, x, lr);
+    }
+
+    if r.ground_plan.is_some() {
+        return ground_frame(r, boma, now);
+    }
+    // A ground row in Whole Drill: not planned yet (At The Hit only).
+    if r.ground_move.is_some() && !r.watch {
+        return end(r, "no_move", "No return: ground attacks are At The Hit only for now");
     }
 
     let Some(jumped) = r.jump_frame else {
@@ -2474,7 +2535,8 @@ pub fn detail() -> String {
          attacker_color={} from_air={} start_vx={:.4} tries={} turn={} held_at={} let_go_at={} status_at_hit={} move={} wanted={} moves={} \
          fan_hit={} hitlag_read={} hitlag_end={} fan_checks={} fan_last={} early={} early_mode={} fan_us={} fan_plan_us={} fan_err20={:.3} fan_di={} \
          special={} press_on={} second_on={} steer={} age_charge={} special_hit_on={} special_id={} special_damage={:.2} \
-         special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} result={}",
+         special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} \
+         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} result={}",
         r.planning as i32,
         r.start_x,
         match r.stimulus {
@@ -2576,11 +2638,12 @@ pub fn detail() -> String {
         opt(r.held_at),
         opt(r.let_go_at),
         r.status_at_hit,
-        match r.special_plan {
-            Some(p) => hit_name(&p, r.hit.map_or(0.0, |h| h.1)).0,
-            None => move_name(&r.chosen).0,
+        match (r.special_plan, r.ground_hit) {
+            (Some(p), _) => hit_name(&p, r.hit.map_or(0.0, |h| h.1)).0,
+            (None, Some(gh)) => gh.mv.name(),
+            (None, None) => move_name(&r.chosen).0,
         },
-        wanted(&r.chosen),
+        if r.ground_hit.is_some() { wanted_range(r.attack.wanted_from, r.attack.wanted_below) } else { wanted(&r.chosen) },
         match r.moves {
             PartnerMove::FORWARD_AIR => "fair",
             PartnerMove::BACK_AIR => "bair",
@@ -2594,7 +2657,7 @@ pub fn detail() -> String {
             PartnerMove::PHANTOM_SLASH => "phantom_slash",
             PartnerMove::FARORES_WIND => "farores_wind",
             PartnerMove::NAYRUS_LOVE => "nayrus_love",
-            _ => "auto",
+            m => ground_move_of(m).map_or("auto", |g| g.name()),
         },
         if r.fan.is_empty() { -1 } else { r.fan_hit as i64 },
         r.hitlag_read,
@@ -2634,8 +2697,285 @@ pub fn detail() -> String {
         r.special_air as i32,
         r.hit_target_x,
         r.hit_attackers,
+        r.ground_move.map_or("none", |g| g.name()),
+        r.ground_hit.map_or("none".to_string(), |h| format!("{:?}", h.sends)),
+        r.ground_hit.map_or("none".to_string(), |h| format!("{}/{}", h.tier, h.tiers)),
+        r.ground_plan.map_or("none".to_string(), |p| ground_plan_text(&p)),
+        r.ground_us,
+        r.ground_status,
         r.result,
     )
+}
+
+/// A ground plan for the log: start_on,dash,back,hold,press,lr,hit_on,hit_frame,margin,robust,deep.
+fn ground_plan_text(p: &GroundPlan) -> String {
+    format!(
+        "{},{},{},{},{},{},{},{},{:.3},{},{}",
+        p.start_on, p.dash as u8, p.back as u8, p.hold, p.press, p.lr, p.hit_on, p.hit_frame, p.margin, p.robust as u8, p.deep as u8
+    )
+}
+
+/// A ground move's hits to plan with (milestone 3), in order, each with the facing its attack must have, if it must: for each way it
+/// sends, its weakest hit with the stronger tiers above it that send the same way (as `any_of` does for an aerial), those that send
+/// toward you first (ahead or behind it, facing you or away, or away from the partner), then up and down; then the soonest.
+fn ground_options(mv: GroundMove, toward: f32) -> Vec<(GroundHit, Option<f32>)> {
+    let kit = partner_kit();
+    if !kit.ground_planned(mv) {
+        return Vec::new();
+    }
+    let mut ways: Vec<Sends> = Vec::new();
+    for h in kit.ground_hits_of(mv) {
+        if !ways.contains(&h.sends) {
+            ways.push(h.sends);
+        }
+    }
+    let mut found: Vec<(GroundHit, Option<f32>, bool, u32)> = ways
+        .into_iter()
+        .filter_map(|way| {
+            let weakest = kit.ground_hits_of(mv).copied().filter(|h| h.sends == way).min_by(|x, y| x.damage.0.total_cmp(&y.damage.0))?;
+            let hit = ground_with_tiers_above(weakest);
+            let attack = kit.ground_attack(&hit);
+            let first = kit.ground_air_boxes(mv).iter().filter(|b| attack.wants(b)).map(|b| b.frame).min()?;
+            let faces = match way {
+                Sends::Ahead => Some(toward),
+                Sends::Behind => Some(-toward),
+                _ => None,
+            };
+            Some((hit, faces, !matches!(way, Sends::Ahead | Sends::Behind | Sends::Away), first))
+        })
+        .collect();
+    found.sort_by_key(|&(_, _, vertical, first)| (vertical, first));
+    found.into_iter().map(|(h, f, _, _)| (h, f)).collect()
+}
+
+/// `with_tiers_above` for a ground move.
+fn ground_with_tiers_above(hit: GroundHit) -> GroundHit {
+    let mut tiers: Vec<GroundHit> = partner_kit().ground_hits_of(hit.mv).copied().filter(|h| h.sends == hit.sends).collect();
+    tiers.sort_by(|x, y| x.wanted_from.total_cmp(&y.wanted_from));
+    let mut out = hit;
+    for t in tiers.iter().filter(|t| t.wanted_from >= hit.wanted_below) {
+        if (t.wanted_from - out.wanted_below).abs() > 1e-3 || t.split != out.split {
+            break;
+        }
+        out.wanted_below = t.wanted_below;
+        out.damage.1 = t.damage.1;
+        out.dealt_clear = out.dealt_clear && t.dealt_clear;
+    }
+    out
+}
+
+/// At The Hit with a ground attack on the Return Move row (milestone 3): once the launch is final and the reaction time has passed,
+/// with the partner standing (its AI held until it is), plans the attack where it stands or out of a dash (`plan_ground`), within the
+/// floor either side and short of the other fighters on the ground. The first of its hits (`ground_options`) that lands well is taken;
+/// else the first that lands at all; else it tries again `PLAN_EVERY` frames later, its AI let go, as an aerial's does from the ground.
+unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, status: i32, mv: GroundMove)
+                       -> Watched {
+    let Some(contact) = r.contact else { return Watched::Wait };
+    let toward = if r.p1_x >= x { 1.0 } else { -1.0 };
+    let options = ground_options(mv, toward);
+    if options.is_empty() {
+        return Watched::Over("no_move", "No return: that move isn't in its kit".to_string());
+    }
+    let Some(launched) = r.launch_final else {
+        let waited = now.wrapping_sub(contact);
+        if waited > NO_LAUNCH_FRAMES {
+            return Watched::Over("no_launch", String::new());
+        }
+        hold(r, boma, now, status, false, waited <= HOLD_FOR_LAUNCH_FRAMES);
+        return Watched::Wait;
+    };
+    let stun_left = r.stun.get(now.saturating_sub(launched) as usize).copied().unwrap_or(0.0);
+    if stun_left <= 0.0 || r.target_landed_at.is_some() {
+        // Planned and refused, it's no_plan even if its AI, let go near the end, then moved it: the plans said why.
+        let (result, message) = match r.busy_why {
+            _ if r.refused.is_some() => ("no_plan", ground_no_return(r.refused)),
+            "status" => ("busy", "No return: busy".to_string()),
+            "plan" => ("no_plan", ground_no_return(r.refused)),
+            _ => ("no_window", "No return: too late".to_string()),
+        };
+        return Watched::Over(result, message);
+    }
+    let until_gate = r.gate().map_or(0, |gate| gate.saturating_sub(now + 1));
+    let in_time = r.frames_left(now) >= MIN_RETURN_FRAMES + until_gate;
+    if until_gate > 0 {
+        hold(r, boma, now, status, false, in_time);
+        return Watched::Wait;
+    }
+    r.status_decided = status;
+    // From standing only: held, its AI's movement runs out.
+    let standing = !is_in_hitstun(boma)
+        && StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND
+        && status == *FIGHTER_STATUS_KIND_WAIT
+        && vx.abs() < STANDING_SPEED;
+    if !standing {
+        r.busy_frames += 1;
+        r.busy_why = "status";
+        hold(r, boma, now, status, false, in_time);
+        return Watched::Wait;
+    }
+    if now < r.next_try {
+        return Watched::Wait;
+    }
+    let timer = Instant::now();
+    let y = PostureModule::pos_y(boma);
+    // How far it may go: the floor either side (its last 5-unit probe with floor), and short of the others on the ground.
+    let (lo, hi) = floor_span(boma, x, y);
+    let edge = |way: f32| if way > 0.0 { hi - x } else { x - lo };
+    let room = (run_room(r.partner, x, lr, status).min(edge(lr)), run_room(r.partner, x, -lr, status).min(edge(-lr)));
+    let lands = |p: &Option<GroundPlanned>| p.as_ref().filter(|p| p.miss.is_none()).map(|p| p.plan.margin);
+    let mut tried: Vec<(GroundHit, Option<GroundPlanned>)> = Vec::new();
+    let mut chosen: Option<(GroundHit, GroundPlanned)> = None;
+    for &(hit, faces) in &options {
+        let motion = partner_kit().ground_motion(mv);
+        let p = {
+            let kit = Kit { attack: partner_kit().ground_attack(&hit), jostle: NO_JOSTLE, ..base_kit() };
+            plan_ground(&kit, &motion, x, y, lr, room, faces, &r.target_from(now), 1)
+        };
+        if lands(&p).map_or(false, |m| m >= THIN_MARGIN) {
+            chosen = Some((hit, p.unwrap()));
+            break;
+        }
+        tried.push((hit, p));
+    }
+    if chosen.is_none() {
+        chosen = tried.iter().find_map(|(h, p)| p.filter(|p| p.miss.is_none()).map(|p| (*h, p)));
+    }
+    r.ground_us = r.ground_us.max(us_since(timer));
+    r.tries += 1;
+    #[cfg(feature = "partner_test")]
+    rep::note(format!(
+        "PG f={} x={} y={} lr={} room={:.1},{:.1} opts={} chose={} plan={} miss={:?}",
+        now,
+        x,
+        y,
+        lr,
+        room.0.min(999.0),
+        room.1.min(999.0),
+        options.len(),
+        chosen.map_or("none".to_string(), |(h, _)| format!("{}:{:?}:{}-{}", h.mv.name(), h.sends, h.wanted_from, h.wanted_below)),
+        chosen.map_or("none".to_string(), |(_, p)| ground_plan_text(&p.plan)),
+        chosen.map(|(_, p)| p.miss).or(tried.first().and_then(|(_, p)| p.map(|p| p.miss))).flatten()
+    ));
+    let Some((hit, planned)) = chosen else {
+        // Kept held, standing, to plan again as the target comes down: let go, its AI walked it off and it never stood again in
+        // time (PC lane m3a, Mario vs Fox, 2026-11-19: 44 of 80 reps "busy", each after one plan out of reach).
+        hold(r, boma, now, status, false, in_time);
+        r.refused = tried.first().and_then(|(_, p)| p.and_then(|p| p.miss));
+        r.plan_miss = r.refused;
+        r.ground_hit = tried.first().map(|(h, _)| *h);
+        r.next_try = now + PLAN_EVERY;
+        r.busy_why = "plan";
+        return Watched::Wait;
+    };
+    r.ground_hit = Some(hit);
+    r.ground_plan = Some(planned.plan);
+    r.attack = partner_kit().ground_attack(&hit);
+    r.plan_miss = None;
+    r.plan_frame = now;
+    r.start_vx = vx;
+    r.taken_lr = planned.plan.lr;
+    r.turn_frames = 0;
+    r.start_x = x;
+    r.taken = Some(now);
+    partner::set_owner(Some(r.partner));
+    Watched::Take
+}
+
+fn ground_no_return(miss: Option<Miss>) -> String {
+    match miss {
+        Some(Miss::TooLate(_)) => "No return: too late".to_string(),
+        Some(Miss::OutOfReach(_)) => "No return: out of reach".to_string(),
+        Some(Miss::WrongHitbox) => "No return: only another box reached".to_string(),
+        Some(Miss::WrongWay) => "No return: it wouldn't have gone your way".to_string(),
+        None => "No return".to_string(),
+    }
+}
+
+/// Plays a ground plan (`watch_ground`): the dash's stick, then the attack's input on its frame, as the ground capture pass pressed
+/// them. What's published now is applied on offset `on` of the plan. Over once its last box is past (with any hitlag it took).
+unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32) -> Option<(&'static str, String)> {
+    let (Some(p), Some(hit)) = (r.ground_plan, r.ground_hit) else { return None };
+    let on = (now + 1).wrapping_sub(r.plan_frame);
+    let press_on = p.start_on + p.press;
+    let last_box = r.attack.boxes.iter().map(|b| b.frame).max().unwrap_or(0);
+    if r.attack_frame.is_some() && StopModule::is_stop(boma) {
+        r.attack_stopped += 1;
+    }
+    let status = StatusModule::status_kind(boma);
+    if r.attack_frame.is_some() && r.attack_seen.is_none() && (*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status) {
+        r.attack_seen = Some(now);
+        r.ground_status = status;
+    }
+    if on > press_on + last_box + ATTACK_DONE_AFTER + r.attack_stopped {
+        partner::publish(MappedInputs::empty(), None);
+        return Some(outcome(r));
+    }
+    if is_in_hitstun(boma) {
+        return end(r, "interrupted", "Interrupted");
+    }
+    let lr = p.lr.signum() as i8;
+    let lead = partner_kit().ground_motion(hit.mv).lead;
+    // The dash's stick: published from offset start_on (ground_path's frame 0) for `hold` frames.
+    let t = on as i64 - p.start_on as i64;
+    let dashing = p.dash && t >= 0 && t < p.hold as i64;
+    let stick_x = if dashing { lr * STICK } else { 0 };
+    let input = if on == press_on {
+        r.attack_frame = Some(now + 1);
+        match hit.mv {
+            GroundMove::Jab => pad(ATTACK, 0),
+            GroundMove::DashAttack => pad(ATTACK, stick_x),
+            GroundMove::Ftilt => pad(ATTACK, lr * GROUND_TILT_STICK),
+            GroundMove::Utilt => pad_xy(ATTACK, 0, GROUND_TILT_Y),
+            GroundMove::Dtilt => pad_xy(ATTACK, 0, -GROUND_TILT_Y),
+            GroundMove::Fsmash => pad_xy(SMASH, lr * STICK, 0),
+            GroundMove::Usmash => pad_xy(SMASH, 0, STICK),
+            GroundMove::Dsmash => pad_xy(SMASH, 0, -STICK),
+        }
+    } else if lead > 0 && on + lead >= press_on && on < press_on {
+        // The down tilt's crouch.
+        pad_xy(NEUTRAL, 0, -GROUND_TILT_Y)
+    } else {
+        pad(NEUTRAL, stick_x)
+    };
+    publish(input, None, r, now);
+    None
+}
+
+/// How a ground return ended: as an aerial's (`outcome`), by the damage it dealt and, for a split hit, the way the target went.
+fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
+    let reacted = match (r.first_input, r.stimulus_frame()) {
+        (Some(input), Some(s)) => format!(" (+{}f)", input as i64 - s as i64),
+        _ => String::new(),
+    };
+    let sent_y = r.hit_sent.map(|(_, y)| y).or(r.sent_y);
+    let wrong_way_sent = hit.split && sent_y.map_or(false, |sy| (sy < 0.0) != (hit.sends == Sends::Down));
+    let (result, message) = if let Some((_, dealt)) = r.hit {
+        if dealt < r.attack.wanted_from || dealt >= r.attack.wanted_below || wrong_way_sent {
+            ("wrong_hitbox", format!("Wrong hitbox: another box of the {}", hit.mv.name()))
+        } else {
+            let way = match hit.sends {
+                Sends::Up | Sends::Down => match sent_y {
+                    Some(sy) if sy > 0.0 => ", up",
+                    Some(_) => ", down",
+                    None => "",
+                },
+                _ => match r.sent_x.map(|sx| (sx > 0.0) == (r.p1_x > r.target_x)) {
+                    Some(true) => ", toward you",
+                    Some(false) => ", away from you",
+                    None => "",
+                },
+            };
+            ("hit", format!("{}{}{}", hit.mv.name(), way, reacted))
+        }
+    } else if r.multi_hits > 0 {
+        ("multi_only", format!("Missed: only {} of the multi-hit", r.multi_hits))
+    } else if landed_first(r) {
+        ("target_landed", "Missed: the target landed".to_string())
+    } else {
+        ("out_of_reach", "Missed: out of reach".to_string())
+    };
+    r.result = result;
+    (result, message)
 }
 
 /// The return with a special (the Return Move row's Din's Fire or Phantom Slash), from standing: planned once, when the launch is

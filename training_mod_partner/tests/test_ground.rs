@@ -85,7 +85,7 @@ fn the_partner_attacks_where_it_stands_or_dashes_there_first() {
     let plan = |g: GroundMove, path: &[(f32, f32)]| {
         let hit = *k.ground_hits_of(g).last().unwrap();
         let kit = k.kit(k.ground_attack(&hit), &ZELDA_KIT);
-        plan_ground(&kit, &k.ground_motion(g), 10.0, 0.0, 1.0, (200.0, 200.0), &target(path), 1)
+        plan_ground(&kit, &k.ground_motion(g), 10.0, 0.0, 1.0, (200.0, 200.0), None, &target(path), 1)
     };
     // In reach of his forward tilt where he stands: no dash.
     let p = plan(GroundMove::Ftilt, &hovering(28.0, 3.0)).unwrap();
@@ -99,12 +99,18 @@ fn the_partner_attacks_where_it_stands_or_dashes_there_first() {
     let p = plan(GroundMove::Ftilt, &hovering(-30.0, 3.0)).unwrap();
     assert_eq!(p.miss, None, "{p:?}");
     assert!(p.plan.dash && p.plan.back && p.plan.lr == -1.0, "{p:?}");
+    // Asked to face right (it sends ahead, toward you there): no dash back, so nothing reaches.
+    let hit = *k.ground_hits_of(GroundMove::Ftilt).last().unwrap();
+    let kit = k.kit(k.ground_attack(&hit), &ZELDA_KIT);
+    let behind = hovering(-30.0, 3.0);
+    let p = plan_ground(&kit, &k.ground_motion(GroundMove::Ftilt), 10.0, 0.0, 1.0, (200.0, 200.0), Some(1.0), &target(&behind), 1);
+    assert!(p.map_or(true, |p| p.miss.is_some() && p.plan.lr == 1.0), "{p:?}");
     // Out of the stage's room: no dash that far.
     let hit = *k.ground_hits_of(GroundMove::DashAttack).last().unwrap();
     let kit = k.kit(k.ground_attack(&hit), &ZELDA_KIT);
     let far = hovering(50.0, 4.0);
     // (Every dash that reaches runs past it: nothing to try.)
-    let p = plan_ground(&kit, &k.ground_motion(GroundMove::DashAttack), 10.0, 0.0, 1.0, (10.0, 10.0), &target(&far), 1);
+    let p = plan_ground(&kit, &k.ground_motion(GroundMove::DashAttack), 10.0, 0.0, 1.0, (10.0, 10.0), None, &target(&far), 1);
     assert!(p.map_or(true, |p| p.miss.is_some()), "{p:?}");
 }
 
@@ -116,7 +122,7 @@ fn a_ground_plan_takes_little_time() {
     let mut n = 0;
     for hit in k.ground_hits.iter().filter(|h| k.ground_planned(h.mv)) {
         let kit = k.kit(k.ground_attack(hit), &ZELDA_KIT);
-        let _ = plan_ground(&kit, &k.ground_motion(hit.mv), 10.0, 0.0, 1.0, (200.0, 200.0), &target(&far), 1);
+        let _ = plan_ground(&kit, &k.ground_motion(hit.mv), 10.0, 0.0, 1.0, (200.0, 200.0), None, &target(&far), 1);
         n += 1;
     }
     let us = t.elapsed().as_micros();
@@ -126,7 +132,7 @@ fn a_ground_plan_takes_little_time() {
     let t = std::time::Instant::now();
     for hit in k.ground_hits.iter().filter(|h| k.ground_planned(h.mv)) {
         let kit = k.kit(k.ground_attack(hit), &ZELDA_KIT);
-        let _ = plan_ground(&kit, &k.ground_motion(hit.mv), 10.0, 0.0, 1.0, (200.0, 200.0), &Target { lands: Some(24), ..target(&falling) }, 1);
+        let _ = plan_ground(&kit, &k.ground_motion(hit.mv), 10.0, 0.0, 1.0, (200.0, 200.0), None, &Target { lands: Some(24), ..target(&falling) }, 1);
     }
     println!("{n} ground hits planned in {} us against one falling, landing on offset 25", t.elapsed().as_micros());
 }
@@ -134,7 +140,11 @@ fn a_ground_plan_takes_little_time() {
 #[test]
 #[ignore]
 fn show_marios_ground_hits() {
-    let k = kit_of(0);
+    let kind: i32 = std::env::var("KIND").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let k = match std::env::var("KIT") {
+        Ok(path) => FighterKit::parse(&std::fs::read_to_string(path).unwrap()).unwrap(),
+        Err(_) => kit_of(kind),
+    };
     for h in &k.ground_hits {
         println!("{:?}", h);
     }
@@ -144,4 +154,35 @@ fn show_marios_ground_hits() {
     for b in k.ground_air_boxes(GroundMove::Ftilt) {
         println!("ftilt f={} id={} x={} y={} r={} dmg={}", b.frame, b.id, b.forward, b.up, b.radius, b.damage);
     }
+}
+
+/// The SD card's kits with their ground lines (the agent repo's `hurtfiles/ground_kit_sd.py`) read, and their aerial hits are the
+/// same as without them:
+///     KIT_DIR=<m3 kits> KIT_DIR_M2=<the same kits without> cargo test --release --test test_ground sd_kits -- --ignored --nocapture
+#[test]
+#[ignore]
+fn sd_kits_read_with_their_ground_lines() {
+    let dir = std::env::var("KIT_DIR").expect("KIT_DIR");
+    let m2 = std::env::var("KIT_DIR_M2").ok();
+    let (mut kits, mut planned, mut hits) = (0, 0, 0);
+    let mut none: Vec<String> = Vec::new();
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().map_or(true, |x| x != "kit") {
+            continue;
+        }
+        let k = FighterKit::parse(&std::fs::read_to_string(&p).unwrap()).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        if let Some(m2) = &m2 {
+            let old = FighterKit::parse(&std::fs::read_to_string(std::path::Path::new(m2).join(p.file_name().unwrap())).unwrap()).unwrap();
+            assert_eq!(old.hits, k.hits, "{}", k.name);
+        }
+        kits += 1;
+        let n = GROUND_MOVES.iter().filter(|g| k.ground_planned(**g)).count();
+        planned += n;
+        hits += k.ground_hits.iter().filter(|h| k.ground_planned(h.mv)).count();
+        if n == 0 {
+            none.push(k.name.clone());
+        }
+    }
+    println!("{kits} kits: {planned} ground moves planned ({hits} hits); none planned for {none:?}");
 }

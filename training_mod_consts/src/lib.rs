@@ -116,9 +116,9 @@ pub struct TrainingModpackMenu {
     // Added after the beta: a settings file without it loads with the default (the struct's serde(default)).
     pub partner_jump: PartnerJump,
     // Added after the Return Jump row, under its own key: a settings file without it loads with Auto. Renamed from partner_move when
-    // the neutral, up and down airs were added, and from partner_moves when Zelda's specials were: a saved row of the old length would
-    // fail to load and take the whole file with it.
-    pub partner_return_moves: PartnerMove,
+    // the neutral, up and down airs were added, from partner_moves when Zelda's specials were, and from partner_return_moves when the
+    // ground attacks were (milestone 3): a saved row of the old length would fail to load and take the whole file with it.
+    pub partner_return_attacks: PartnerMove,
     #[serde(default)]
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
 }
@@ -262,7 +262,7 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_stimulus: PartnerStimulus::MOVE_START,
     partner_reaction: Delay::D15,
     partner_jump: PartnerJump::AUTO,
-    partner_return_moves: PartnerMove::AUTO,
+    partner_return_attacks: PartnerMove::AUTO,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
 };
 
@@ -1216,8 +1216,9 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     ));
     partner_tab_submenus.push(PartnerMove::to_submenu(
         "Return Move",
-        "partner_return_moves",
-        "Return Move (Return): What the partner hits with. Auto: Zelda's late forward air facing you, late back air facing away, or a special;\nanyone else, its weakest aerial hit that sends the opponent your way. Forward/Back/Neutral/Up/Down Air: its weakest hit. Sweet Spot, Meteor: its strongest.\nZelda only (others use Auto): Din's Fire, Phantom Slash: from where she stands, facing you, for flights long enough to reach (Din's Fire: far away, high percents).\nFarore's Wind: warps to reappear beyond the opponent from you. Nayru's Love: when the opponent comes close.",
+        "partner_return_attacks",
+        "Return Move (Return): What the partner hits with. Auto: Zelda's late forward air facing you, late back air facing away, or a special;\nanyone else, its weakest aerial hit that sends the opponent your way. Forward/Back/Neutral/Up/Down Air: its weakest hit. Sweet Spot, Meteor: its strongest.\nZelda only (others use Auto): Din's Fire, Phantom Slash: from where she stands, facing you, for flights long enough to reach (Din's Fire: far away, high percents).\nFarore's Wind: warps to reappear beyond the opponent from you. Nayru's Love: when the opponent comes close.
+Jab, Dash Attack, Tilts, Smashes: from standing, or out of a dash (At The Hit); Auto doesn't use them yet.",
         ToggleSingle,
         false,
     ));

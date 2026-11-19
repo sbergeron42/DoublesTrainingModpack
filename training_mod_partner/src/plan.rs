@@ -1102,6 +1102,9 @@ pub struct GroundMotion {
     /// An up or down smash's start (ATTACK_HI4_START, ATTACK_LW4_START), in frames: from its second frame through the attack's first
     /// after it, the speed loses `SMASH_START_BRAKE` times `ground_brake` a frame. 0 for the other moves.
     pub start: u32,
+    /// Frames its stick goes on before the press, which must come after the reaction and after the dash's stick: the down tilt
+    /// crouches 2 first (the ground capture's input). 0 for the rest.
+    pub lead: u32,
 }
 
 /// An up or down smash's start brakes this many times the ground brake (Mario's up smash out of a dash: 1.658, 1.454, 1.25, his
@@ -1208,12 +1211,13 @@ static GROUND_HOP: [f32; 256] = [0.0; 256];
 
 /// Plans a return on the ground with `kit.attack` (a ground hit's `Move`: `kit::FighterKit::ground_attack`) moving as `m`, from a partner
 /// standing at `x` (on the ground at `y`) facing `facing`, against `target`. `earliest`: the first offset an input may be applied on, as
-/// `plan`'s. `room`: how far it may dash along its facing and against it, (ahead, behind), short of the stage's edge. Tries the attack
+/// `plan`'s. `room`: how far it may dash along its facing and against it, (ahead, behind), short of the stage's edge. `faces`: the
+/// facing the attack must have, if it must (a move that sends ahead or behind returns the target only facing one way). Tries the attack
 /// standing, applied on `earliest` to `MAX_WAIT` later; out of a dash held (the forward smash and dash attack, the stick on through
 /// it) pressed on each of its frames; and out of a dash let go after 1 to `GROUND_MAX_HOLD` frames, pressed from the first frame
 /// `ground_starts` allows it for `GROUND_LET_GO_WAIT` more. Ranks plans as `plan` does.
-pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, room: (f32, f32), target: &Target, earliest: u32)
-                   -> Option<GroundPlanned> {
+pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, room: (f32, f32), faces: Option<f32>, target: &Target,
+                   earliest: u32) -> Option<GroundPlanned> {
     let earliest = earliest.max(1);
     let gk = Kit { hop: &GROUND_HOP, jostle: NO_JOSTLE, ..*kit };
     let kit = &gk;
@@ -1285,9 +1289,10 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         robust: false,
         deep: false,
     };
-    // Standing.
-    if ground_starts(Ground::Wait).allows(m.kind) {
-        for a in earliest..=earliest + MAX_WAIT {
+    let faces_ok = |lr: f32| faces.map_or(true, |f| f * lr > 0.0);
+    // Standing. The plan's first input is the lead's (`GroundMotion::lead`), the press `lead` frames later.
+    if ground_starts(Ground::Wait).allows(m.kind) && faces_ok(facing) {
+        for a in earliest + m.lead..=earliest + m.lead + MAX_WAIT {
             attack(GroundPlan { start_on: a, ..plain }, x, 0.0);
         }
     }
@@ -1296,6 +1301,9 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
     for back in [false, true] {
         let way = if back { -facing } else { facing };
         let room = if back { room.1 } else { room.0 };
+        if !faces_ok(way) {
+            continue;
+        }
         let dashed = GroundPlan { dash: true, back, lr: way, ..plain };
         let inside = |gx: f32| (gx - x) * way <= room;
         if m.kind.holds_stick() {
@@ -1309,7 +1317,8 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         }
         for hold in 1..=GROUND_MAX_HOLD {
             let path = ground_path(kit, x, way, back, hold, tail);
-            let Some(from) = (hold + 1..tail - 2).find(|&t| ground_starts(path[t as usize].state).allows(m.kind)) else { continue };
+            // After the dash's stick, and its lead (published from press - lead on, after the dash's last at hold - 1).
+            let Some(from) = (hold + m.lead.max(1)..tail - 2).find(|&t| ground_starts(path[t as usize].state).allows(m.kind)) else { continue };
             for press in from..=(from + GROUND_LET_GO_WAIT).min(tail - 3) {
                 let f = path[press as usize + 2];
                 if ground_starts(path[press as usize].state).allows(m.kind) && inside(f.x) {

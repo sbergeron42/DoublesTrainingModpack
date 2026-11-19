@@ -898,6 +898,14 @@ byteflags! {
         pub PHANTOM_SLASH = "Phantom Slash",
         pub FARORES_WIND = "Farore's Wind",
         pub NAYRUS_LOVE = "Nayru's Love",
+        pub JAB = "Jab",
+        pub DASH_ATTACK = "Dash Attack",
+        pub FORWARD_TILT = "Forward Tilt",
+        pub UP_TILT = "Up Tilt",
+        pub DOWN_TILT = "Down Tilt",
+        pub FORWARD_SMASH = "Forward Smash",
+        pub UP_SMASH = "Up Smash",
+        pub DOWN_SMASH = "Down Smash",
     }
 }
 

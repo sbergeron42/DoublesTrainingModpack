@@ -612,6 +612,8 @@ pub struct FighterKit {
 /// A ground move is planned with only if its movement came out within this of every ground capture of it (`FighterKit::ground_check`):
 /// 557 of the cast's 610 captured moves (2026-11-19, `gm_attack.py`).
 pub const GROUND_CHECK_WITHIN: f32 = 0.05;
+/// The down tilt crouches this many frames before its press: the ground capture's input (`plan::GroundMotion::lead`).
+pub const DTILT_LEAD: u32 = 2;
 
 /// A fighter's movement values, from its row in `fighter_param.prc` (the agent repo's `.lab/partner/hurtfiles/gen_kit.py`). Each is
 /// the param named, and Zelda's equal what was measured for her by hand (`ZELDA_KIT`). The dash's (`dash_speed`, `run_speed`,
@@ -1023,7 +1025,8 @@ impl FighterKit {
     /// How a ground move moves the partner, for the planner (`plan::GroundMotion`).
     pub fn ground_motion(&self, mv: GroundMove) -> GroundMotion {
         let i = mv.index();
-        GroundMotion { kind: mv.kind(), moves: self.ground_moves[i].unwrap_or(false), start: self.ground_start[i] }
+        let lead = if mv == GroundMove::Dtilt { DTILT_LEAD } else { 0 };
+        GroundMotion { kind: mv.kind(), moves: self.ground_moves[i].unwrap_or(false), start: self.ground_start[i], lead }
     }
 
     /// The planner's kit: this fighter's jumps and `attack`, its movement values and cut rise if the file has a `move` line, and the
