@@ -359,6 +359,18 @@ pub unsafe fn saved_spot(entry: i32) -> SavedSpot {
     }
 }
 
+/// Whether this entry's part of the load is over (or no load is under way).
+#[cfg(feature = "partner_test")]
+pub unsafe fn entry_loaded(entry: i32) -> bool {
+    (0..4).contains(&entry) && save_state_for_entry(entry, get_slot()).state == NoAction
+}
+
+/// The x a load puts this entry at: its placement, else its slot's spot with mirroring applied (as PosMove does).
+#[cfg(feature = "partner_test")]
+pub unsafe fn load_x(entry: i32) -> f32 {
+    placement(entry).map_or_else(|| saved_spot(entry).x, |(x, _)| x)
+}
+
 unsafe fn mirrored_x(x: f32) -> f32 {
     if MIRROR_STATE == -1.0 {
         MIRROR_STATE * (x - get_stage_offset(stage_id()))

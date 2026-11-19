@@ -336,6 +336,8 @@ pub unsafe fn handle_change_motion(
 ) -> u64 {
     let mod_motion_kind = if is_training_mode() {
         set_current_entry_id(module_accessor);
+        #[cfg(feature = "partner_test")]
+        let motion_kind = partner::test_script::pinned_wait(module_accessor, motion_kind).unwrap_or(motion_kind);
         tech::change_motion(module_accessor, motion_kind).unwrap_or(motion_kind)
     } else {
         motion_kind

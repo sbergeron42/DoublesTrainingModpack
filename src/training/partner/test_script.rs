@@ -28,6 +28,7 @@ use std::sync::Mutex;
 
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
+use smash::phx::{Hash40, Vector3f};
 use smash::lib::lua_const::*;
 
 use training_mod_sync::*;
@@ -384,6 +385,10 @@ const WATCH_TILT_AT: u32 = 80;
 //   end=<n>   the next rep's load comes n frames after this rep's outcome, once no fighter has a hitbox out, is in hitlag or has
 //             an article it didn't have at the pre-roll's start, instead of on frame LIST_CYCLE_FRAMES (still the longest a
 //             cycle runs: a rep running past it ends `paused`).
+//   pin=1     each rep's set-up the same whatever the rep before it left (2026-11-19, cycle_pin): every fighter standing in
+//             WAIT is held in its `wait` motion's frame 0, and until the pre-roll's start each fighter whose load is done is
+//             held at the load's spot.
+//   trace=1   a CF line per fighter per frame from the load to P1's input (what the set-up does frame by frame).
 // Either 0 or left out: the fixed cycle. Every list rep logs CY lines either way (the fighters at the pre-roll's start and
 // at P1's input), to check a shorter cycle sets each rep up as the fixed one does.
 const CYCLE_FILE: &str = "sd:/ultimate/TrainingModpack/partner/cycle.txt";
@@ -460,6 +465,14 @@ static CALIB_FRAME: AtomicU32 = AtomicU32::new(0);
 // CYCLE_FILE's skip= and end= for this list (0: off).
 static CYCLE_SKIP: AtomicU32 = AtomicU32::new(0);
 static CYCLE_END: AtomicU32 = AtomicU32::new(0);
+// CYCLE_FILE's pin=1 and trace=1 for this list.
+static CYCLE_PIN: AtomicBool = AtomicBool::new(false);
+static CYCLE_TRACE: AtomicBool = AtomicBool::new(false);
+// Per fighter under pin=1: the frame it was last set to its held wait pose (u32::MAX: not held).
+static HELD_FROM: [AtomicU32; 4] = [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)];
+// Frames a fighter has to have been held before it counts as still under pin=1: the push between fighters fades out in
+// under 10 (jostle_brake 0.045 a frame from at most 0.4), so its speed is the same each rep by then.
+const HELD_SETTLE: u32 = 12;
 // This cycle: its load seen under way; over with every fighter still (or given up on); the frames the clock waited for it.
 static CYCLE_LOAD_SEEN: AtomicBool = AtomicBool::new(false);
 static CYCLE_ANCHORED: AtomicBool = AtomicBool::new(false);
@@ -563,6 +576,8 @@ pub fn new_match() {
     CALIB_FRAME.store(0, Relaxed);
     CYCLE_SKIP.store(0, Relaxed);
     CYCLE_END.store(0, Relaxed);
+    CYCLE_PIN.store(false, Relaxed);
+    CYCLE_TRACE.store(false, Relaxed);
     CYCLE_LOAD_SEEN.store(false, Relaxed);
     CYCLE_ANCHORED.store(false, Relaxed);
     CYCLE_HELD.store(0, Relaxed);
@@ -572,6 +587,7 @@ pub fn new_match() {
         STILL[e].store(false, Relaxed);
         CALM[e].store(false, Relaxed);
         SETUP_ARTS[e].store(0, Relaxed);
+        HELD_FROM[e].store(u32::MAX, Relaxed);
     }
     LIST_ON.store(false, Relaxed);
     P1_SMASH.store(false, Relaxed);
@@ -1577,20 +1593,22 @@ fn load_rep_list() -> usize {
     count
 }
 
-/// CYCLE_FILE's skip= and end= (0 for one left out, or with no file).
-fn read_cycle_file() -> (u32, u32) {
+/// CYCLE_FILE's skip=, end=, pin= and trace= (0 for one left out, or with no file).
+fn read_cycle_file() -> (u32, u32, bool, bool) {
     let Ok(text) = std::fs::read_to_string(CYCLE_FILE) else {
-        return (0, 0);
+        return (0, 0, false, false);
     };
-    let (mut skip, mut end) = (0, 0);
+    let (mut skip, mut end, mut pin, mut trace) = (0, 0, false, false);
     for kv in text.split('#').next().unwrap_or("").split_whitespace() {
         match kv.split_once('=') {
             Some(("skip", v)) if v.parse::<u32>().is_ok() => skip = v.parse().unwrap_or(0),
             Some(("end", v)) if v.parse::<u32>().is_ok() => end = v.parse().unwrap_or(0),
+            Some(("pin", v)) if v.parse::<u32>().is_ok() => pin = v != "0",
+            Some(("trace", v)) if v.parse::<u32>().is_ok() => trace = v != "0",
             _ => keep_line(format!("X cycle file: {} unread", kv)),
         }
     }
-    (skip, end)
+    (skip, end, pin, trace)
 }
 
 /// The list is done: a line in LIST_DONE_FILE, once this log and the reps' are on the SD.
@@ -2046,14 +2064,16 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         STARTS_SWEEPING.store([STARTS_SWEEP, AIR_SPECIAL_SWEEP, MOVING_SPECIAL_SWEEP].contains(&SCENARIO.load(Relaxed)), Relaxed);
         let listed = if SCENARIO.load(Relaxed) == STARTS_SWEEP { load_rep_list() } else { 0 };
         LIST_ON.store(listed > 0, Relaxed);
-        let (skip, end) = if listed > 0 { read_cycle_file() } else { (0, 0) };
+        let (skip, end, pin, trace) = if listed > 0 { read_cycle_file() } else { (0, 0, false, false) };
         CYCLE_SKIP.store(skip, Relaxed);
         CYCLE_END.store(end, Relaxed);
+        CYCLE_PIN.store(pin, Relaxed);
+        CYCLE_TRACE.store(trace, Relaxed);
         save_states::TEST_TARGET_PERCENT.store(u32::MAX, Relaxed);
         P1_SMASH.store(false, Relaxed);
         if listed > 0 {
             keep_line(format!("K f={} rep_list={}", frame, listed));
-            keep_line(format!("K f={} cycle skip={} end={}", frame, skip, end));
+            keep_line(format!("K f={} cycle skip={} end={} pin={} trace={}", frame, skip, end, pin as i32, trace as i32));
         }
         AIR_STARTS.store(SCENARIO.load(Relaxed) == AIR_SPECIAL_SWEEP, Relaxed);
         MOVING_STARTS.store(SCENARIO.load(Relaxed) == MOVING_SPECIAL_SWEEP, Relaxed);
@@ -2272,7 +2292,10 @@ unsafe fn cycle_snapshot(boma: &mut BattleObjectModuleAccessor, entry: i32, nana
     if !nana {
         let e = entry as usize;
         let still = status == *FIGHTER_STATUS_KIND_WAIT && situation == *SITUATION_KIND_GROUND && vx.abs() < 0.001 && vy.abs() < 0.001;
-        STILL[e].store(still && !stop, Relaxed);
+        // Under pin=1, held in its wait pose long enough that the push between fighters is the same each rep.
+        let held = HELD_FROM[e].load(Relaxed);
+        let settled = !CYCLE_PIN.load(Relaxed) || (held != u32::MAX && frame.wrapping_sub(held) >= HELD_SETTLE);
+        STILL[e].store(still && !stop && settled, Relaxed);
         if w == PRE_ROLL_FROM {
             SETUP_ARTS[e].store(arts, Relaxed);
         }
@@ -2315,6 +2338,77 @@ fn list_sweeping() -> bool {
     WATCH_SWEEPING.load(Relaxed) && STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed)
 }
 
+/// CYCLE_FILE's pin=1, once a frame per fighter (Nana too): each rep's set-up the same whatever the rep before it left
+/// (2026-11-19). With the fixed cycle, reps listed alike began with P1 at up to 16 different spots (0 to 1.75 units back): a
+/// load's WAIT starts each fighter in one of its wait motions as the game's random draw falls (wait, wait_2, wait_3; again
+/// each time one ends), and the first frames after the load keep the last rep's pose, so the push between P1's and the
+/// target's jostle boxes differed, and the target met P1's move in whichever pose it drew. So: a fighter standing in WAIT is
+/// held in `wait` frame 0 (rate 0: the motion never ends, so it never draws again; pinned_wait turns the draw itself into
+/// `wait`), and until the pre-roll's start a fighter whose load is done is held at the load's spot.
+unsafe fn cycle_pin(boma: &mut BattleObjectModuleAccessor, entry: i32, nana: bool, frame: u32, status: i32, motion: u64) {
+    let e = entry as usize;
+    let grounded = StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND;
+    let wait = status == *FIGHTER_STATUS_KIND_WAIT && grounded;
+    if wait {
+        if motion != hash40("wait") || MotionModule::frame(boma) != 0.0 || MotionModule::rate(boma) != 0.0 {
+            MotionModule::change_motion(boma, Hash40::new("wait"), 0.0, 0.0, false, 0.0, false, false);
+            if !nana {
+                HELD_FROM[e].store(frame, Relaxed);
+            }
+        }
+    } else if !nana {
+        HELD_FROM[e].store(u32::MAX, Relaxed);
+    }
+    if nana || !wait || WATCH_FRAME.load(Relaxed) >= PRE_ROLL_FROM || !save_states::entry_loaded(entry) {
+        return;
+    }
+    let x = save_states::load_x(entry);
+    let pos = *PostureModule::pos(boma);
+    if pos.x != x {
+        PostureModule::set_pos(boma, &Vector3f { x, y: pos.y, z: pos.z });
+    }
+}
+
+/// From the change_motion hook (training/mod.rs), under pin=1: a fighter's WAIT asking for one of its other wait motions
+/// (the game's random draw) gets `wait` instead.
+pub unsafe fn pinned_wait(boma: &mut BattleObjectModuleAccessor, motion_kind: u64) -> Option<u64> {
+    if !CYCLE_PIN.load(Relaxed) || !list_sweeping() || !crate::common::is_fighter(boma) {
+        return None;
+    }
+    if ![hash40("wait_2"), hash40("wait_3"), hash40("wait_4")].contains(&motion_kind) {
+        return None;
+    }
+    if StatusModule::status_kind(boma) != *FIGHTER_STATUS_KIND_WAIT {
+        return None;
+    }
+    Some(hash40("wait"))
+}
+
+/// CYCLE_FILE's trace=1: a CF line per fighter per frame from the load to P1's input, the fighter as its hook finds it (before
+/// cycle_pin).
+unsafe fn cycle_trace(boma: &mut BattleObjectModuleAccessor, entry: i32, nana: bool, frame: u32, status: i32, motion: u64) {
+    let w = WATCH_FRAME.load(Relaxed);
+    if !CYCLE_TRACE.load(Relaxed) || w > WATCH_TILT_AT + 2 {
+        return;
+    }
+    keep_line(format!(
+        "CF f={} c={} t={} e={}{} x={:.4} y={:.4} s={} m={:#x} mf={:.2} rate={:.2} sit={} ld={}",
+        frame,
+        WATCH_CYCLES.load(Relaxed),
+        w,
+        entry,
+        if nana { "n" } else { "" },
+        PostureModule::pos_x(boma),
+        PostureModule::pos_y(boma),
+        status,
+        motion,
+        MotionModule::frame(boma),
+        MotionModule::rate(boma),
+        StatusModule::situation_kind(boma),
+        save_states::entry_loaded(entry) as i32
+    ));
+}
+
 /// From the fighter hook, which can run several times a frame: the first call per fighter per frame does the work.
 pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) {
     static LAST_NANA_FRAME: AtomicU32 = AtomicU32::new(u32::MAX);
@@ -2327,6 +2421,11 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     let motion = MotionModule::motion_kind(module_accessor);
     if app::utility::get_kind(module_accessor) == *FIGHTER_KIND_NANA {
         if list_sweeping() && LAST_NANA_FRAME.swap(frame, Relaxed) != frame {
+            cycle_trace(module_accessor, entry, true, frame, status, motion);
+            if CYCLE_PIN.load(Relaxed) {
+                cycle_pin(module_accessor, entry, true, frame, status, motion);
+            }
+            let motion = MotionModule::motion_kind(module_accessor);
             cycle_snapshot(module_accessor, entry, true, frame, status, motion);
         }
         return;
@@ -2338,6 +2437,11 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
         return;
     }
     if list_sweeping() {
+        cycle_trace(module_accessor, entry, false, frame, status, motion);
+        if CYCLE_PIN.load(Relaxed) {
+            cycle_pin(module_accessor, entry, false, frame, status, motion);
+        }
+        let motion = MotionModule::motion_kind(module_accessor);
         cycle_snapshot(module_accessor, entry, false, frame, status, motion);
     }
     let (x, y) = (PostureModule::pos_x(module_accessor), PostureModule::pos_y(module_accessor));
