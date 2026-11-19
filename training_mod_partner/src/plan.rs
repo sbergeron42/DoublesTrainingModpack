@@ -897,8 +897,10 @@ pub struct GroundFrame {
 /// - let go, it keeps the held curve until the hold is over, then loses `ground_brake` a frame (`dash_brake` from its frame
 ///   `dash_brake_from`: Sonic's), and stays a dash for `dash_len`
 ///   frames (`turn_dash_len` for a dash back), then stands, sliding on by `ground_brake` a frame;
-/// - a run let go brakes (`Ground::RunBrake`): `ground_brake` a frame (common.prc run_brake_brake_mul 1) down to 0. It stays in its
-///   brake for 20 to 35 frames in all, which isn't modelled: the path keeps it braking.
+/// - a run let go brakes (`Ground::RunBrake`): `ground_brake` a frame (common.prc run_brake_brake_mul 1) down to 0, its first frame
+///   moving the run's speed less the brake and leaving it no faster than `dash_speed` (Captain Falcon's and Fox's runs are faster
+///   than their dashes). It stays in its brake for 20 to 35 frames in all, which isn't modelled: the path keeps it braking.
+/// - not modelled: Little Mac's dash let go loses 0.2018 on the first frame after it (0.0858 over his ground_brake), still moving.
 /// - a held dash's speed stops climbing at `DASH_SPEED_CAP`;
 /// - a run whose speeds aren't the step's has them in `run_start` (its captured run, then `run_hold`: Jigglypuff's moves 0.62 less,
 ///   then 0.29 more than her run speed, the same in all over 5 frames; Luigi starts at 2.068, then runs at 1.6256 against his
@@ -941,6 +943,15 @@ pub fn ground_path(kit: &Kit, x: f32, way: f32, back: bool, hold: u32, frames: u
             }
             Ground::Dash { n, let_go: true } => {
                 (speed - if n >= kit.dash_brake_from { kit.dash_brake } else { kit.ground_brake }).max(0.0)
+            }
+            Ground::RunBrake(1) => {
+                // The brake's first frame moves the run's speed less the brake, and leaves it no faster than the dash: Captain Falcon
+                // moved 2.447 (2.552 less 0.105) logging 1.98, then 1.875; Fox 2.287 logging 2.09 (ground captures, 2026-11-18).
+                let first = (speed - kit.ground_brake).max(0.0);
+                x += way * first;
+                out.push(GroundFrame { x, speed: first.min(kit.dash_speed), state });
+                speed = first.min(kit.dash_speed);
+                continue;
             }
             Ground::RunBrake(_) | Ground::Stopped => (speed - kit.ground_brake).max(0.0),
         };
@@ -2850,6 +2861,26 @@ mod tests {
         close(&run, &want);
         let dash: Vec<f32> = path.iter().filter(|f| matches!(f.state, Ground::Dash { .. })).map(|f| f.speed).collect();
         assert_eq!(dash.last(), Some(&3.0), "{dash:?}");
+    }
+
+    #[test]
+    fn a_run_faster_than_its_dash_brakes_from_the_dash_speed() {
+        // Captain Falcon's gm_dash_20 (ground capture, 2026-11-18): the run at 2.552; the brake's first frame moves 2.447 and logs
+        // 1.98, then it moves 1.875, 1.77 and 1.665.
+        let falcon = Kit {
+            dash_speed: 1.98,
+            run_speed: 2.552,
+            run_accel: 0.176,
+            ground_brake: 0.105,
+            dash_brake: 0.105,
+            dash_run: 15,
+            ..kit()
+        };
+        let path = ground_path(&falcon, 0.0, 1.0, false, 20, 26);
+        let brake = path.iter().position(|f| f.state == Ground::RunBrake(1)).unwrap();
+        let moved: Vec<f32> = (brake..brake + 4).map(|i| path[i].x - path[i - 1].x).collect();
+        close(&moved, &[2.447, 1.875, 1.77, 1.665]);
+        assert!((path[brake].speed - 1.98).abs() < 1e-4);
     }
 
     #[test]
