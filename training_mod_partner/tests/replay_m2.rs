@@ -7,6 +7,9 @@
 //!     REPLAY_LOGS=<partner_reps.log>[,...] KIT_DIR=<SD partner/kit> HURT_DIR=<SD partner/hurt> \
 //!         cargo test --release --test replay_m2 -- --ignored --nocapture
 //!
+//! (Windows paths, `C:/...`: from Git Bash, `cygpath -m`.) Checked 2026-11-19 on homelab3's run of the logging build 10582581 (5
+//! pairs, 300 reps: Kirby, Ness, Falco, Pit and Marth): all 316 planning frames replayed the same as logged, in 0.5 s.
+//!
 //! Mirrors the mod's `returns.rs` (the planning frame's move loop, `Rep::kit`, `Rep::jostle_kit`, `partner_jostle`,
 //! `Rep::target_from`) and `hurt.rs` (`ahead`): what it doesn't replay yet is counted and skipped (Zelda, a start in the air, a
 //! re-plan after the jump, hurtboxes not from a file).
