@@ -247,6 +247,10 @@ pub struct FighterKit {
     pub cut_rise: Vec<(u32, f32)>,
     /// `plan::Kit::aerial_rise`, from the move line's `aerial_rise` (comma separated): empty for none.
     pub aerial_rise: Vec<f32>,
+    /// The move line's `run_start`, `run_hold` and `run_lerp` (`plan::Kit::run_start`, milestone 3).
+    pub run_start: Vec<f32>,
+    pub run_hold: f32,
+    pub run_lerp: f32,
     /// `plan::DoubleAnim`, from the move line: `double_up`, `double_along` and `double_root` (forward; `_back` for the back one,
     /// comma separated), `double_lift=1` and `double_air_vy` (SSBU Reversing Agent `.lab/partner/hurtfiles/gen_jumps.py`).
     pub double_up: [Vec<f32>; 2],
@@ -297,7 +301,7 @@ pub struct Movement {
     /// The fast fall's speed (`dive`, its fighter_param dive_speed_y), if the move line has it.
     pub dive_speed: Option<f32>,
     /// Milestone 3's ground timings (`plan::Kit::dash_run` and on), when the move line has them: `dash_run`, `turn_dash_run`,
-    /// `dash_len`, `turn_dash_len`, `turn_len`, `dash_brake`, `dash_brake_from`.
+    /// `dash_len`, `turn_dash_len`, `turn_len`, `dash_brake`, `dash_brake_from`, `turn_dash_lag`.
     pub ground: GroundTimes,
 }
 
@@ -311,6 +315,9 @@ pub struct GroundTimes {
     pub turn_len: Option<u32>,
     pub dash_brake: Option<f32>,
     pub dash_brake_from: Option<u32>,
+    /// Frames a dash back stands still before it moves (`plan::Kit::turn_dash_lag`): its game_turndash turns
+    /// FIGHTER_STATUS_DASH_FLAG_TURN_DASH on on the frame after (most on frame 3; Dark Samus's on 2).
+    pub turn_dash_lag: Option<u32>,
 }
 
 /// The stick a turn is made with, as a fraction of full (the mod's 60 of 127).
@@ -390,6 +397,9 @@ impl FighterKit {
             movement: None,
             cut_rise: Vec::new(),
             aerial_rise: Vec::new(),
+            run_start: Vec::new(),
+            run_hold: 0.0,
+            run_lerp: 0.0,
             double_up: Default::default(),
             double_along: Default::default(),
             double_root: Default::default(),
@@ -445,6 +455,7 @@ impl FighterKit {
                             turn_len: number(rest, "turn_len").ok(),
                             dash_brake: number(rest, "dash_brake").ok(),
                             dash_brake_from: number(rest, "dash_brake_from").ok(),
+                            turn_dash_lag: number(rest, "turn_dash_lag").ok(),
                         },
                     });
                     let list = |key: &str| -> Result<Vec<f32>, String> {
@@ -454,6 +465,9 @@ impl FighterKit {
                         }
                     };
                     kit.aerial_rise = list("aerial_rise")?;
+                    kit.run_start = list("run_start")?;
+                    kit.run_hold = number::<f32>(rest, "run_hold").unwrap_or(0.0);
+                    kit.run_lerp = number::<f32>(rest, "run_lerp").unwrap_or(0.0);
                     kit.double_up = [list("double_up")?, list("double_up_back")?];
                     kit.double_along = [list("double_along")?, list("double_along_back")?];
                     kit.double_root = [list("double_root")?, list("double_root_back")?];
@@ -574,9 +588,13 @@ impl FighterKit {
                 turn_len: m.ground.turn_len.unwrap_or(rest.turn_len),
                 dash_brake: m.ground.dash_brake.unwrap_or(m.ground_brake),
                 dash_brake_from: m.ground.dash_brake_from.unwrap_or(0),
+                turn_dash_lag: m.ground.turn_dash_lag.unwrap_or(rest.turn_dash_lag),
                 // A move line without it: no fast fall, rather than `rest`'s.
                 dive_speed: m.dive_speed.unwrap_or(0.0),
                 aerial_rise: &self.aerial_rise,
+                run_start: &self.run_start,
+                run_hold: self.run_hold,
+                run_lerp: self.run_lerp,
                 double_anim: DoubleAnim {
                     up: [&self.double_up[0], &self.double_up[1]],
                     along: [&self.double_along[0], &self.double_along[1]],
@@ -771,18 +789,19 @@ box dair f=9 id=0 x=0 y=0 to=0,0 r=5 dmg=2 ang=270 kbg=100 fkb=0 bkb=20 send=pos
         // Sonic's (cast_ground_move.py, milestone 3): his dash brakes at twice his ground_brake.
         let line = "move jump_squat=4 double_speed=0.9 double_accel=0.065 drift_accel=0.065 drift_max=0.96 drift_brake=0.005 \
                     ground_brake=0.138 jump_keeps=0.7 dash_speed=2.31 run_speed=3.85 run_accel=0.209";
-        let with = format!("{line} dash_run=10 turn_dash_run=12 dash_len=37 turn_dash_len=39 turn_len=11 dash_brake=0.276                             dash_brake_from=15");
+        let with = format!("{line} dash_run=10 turn_dash_run=12 dash_len=37 turn_dash_len=39 turn_len=11 dash_brake=0.276                             dash_brake_from=15 turn_dash_lag=1 run_start=3,3.0185,3.0365 run_hold=3.1 run_lerp=0.0217");
         let base = include_str!("../kits/generated/zelda.kit");
         let swap = |m: &str| base.lines().map(|l| if l.starts_with("move ") { m } else { l }).collect::<Vec<_>>().join("\n");
         let k = FighterKit::parse(&swap(&with)).unwrap();
         let kit = k.kit(k.attack(&k.hits[0]), &crate::zelda::ZELDA_KIT);
         assert_eq!((kit.dash_run, kit.turn_dash_run, kit.dash_len, kit.turn_dash_len, kit.turn_len), (10, 12, 37, 39, 11));
-        assert_eq!((kit.dash_brake, kit.dash_brake_from), (0.276, 15));
+        assert_eq!((kit.dash_brake, kit.dash_brake_from, kit.turn_dash_lag), (0.276, 15, 1));
+        assert_eq!((kit.run_start, kit.run_hold, kit.run_lerp), (&[3.0, 3.0185, 3.0365][..], 3.1, 0.0217));
         // Without them: Zelda's timings, and the let-go dash brakes at the fighter's own ground_brake.
         let k = FighterKit::parse(&swap(line)).unwrap();
         let kit = k.kit(k.attack(&k.hits[0]), &crate::zelda::ZELDA_KIT);
         assert_eq!((kit.dash_run, kit.dash_len, kit.turn_len), (15, 37, 11));
-        assert_eq!(kit.dash_brake, 0.138);
+        assert_eq!((kit.dash_brake, kit.turn_dash_lag), (0.138, 2));
     }
 
     #[test]

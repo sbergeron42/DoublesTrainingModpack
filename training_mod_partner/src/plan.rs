@@ -388,6 +388,12 @@ pub struct Kit<'a> {
     pub turn_len: u32,
     pub dash_brake: f32,
     pub dash_brake_from: u32,
+    /// A run that isn't `held_run_step`'s (milestone 3, from the fighter's ground capture: `ground_path`): its speeds on its first
+    /// frames (empty: the step's), then the speed it holds (`run_hold`; 0: the table's last), or Sonic's climb from there, the share
+    /// of the way to `run_speed` it closes each frame (`run_lerp`; 0: none).
+    pub run_start: &'a [f32],
+    pub run_hold: f32,
+    pub run_lerp: f32,
     /// Fast fall (`with_fast_fall`): the speed it falls at once it fast falls, its fighter_param dive_speed_y (1.6 times its fall
     /// speed), or 0 for none: not planned, or already fast falling.
     pub dive_speed: f32,
@@ -851,6 +857,10 @@ pub fn held_run_step(kit: &Kit, speed: f32) -> f32 {
     }
 }
 
+/// A held dash's speed stops climbing here: Sonic's went 2.31, then 2.519, 2.728, 2.937 and 3.0 (his run_accel 0.209), the only
+/// fighter whose run is faster (his 3.85; ground captures, 2026-11-18).
+pub const DASH_SPEED_CAP: f32 = 3.0;
+
 /// What a partner moving along the ground is doing on one frame of a `ground_path` (milestone 3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ground {
@@ -889,13 +899,16 @@ pub struct GroundFrame {
 ///   frames (`turn_dash_len` for a dash back), then stands, sliding on by `ground_brake` a frame;
 /// - a run let go brakes (`Ground::RunBrake`): `ground_brake` a frame (common.prc run_brake_brake_mul 1) down to 0. It stays in its
 ///   brake for 20 to 35 frames in all, which isn't modelled: the path keeps it braking.
-/// Not modelled: Jigglypuff's run moves 0.62 less, then 0.29 more on its first frames than its run speed (the same in all over 5
-/// frames), Little Mac runs at 2.498 (his run_speed_max is 2.464), and Sonic's held dash stops at 3.0 and his run climbs slowly
-/// from there toward 3.85.
+/// - a held dash's speed stops climbing at `DASH_SPEED_CAP`;
+/// - a run whose speeds aren't the step's has them in `run_start` (its captured run, then `run_hold`: Jigglypuff's moves 0.62 less,
+///   then 0.29 more than her run speed, the same in all over 5 frames; Luigi starts at 2.068, then runs at 1.6256 against his
+///   run_speed_max of 1.65; Little Mac at 2.4983 against 2.464), and Sonic's climbs from 3.0 toward his 3.85 by `run_lerp`
+///   (0.0217) a frame after a bump on its first frames, to 0.0002. Luigi's brake starts from 1.627, 0.0014 over the run's speed:
+///   not modelled.
 pub fn ground_path(kit: &Kit, x: f32, way: f32, back: bool, hold: u32, frames: u32) -> Vec<GroundFrame> {
     let lag = if back { kit.turn_dash_lag as i64 } else { 0 };
     let (run_from, dash_len) = if back { (kit.turn_dash_run, kit.turn_dash_len) } else { (kit.dash_run, kit.dash_len) };
-    let (mut x, mut speed, mut state) = (x, 0.0f32, Ground::Wait);
+    let (mut x, mut speed, mut state, mut ran) = (x, 0.0f32, Ground::Wait, 0usize);
     let mut out = Vec::with_capacity(frames as usize);
     for t in 0..frames as i64 {
         let held = t <= hold as i64 + 1;
@@ -915,7 +928,17 @@ pub fn ground_path(kit: &Kit, x: f32, way: f32, back: bool, hold: u32, frames: u
             Ground::Dash { .. } if moving < 2 => 0.0,
             Ground::Dash { .. } if moving == 2 => kit.dash_speed,
             Ground::Dash { .. } if moving <= 2 + kit.dash_holds as i64 => speed,
-            Ground::Dash { let_go: false, .. } | Ground::Run => held_run_step(kit, speed),
+            Ground::Dash { let_go: false, .. } => held_run_step(kit, speed).min(DASH_SPEED_CAP),
+            Ground::Run => {
+                ran += 1;
+                match kit.run_start.get(ran - 1) {
+                    Some(&v) => v,
+                    None if kit.run_lerp > 0.0 => speed + (kit.run_speed - speed) * kit.run_lerp,
+                    None if kit.run_hold > 0.0 => kit.run_hold,
+                    None if !kit.run_start.is_empty() => speed,
+                    None => held_run_step(kit, speed),
+                }
+            }
             Ground::Dash { n, let_go: true } => {
                 (speed - if n >= kit.dash_brake_from { kit.dash_brake } else { kit.ground_brake }).max(0.0)
             }
@@ -2787,6 +2810,46 @@ mod tests {
             ..kit()
         };
         close(&from_dash(&ground_path(&sonic, 0.0, 1.0, false, 3, 22)).0, &want);
+    }
+
+    #[test]
+    fn a_run_follows_its_captured_start_and_sonics_climbs() {
+        // Luigi's gm_dash_20 (ground capture, 2026-11-18): his dash, then the run at 2.068 and 1.6256 a frame.
+        let luigi = Kit {
+            dash_speed: 1.815,
+            run_speed: 1.65,
+            run_accel: 0.1305,
+            ground_brake: 0.096,
+            dash_brake: 0.096,
+            dash_run: 10,
+            run_start: &[2.068, 1.6256],
+            ..kit()
+        };
+        let want = [1.815, 1.815, 1.815, 1.815, 1.815, 1.815, 1.719, 1.65, 1.65, 1.65, 2.068, 1.6256, 1.6256, 1.6256, 1.6256, 1.6256,
+                    1.6256, 1.6256, 1.6256, 1.6256];
+        let (speeds, _) = from_dash(&ground_path(&luigi, 0.0, 1.0, false, 20, 24));
+        close(&speeds, &want);
+        // His brake then loses 0.096 a frame, from 1.627 in the capture (1.531, 1.435): 0.0014 more than the run's 1.6256.
+        assert!((speeds[20] - 1.531).abs() < 2e-3 && (speeds[20] - speeds[21] - 0.096).abs() < 1e-4, "{speeds:?}");
+        // Sonic's gm_run_back_40: his dash stops at 3.0, his run bumps, then closes 0.0217 of the way to 3.85 a frame.
+        let sonic = Kit {
+            dash_speed: 2.31,
+            run_speed: 3.85,
+            run_accel: 0.209,
+            ground_brake: 0.138,
+            dash_run: 10,
+            turn_dash_run: 12,
+            run_start: &[3.0185, 3.0365, 3.065, 3.0606, 3.0884],
+            run_lerp: 0.0217,
+            ..kit()
+        };
+        let path = ground_path(&sonic, 0.0, 1.0, true, 40, 37);
+        let run: Vec<f32> = path.iter().filter(|f| f.state == Ground::Run).map(|f| f.speed).collect();
+        let want = [3.0185, 3.0365, 3.065, 3.0606, 3.0884, 3.1049, 3.1211, 3.1369, 3.1524, 3.1675, 3.1824, 3.1969, 3.211, 3.2249,
+                    3.2385, 3.2518, 3.2648, 3.2775, 3.2899, 3.3021];
+        close(&run, &want);
+        let dash: Vec<f32> = path.iter().filter(|f| matches!(f.state, Ground::Dash { .. })).map(|f| f.speed).collect();
+        assert_eq!(dash.last(), Some(&3.0), "{dash:?}");
     }
 
     #[test]
