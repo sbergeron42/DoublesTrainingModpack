@@ -95,7 +95,7 @@ impl Aerial {
         }
     }
 
-    fn parse(s: &str) -> Option<Aerial> {
+    pub fn parse(s: &str) -> Option<Aerial> {
         AERIALS.iter().copied().find(|a| a.name() == s)
     }
 

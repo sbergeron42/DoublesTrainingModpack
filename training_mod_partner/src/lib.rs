@@ -1,6 +1,7 @@
 //! The practice partner's prediction and planning, as plain functions with no game calls, so host tests can replay
 //! flights logged on the Switch (`tests/`). The mod reads the game and calls these (`src/training/partner/`).
 
+pub mod hits;
 pub mod hurtdata;
 pub mod kit;
 pub mod knockback;
