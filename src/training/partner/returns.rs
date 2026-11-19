@@ -150,7 +150,7 @@ const FLOOR_PROBE: f32 = 6.0;
 // an early attack cuts the hop's rise) is hers from `zelda.rs`.
 static ZELDA_FILE_KIT: Lazy<FighterKit> = Lazy::new(|| {
     // Her ground attacks (milestone 3) from the game's files, after her captured aerials.
-    let text = format!("{}{}", kit_file("zelda").unwrap_or_default(), ground_kit_file(20));
+    let text = format!("{}{}", kit_file("zelda").unwrap_or_default(), ground_kit_file(17));
     FighterKit::parse(&text).expect("the partner's kit file reads")
 });
 /// Each other fighter kind's kit, read the first time it's asked for (None: no kit file, or one with no moves). Built in for Mario,
@@ -2948,7 +2948,31 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
         _ => String::new(),
     };
     let sent_y = r.hit_sent.map(|(_, y)| y).or(r.sent_y);
-    let wrong_way_sent = hit.split && sent_y.map_or(false, |sy| (sy < 0.0) != (hit.sends == Sends::Down));
+    // A split hit (its boxes of one damage told apart by angle, `kit::ANGLE_APART`): the launch read in the hitlag is nearer
+    // another box's angle than any of its own. Unread, by the way it went up or down.
+    let wrong_way_sent = hit.split
+        && match r.hit_sent {
+            Some((sx, sy)) if sx != 0.0 || sy != 0.0 => {
+                // Its angle above level, and the side of the facing it went to.
+                let read = sy.atan2(sx.abs()).to_degrees();
+                let side = if sx * r.taken_lr >= 0.0 { 1 } else { -1 };
+                let kit = partner_kit();
+                let near = |own: bool| {
+                    kit.ground_boxes
+                        .iter()
+                        .filter(|b| b.mv == hit.mv && b.hits_air() && !b.holds())
+                        .filter(|b| r.attack.chosen.binary_search(&(b.hitbox.frame, b.hitbox.id)).is_ok() == own)
+                        .filter(|b| b.hitbox.damage >= hit.damage.0 && b.hitbox.damage <= hit.damage.1)
+                        .filter_map(|b| {
+                            let e = b.elevation()?;
+                            Some(if b.side().map_or(false, |s| s != side) { f32::MAX } else { (e - read).abs() })
+                        })
+                        .fold(f32::MAX, f32::min)
+                };
+                near(false) < near(true)
+            }
+            _ => sent_y.map_or(false, |sy| (sy < 0.0) != (hit.sends == Sends::Down)),
+        };
     let (result, message) = if let Some((_, dealt)) = r.hit {
         if dealt < r.attack.wanted_from || dealt >= r.attack.wanted_below || wrong_way_sent {
             ("wrong_hitbox", format!("Wrong hitbox: another box of the {}", hit.mv.name()))

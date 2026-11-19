@@ -1144,8 +1144,12 @@ pub fn ground_attack_path(kit: &Kit, m: &GroundMotion, lr: f32, x1: f32, v1: f32
 
 /// The dash frame from which a tilt input in a dash let go brings out the tilt: common.prc dash_enable_attack_frame (13) + 1.
 pub const DASH_TILT_FROM: u32 = 14;
-/// The last dash frame a smash input brings out the forward smash on (common.prc dash_s4_frame 6: on its frame 6, a dash attack).
-pub const DASH_SMASH_TO: u32 = 5;
+/// The last dash frame a smash input brings out the forward smash on (common.prc dash_s4_frame 6). The ground captures pressed it on
+/// the input frames t = 2 and 6 (dash frames 1 and 5): a forward smash, then a dash attack. The PC lane's audit pair (m3audit,
+/// 2026-11-19) pressed it on dash frame 5 for a planned forward smash and got the dash attack (status 41), and a dash attack pressed
+/// with the stick held on dash frame 1 came out a forward smash (status 45): the window is t < 6, dash frames 1 to 4, and in it a
+/// held stick with A is the smash (`plan_ground` keeps a held dash attack out of it).
+pub const DASH_SMASH_TO: u32 = 4;
 
 /// What an attack input on a frame in `state` brings out. In the captures, for all 12 fighters:
 /// - standing: everything;
@@ -1310,6 +1314,11 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
             let path = ground_path(kit, x, way, back, u32::MAX / 2, GROUND_MAX_HOLD + 3);
             for press in 2..=GROUND_MAX_HOLD {
                 let Some(f) = path.get(press as usize + 2) else { break };
+                // A held stick with A in the forward smash's window is the smash, not the dash attack.
+                let smash_window = matches!(path[press as usize].state, Ground::Dash { n, .. } if n <= DASH_SMASH_TO);
+                if m.kind == GroundKind::DashAttack && smash_window {
+                    continue;
+                }
                 if ground_starts(path[press as usize].state).allows(m.kind) && inside(f.x) {
                     attack(GroundPlan { hold: press + 1, press, ..dashed }, f.x, way * f.speed);
                 }

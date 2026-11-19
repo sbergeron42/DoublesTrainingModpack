@@ -26,7 +26,7 @@ fn the_built_in_kits_read_their_ground_moves() {
         assert!(k.ground_hits_of(GroundMove::Ftilt).count() > 0, "{}", k.name);
     }
     // Zelda's go with her captured kit.
-    let zelda = FighterKit::parse(&format!("{}{}", kit_file("zelda").unwrap(), ground_kit_file(20))).unwrap();
+    let zelda = FighterKit::parse(&format!("{}{}", kit_file("zelda").unwrap(), ground_kit_file(17))).unwrap();
     assert!(zelda.ground_planned(GroundMove::Usmash));
     assert!(zelda.ground_hits_of(GroundMove::Dtilt).count() > 0);
 }
@@ -166,6 +166,7 @@ fn sd_kits_read_with_their_ground_lines() {
     let m2 = std::env::var("KIT_DIR_M2").ok();
     let (mut kits, mut planned, mut hits) = (0, 0, 0);
     let mut none: Vec<String> = Vec::new();
+    let mut no_hit: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
     for e in std::fs::read_dir(&dir).unwrap() {
         let p = e.unwrap().path();
         if p.extension().map_or(true, |x| x != "kit") {
@@ -183,6 +184,22 @@ fn sd_kits_read_with_their_ground_lines() {
         if n == 0 {
             none.push(k.name.clone());
         }
+        for g in GROUND_MOVES.iter().filter(|g| k.ground_planned(**g)) {
+            if k.ground_hits_of(*g).count() == 0 {
+                let why = k.ground_skipped.iter().filter(|(m, _)| m == g).map(|(_, w)| w.as_str()).collect::<Vec<_>>();
+                let kind = if why.iter().any(|w| w.contains("does as much")) {
+                    "same damage"
+                } else if why.iter().any(|w| w.contains("not planned yet")) {
+                    "a way not planned"
+                } else {
+                    "only holds"
+                };
+                *no_hit.entry(kind).or_insert(0) += 1;
+                if std::env::var("SHOW").is_ok() {
+                    println!("{} {}: {kind}: {:?}", k.name, g.name(), why);
+                }
+            }
+        }
     }
-    println!("{kits} kits: {planned} ground moves planned ({hits} hits); none planned for {none:?}");
+    println!("{kits} kits: {planned} ground moves planned ({hits} hits); none planned for {none:?}; planned moves with no hit: {no_hit:?}");
 }

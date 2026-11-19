@@ -42,13 +42,13 @@ pub const GENERATED_KIT_FILES: [(i32, &str, &str); 4] = [
 
 /// Milestone 3's ground lines of the built-in kits, by fighter kind: the ground kit (`.gkit`: `gbox`, `groot`, `skipped`; SSBU
 /// Reversing Agent `.lab/partner/hurtfiles/cast_ground.py`) and how its attacks move it (`.gatk`: `gmotion`, `gcheck`, `gstart`;
-/// `gm_attack.py`). Zelda's (kind 20) go with her captured kit (`KIT_FILES`). On the SD card a kit file carries its own.
+/// `gm_attack.py`). Zelda's (kind 17) go with her captured kit (`KIT_FILES`). On the SD card a kit file carries its own.
 pub const GROUND_KIT_FILES: [(i32, &str, &str); 5] = [
     (0, include_str!("../kits/generated/mario.gkit"), include_str!("../kits/generated/mario.gatk")),
     (6, include_str!("../kits/generated/kirby.gkit"), include_str!("../kits/generated/kirby.gatk")),
     (7, include_str!("../kits/generated/fox.gkit"), include_str!("../kits/generated/fox.gatk")),
     (13, include_str!("../kits/generated/peach.gkit"), include_str!("../kits/generated/peach.gatk")),
-    (20, include_str!("../kits/generated/zelda.gkit"), include_str!("../kits/generated/zelda.gatk")),
+    (17, include_str!("../kits/generated/zelda.gkit"), include_str!("../kits/generated/zelda.gatk")),
 ];
 
 /// A built-in kit's ground lines by fighter kind, or none.
@@ -370,6 +370,34 @@ impl BoxData {
         }
     }
 
+    /// Its launch's angle above level (negative: below), whichever side it sends to: a target in the air takes the Sakurai angle as
+    /// 45. None for an autolink angle.
+    pub fn elevation(&self) -> Option<f32> {
+        let a = if self.angle == SAKURAI { 45 } else { self.angle };
+        if a >= 360 {
+            return None;
+        }
+        let r = (a as f32).to_radians();
+        Some(r.sin().asin().to_degrees())
+    }
+
+    /// Which side of the attacker's facing it sends to: 1 along it (`Sends::Ahead`), -1 against it (`Sends::Behind`), None for a
+    /// side the target's place decides, or none.
+    pub fn side(&self) -> Option<i8> {
+        match self.sends()? {
+            Sends::Ahead => Some(1),
+            Sends::Behind => Some(-1),
+            _ => None,
+        }
+    }
+
+    /// Whether the launch read in the hit's hitlag tells this box from `other`: their angles above level differ by more than
+    /// `ANGLE_APART`, or they send to opposite sides of the facing (a down smash's front and back boxes).
+    pub fn told_apart(&self, other: &BoxData) -> bool {
+        let (Some(a), Some(b)) = (self.elevation(), other.elevation()) else { return false };
+        (a - b).abs() > ANGLE_APART || matches!((self.side(), other.side()), (Some(x), Some(y)) if x != y)
+    }
+
     /// Whether it sends the target down (true) or up (false) whatever the target's DI, so the way it goes after the hit tells this
     /// box from one that sends the other way. None near level, or for a way the planner doesn't check. Down is within
     /// `UP_DOWN_WITHIN` of straight down; up is its angle above level (the send mode only mirrors it) by `UP_DOWN_CLEAR` more than
@@ -384,6 +412,11 @@ impl BoxData {
         (a > clear && a < 180.0 - clear).then_some(false)
     }
 }
+
+/// Boxes of one damage whose launch angles above or below level (`BoxData::elevation`) differ by more than this are told apart by
+/// the launch read in the hit's hitlag (`hit_sent`: the box's own angle, before DI; Captain Falcon's meteor read -90 and his leg box
+/// 40, 2026-11-19).
+pub const ANGLE_APART: f32 = 10.0;
 
 /// An up-sending box is told from a meteor by the way the target goes if it's this many degrees above level more than DI can turn
 /// it (`KitBox::vertical`): every launch then has a clear sign.
@@ -468,7 +501,10 @@ impl Tier {
 /// left out, and for split hits (`Hit::split`) each way's launching boxes by frame and id, sorted. `dealt`: the shares of a box's
 /// damage it may deal (fresh, and from a short hop for an aerial), which must stay on the box's own side of its tier's range for the
 /// hit to be `dealt_clear`.
-fn tiers(air: &[&BoxData], dealt: &[f32]) -> (Vec<Tier>, Vec<String>, Vec<(Sends, Vec<(u32, u32)>)>) {
+/// `by_angle`: boxes of the same damage are told apart by their launch angles (`BoxData::elevation`, `ANGLE_APART`), as read in the
+/// hit's hitlag (`hit_sent`), not only up from down (`BoxData::vertical`): a ground attack's (milestone 3). The aerials keep
+/// milestone 2's rule.
+fn tiers(air: &[&BoxData], dealt: &[f32], by_angle: bool) -> (Vec<Tier>, Vec<String>, Vec<(Sends, Vec<(u32, u32)>)>) {
     const WAYS: [Sends; 5] = [Sends::Ahead, Sends::Behind, Sends::Away, Sends::Up, Sends::Down];
     let (mut out, mut skipped, mut chosen) = (Vec::new(), Vec::new(), Vec::<(Sends, Vec<(u32, u32)>)>::new());
     let launching: Vec<&BoxData> = air.iter().copied().filter(|b| !b.holds()).collect();
@@ -494,8 +530,13 @@ fn tiers(air: &[&BoxData], dealt: &[f32]) -> (Vec<Tier>, Vec<String>, Vec<(Sends
             // Boxes that do as much and send another way: a split hit if the way the target goes tells them apart, every one of its
             // own sending down and every other up, or the other way round (`Hit::split`).
             let down = way == Sends::Down;
-            let told_apart = air.iter().filter(|b| mine(b)).all(|b| b.vertical() == Some(down))
-                && clash.iter().all(|b| !b.holds() && b.vertical() == Some(!down));
+            let told_apart = if by_angle {
+                let own: Vec<&BoxData> = air.iter().copied().filter(|b| mine(b)).collect();
+                clash.iter().all(|c| !c.holds() && own.iter().all(|o| o.told_apart(c)))
+            } else {
+                air.iter().filter(|b| mine(b)).all(|b| b.vertical() == Some(down))
+                    && clash.iter().all(|b| !b.holds() && b.vertical() == Some(!down))
+            };
             if let Some(b) = clash.iter().find(|_| !told_apart) {
                 skipped.push(format!("{way:?} {lo}-{hi}%: box {} on frame {} does as much and isn't one of them", b.hitbox.id, b.hitbox.frame));
                 continue;
@@ -1092,14 +1133,14 @@ impl FighterKit {
     fn work_out_hits(&mut self) {
         for a in AERIALS {
             let air: Vec<&BoxData> = self.boxes.iter().filter(|b| b.aerial == a && b.in_air()).map(|b| &b.data).collect();
-            let (found, skipped, chosen) = tiers(&air, &[FRESH_DAMAGE, FRESH_DAMAGE * SHORT_HOP_DAMAGE]);
+            let (found, skipped, chosen) = tiers(&air, &[FRESH_DAMAGE, FRESH_DAMAGE * SHORT_HOP_DAMAGE], false);
             self.hits.extend(found.iter().map(|t| Hit::from(a, t)));
             self.skipped.extend(skipped.into_iter().map(|why| (a, why)));
             self.chosen.extend(chosen.into_iter().map(|(way, own)| (a, way, own)));
         }
         for g in GROUND_MOVES {
             let air: Vec<&BoxData> = self.ground_boxes.iter().filter(|b| b.mv == g && b.hits_air()).map(|b| &b.data).collect();
-            let (found, skipped, chosen) = tiers(&air, &[FRESH_DAMAGE]);
+            let (found, skipped, chosen) = tiers(&air, &[FRESH_DAMAGE], true);
             self.ground_hits.extend(found.iter().map(|t| GroundHit {
                 mv: g,
                 sends: t.sends,
