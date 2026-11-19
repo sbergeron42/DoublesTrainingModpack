@@ -1550,6 +1550,9 @@ fn parse_rep(line: &str) -> Option<ListRep> {
                     "bair" => PartnerMove::BACK_AIR,
                     "uair" => PartnerMove::UP_AIR,
                     "dair" => PartnerMove::DOWN_AIR,
+                    "dair_meteor" => PartnerMove::DAIR_METEOR,
+                    "fair_sweet" => PartnerMove::FAIR_SWEET_SPOT,
+                    "bair_sweet" => PartnerMove::BAIR_SWEET_SPOT,
                     _ => return None,
                 }
             }

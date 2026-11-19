@@ -244,7 +244,7 @@ fn partner_air_jostle(motion: u64) -> &'static [[f32; 4]] {
         .map_or(&[], |(_, t)| k.jostle_table(t))
 }
 // Before a rep's move is chosen.
-const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[] };
+const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
 const NO_HIT: Hit = Hit {
     aerial: Aerial::Fair,
     sends: Sends::Ahead,
@@ -254,6 +254,7 @@ const NO_HIT: Hit = Hit {
     wanted_from: 0.0,
     wanted_below: f32::MAX,
     dealt_clear: true,
+    split: false,
 };
 
 /// The planner's kit from the partner's kit file, before the rep's move and jumps are set.
@@ -424,6 +425,10 @@ struct Rep {
     stopped_since_hit: bool,
     sent_x: Option<f32>,
     sent_y: Option<f32>,
+    /// The return's launch as the hit set it, read in its hitlag: before the DI and before the target meets the floor. A meteor
+    /// on a target near the floor bounces it straight up within a frame or two of the hitlag, so `sent_x`/`sent_y` read then
+    /// gave 140 of Captain Falcon's 141 down-air meteors on the PC as sending up (split test, 2026-11-19).
+    hit_sent: Option<(f32, f32)>,
     predict_us: u32,
     plan_us: u32,
     replan_us: u32,
@@ -568,6 +573,7 @@ impl Rep {
             stopped_since_hit: false,
             sent_x: None,
             sent_y: None,
+            hit_sent: None,
             predict_us: 0,
             plan_us: 0,
             replan_us: 0,
@@ -1014,6 +1020,10 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
         hurt::remember(boma, &mut r.scratch);
     }
     if let Some((hit_frame, _)) = r.hit {
+        // The launch the hit set, in its hitlag (`hit_sent`).
+        if r.hit_sent.is_none() && stopped && now > hit_frame && (launch_x != 0.0 || launch_y != 0.0) {
+            r.hit_sent = Some((launch_x, launch_y));
+        }
         // Which way the return sent it: its launch once final, after the hitlag.
         r.stopped_since_hit |= stopped && now > hit_frame;
         if r.sent_x.is_none() && r.stopped_since_hit && launched && was_launched {
@@ -1109,12 +1119,16 @@ fn outcome(r: &mut Rep) -> (&'static str, String) {
         (Some(input), Some(s)) => format!(" (+{}f)", input as i64 - s as i64),
         _ => String::new(),
     };
+    // A split hit's damage is another way's too: which landed is the way the hit launched the target (`Hit::split`), down for one
+    // that sends down: in its hitlag (`hit_sent`), else after it. Its launch unread (the rep over first), it goes by the damage alone.
+    let sent_y = r.hit_sent.map(|(_, y)| y).or(r.sent_y);
+    let wrong_way_sent = r.chosen.split && sent_y.map_or(false, |sy| (sy < 0.0) != (r.chosen.sends == Sends::Down));
     let (result, message) = if let Some((_, dealt)) = r.hit {
-        if dealt < r.attack.wanted_from || dealt >= r.attack.wanted_below {
+        if dealt < r.attack.wanted_from || dealt >= r.attack.wanted_below || wrong_way_sent {
             ("wrong_hitbox", format!("Wrong hitbox: {}", other_boxes(&r.chosen)))
         } else {
             let way = match r.attack.sends {
-                Sends::Up | Sends::Down => match r.sent_y {
+                Sends::Up | Sends::Down => match sent_y {
                     Some(sy) if sy > 0.0 => ", up",
                     Some(_) => ", down",
                     None => "",
@@ -1715,6 +1729,12 @@ fn strongest(aerial: Aerial) -> Option<Hit> {
     partner_kit().hits_of(aerial).copied().max_by(|a, b| a.damage.1.total_cmp(&b.damage.1))
 }
 
+/// The strongest of an aerial's moves that sends down: Zelda's down-air meteor, or a split one (`Hit::split`: Captain Falcon's, as
+/// much as his leg box). Before, its strongest move by damage: Zelda's meteor, but a tie with a split one's other boxes.
+fn meteor(aerial: Aerial) -> Option<Hit> {
+    partner_kit().hits_of(aerial).copied().filter(|h| h.sends == Sends::Down).max_by(|a, b| a.damage.1.total_cmp(&b.damage.1))
+}
+
 /// The move a rep starts with, until the row's is chosen: the forward air's late hit (a kit with no moves is never used).
 fn fallback_hit() -> Hit {
     weakest(Aerial::Fair).unwrap_or(partner_kit().hits[0])
@@ -1760,7 +1780,7 @@ fn choices(moves: PartnerMove, away: bool) -> [Option<(Hit, bool)>; CHOICES] {
         PartnerMove::NEUTRAL_AIR => asked(Aerial::Nair),
         PartnerMove::UP_AIR => asked(Aerial::Uair),
         PartnerMove::DOWN_AIR => asked(Aerial::Dair),
-        PartnerMove::DAIR_METEOR => two(with_turn(strongest(Aerial::Dair)), None),
+        PartnerMove::DAIR_METEOR => two(with_turn(meteor(Aerial::Dair)), None),
         _ if !partner_is_zelda() => auto_any(away),
         _ if away => two(with_turn(weakest(Aerial::Bair)), with_turn(weakest(Aerial::Fair))),
         _ => two(with_turn(weakest(Aerial::Fair)), None),
@@ -1782,12 +1802,7 @@ fn auto_any(away: bool) -> [Option<(Hit, bool)>; CHOICES] {
                 .filter(|h| matches!(h.sends, Sends::Ahead | Sends::Behind | Sends::Away))
                 .min_by(|x, y| x.damage.0.total_cmp(&y.damage.0))?;
             let hit = with_tiers_above(hit);
-            let first = kit
-                .air_boxes(a)
-                .iter()
-                .filter(|b| b.damage >= hit.wanted_from && b.damage < hit.wanted_below)
-                .map(|b| b.frame as u32)
-                .min()?;
+            let first = first_frame(&hit)?;
             Some((hit, turns(hit, away), first))
         })
         .collect();
@@ -1818,12 +1833,7 @@ fn any_of(aerial: Aerial, away: bool) -> [Option<(Hit, bool)>; CHOICES] {
         .filter_map(|way| {
             let hit = kit.hits_of(aerial).copied().filter(|h| h.sends == way).min_by(|x, y| x.damage.0.total_cmp(&y.damage.0))?;
             let hit = with_tiers_above(hit);
-            let first = kit
-                .air_boxes(aerial)
-                .iter()
-                .filter(|b| b.damage >= hit.wanted_from && b.damage < hit.wanted_below)
-                .map(|b| b.frame as u32)
-                .min()?;
+            let first = first_frame(&hit)?;
             let toward = matches!(way, Sends::Ahead | Sends::Behind | Sends::Away);
             Some((hit, turns(hit, away), toward, first))
         })
@@ -1845,7 +1855,8 @@ fn with_tiers_above(hit: Hit) -> Hit {
     tiers.sort_by(|x, y| x.wanted_from.total_cmp(&y.wanted_from));
     let mut out = hit;
     for t in tiers.iter().filter(|t| t.wanted_from >= hit.wanted_below) {
-        if (t.wanted_from - out.wanted_below).abs() > 1e-3 {
+        // A split tier is told by the way the target goes, which only holds for its own boxes (`Hit::split`).
+        if (t.wanted_from - out.wanted_below).abs() > 1e-3 || t.split != out.split {
             break;
         }
         out.wanted_below = t.wanted_below;
@@ -1853,6 +1864,13 @@ fn with_tiers_above(hit: Hit) -> Hit {
         out.dealt_clear = out.dealt_clear && t.dealt_clear;
     }
     out
+}
+
+/// The first frame a move's wanted boxes are up.
+fn first_frame(hit: &Hit) -> Option<u32> {
+    let kit = partner_kit();
+    let attack = kit.attack(hit);
+    kit.air_boxes(hit.aerial).iter().filter(|b| attack.wants(b)).map(|b| b.frame as u32).min()
 }
 
 /// The aerial the move is, for the attack input.
@@ -1894,6 +1912,10 @@ fn move_name(hit: &Hit) -> (&'static str, &'static str) {
         Aerial::Uair => [("uair", "Up air"), ("uair", "Late up air"), ("uair_sweet", "Up air sweet spot"), ("uair_meteor", "Up air meteor")],
         Aerial::Dair => [("dair", "Down air"), ("dair", "Late down air"), ("dair_sweet", "Down air sweet spot"), ("dair_meteor", "Down air meteor")],
     };
+    // A split hit (`Hit::split`): the meteor, or the aerial's other boxes, doing as much.
+    if hit.split {
+        return if hit.sends == Sends::Down { names[3] } else { names[0] };
+    }
     match rank(hit) {
         Rank::Only | Rank::Between => names[0],
         Rank::Late => names[1],
@@ -1905,6 +1927,9 @@ fn move_name(hit: &Hit) -> (&'static str, &'static str) {
 /// The boxes of the aerial it doesn't want, for the notice: what reached instead.
 fn other_boxes(hit: &Hit) -> &'static str {
     let holds = partner_kit().boxes.iter().any(|b| b.aerial == hit.aerial && b.in_air() && b.holds());
+    if hit.split {
+        return if hit.sends == Sends::Down { "a box that sends up" } else { "the meteor" };
+    }
     match rank(hit) {
         Rank::Strong => "the late hit",
         Rank::Late if strongest(hit.aerial).map_or(false, |s| s.sends == Sends::Down) => "the meteor",
@@ -2442,7 +2467,7 @@ pub fn detail() -> String {
         "mode=return planning={} start_x={:.3} stim={} react={} began={} move_start={} first_hitbox={} contact={} gate={} launch_final={} lands={} \
          first_input={} jump={} attack={} attack_seen={} jump_on={} run={} sling={} run_hold={} short={} double_on={} fast_fall_on={} jumps={} short_done={} double_done={} ff_done={} \
          stick={} attack_on={} hit_on={} hit_frame={} margin={:.3} robust={} deep={} miss={} \
-         last_miss={} last_stick={} last_attack_on={} replans={} blind={} hit={} dealt={:.2} sent_x={:.4} sent_y={:.4} p1_x={:.3} \
+         last_miss={} last_stick={} last_attack_on={} replans={} blind={} hit={} dealt={:.2} sent_x={:.4} sent_y={:.4} hit_sent={:.4},{:.4} p1_x={:.3} \
          target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} motion={:#x} shapes={}/{} shapes_from={} hit_shape={} \
          remembered={} predict_us={} plan_us={} replan_us={} cost_us={} cost_setup={} cost_outside={} cost_arcs={} cost_trials={} cost_skipped={} cost_checks={} \
          recost_us={} recost_arcs={} recost_trials={} recost_skipped={} recost_checks={} plan_tick={} replan_tick={} watch={} target_entry={} taken={} busy={} why={} decided_status={} \
@@ -2502,6 +2527,8 @@ pub fn detail() -> String {
         r.hit.map_or(0.0, |h| h.1),
         r.sent_x.unwrap_or(0.0),
         r.sent_y.unwrap_or(0.0),
+        r.hit_sent.map_or(0.0, |s| s.0),
+        r.hit_sent.map_or(0.0, |s| s.1),
         r.p1_x,
         r.target_x,
         opt(r.target_landed_at),

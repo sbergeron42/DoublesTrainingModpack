@@ -231,7 +231,25 @@ impl KitBox {
             _ => None,
         }
     }
+
+    /// Whether it sends the target down (true) or up (false) whatever the target's DI, so the way it goes after the hit tells this
+    /// box from one that sends the other way. None near level, or for a way the planner doesn't check. Down is within
+    /// `UP_DOWN_WITHIN` of straight down; up is its angle above level (the send mode only mirrors it) by `UP_DOWN_CLEAR` more than
+    /// DI turns a launch (`damage_fly_correction_max`, 9.74 degrees).
+    pub fn vertical(&self) -> Option<bool> {
+        let way = self.sends()?;
+        if way == Sends::Down {
+            return Some(true);
+        }
+        let a = if self.angle == SAKURAI { 45.0 } else { self.angle as f32 };
+        let clear = crate::knockback_data::COMMON.damage_fly_correction_max + UP_DOWN_CLEAR;
+        (a > clear && a < 180.0 - clear).then_some(false)
+    }
 }
+
+/// An up-sending box is told from a meteor by the way the target goes if it's this many degrees above level more than DI can turn
+/// it (`KitBox::vertical`): every launch then has a clear sign.
+const UP_DOWN_CLEAR: f32 = 10.0;
 
 /// One move the partner can return with: the launching boxes of one aerial that send one way, in one damage tier.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -250,6 +268,12 @@ pub struct Hit {
     /// The damage dealt by every box, fresh (`FRESH_DAMAGE`) and from a short hop as well (`SHORT_HOP_DAMAGE`), stays on the same side
     /// of that range as the box's own damage: the mod tells which box hit by the damage dealt.
     pub dealt_clear: bool,
+    /// Boxes of the aerial that send another way do damage in its range too, so the damage can't tell them apart: a meteor and boxes
+    /// that send up (`KitBox::vertical`). The planner wants only its own boxes (`FighterKit::attack` gives them as
+    /// `plan::Move::chosen`), and the mod tells which landed by the way the target went: down for a hit that sends down, up for the
+    /// rest. Captain Falcon's down air: 14% at 270 degrees on his foot, 14% at 361 on his leg. Before, the kit left both out
+    /// (`FighterKit::skipped`), with 18 other meteors of the cast (the user, 2026-11-19: Olimar's and Falcon's down airs).
+    pub split: bool,
 }
 
 impl Hit {
@@ -281,6 +305,9 @@ pub struct FighterKit {
     pub hits: Vec<Hit>,
     /// The launching boxes no move is made from, and why.
     pub skipped: Vec<(Aerial, String)>,
+    /// For an aerial with split hits (`Hit::split`), each way's launching boxes by frame and id, sorted: a split hit's
+    /// `plan::Move::chosen`.
+    chosen: Vec<(Aerial, Sends, Vec<(u32, u32)>)>,
     /// From the double jump: how far it rises on the frame after it shows, and how much less each frame after (`Kit::double_rise`,
     /// `Kit::air_gravity`). From the full hop: its fastest fall (`Kit::fall_cap`).
     pub double_rise: f32,
@@ -440,6 +467,7 @@ impl FighterKit {
             holds: Default::default(),
             hits: Vec::new(),
             skipped: Vec::new(),
+            chosen: Vec::new(),
             double_rise: 0.0,
             air_gravity: 0.0,
             fall_cap: 0.0,
@@ -599,7 +627,13 @@ impl FighterKit {
             root_up: up,
             root_along: along,
             holds: &self.holds[hit.aerial.index()],
+            chosen: if hit.split { self.chosen_of(hit.aerial, hit.sends) } else { &[] },
         }
+    }
+
+    /// An aerial's launching boxes that send `way`, if it has split hits (`Hit::split`); else none.
+    fn chosen_of(&self, aerial: Aerial, way: Sends) -> &[(u32, u32)] {
+        self.chosen.iter().find(|(a, w, _)| *a == aerial && *w == way).map_or(&[], |(_, _, c)| c.as_slice())
     }
 
     /// The hits of one aerial, by the way they send, then tier.
@@ -691,10 +725,24 @@ impl FighterKit {
                 let count = tiers.len() as u32;
                 for (tier, (lo, hi)) in tiers.into_iter().enumerate() {
                     let mine = |b: &KitBox| b.sends() == Some(way) && !b.holds() && b.hitbox.damage >= lo && b.hitbox.damage <= hi;
-                    if let Some(b) = air.iter().find(|b| !mine(b) && b.hitbox.damage >= lo && b.hitbox.damage <= hi) {
+                    let clash: Vec<&KitBox> = air.iter().copied().filter(|b| !mine(b) && b.hitbox.damage >= lo && b.hitbox.damage <= hi).collect();
+                    // Boxes that do as much and send another way: a split hit if the way the target goes tells them apart, every
+                    // one of its own sending down and every other up, or the other way round (`Hit::split`).
+                    let down = way == Sends::Down;
+                    let told_apart = air.iter().filter(|b| mine(b)).all(|b| b.vertical() == Some(down))
+                        && clash.iter().all(|b| !b.holds() && b.vertical() == Some(!down));
+                    if let Some(b) = clash.iter().find(|_| !told_apart) {
                         let why = format!("{way:?} {lo}-{hi}%: box {} on frame {} does as much and isn't one of them", b.hitbox.id, b.hitbox.frame);
                         self.skipped.push((a, why));
                         continue;
+                    }
+                    let split = !clash.is_empty();
+                    if split && self.chosen_of(a, way).is_empty() {
+                        let mut own: Vec<(u32, u32)> =
+                            launching.iter().filter(|b| b.sends() == Some(way)).map(|b| (b.hitbox.frame, b.hitbox.id)).collect();
+                        own.sort_unstable();
+                        own.dedup();
+                        self.chosen.push((a, way, own));
                     }
                     let below = air.iter().map(|b| b.hitbox.damage).filter(|d| *d < lo).fold(None, |m: Option<f32>, d| Some(m.map_or(d, |m| m.max(d))));
                     let above = air.iter().map(|b| b.hitbox.damage).filter(|d| *d > hi).fold(None, |m: Option<f32>, d| Some(m.map_or(d, |m| m.min(d))));
@@ -707,6 +755,7 @@ impl FighterKit {
                         wanted_from: below.map_or(0.0, |m| (m + lo) / 2.0),
                         wanted_below: above.map_or(f32::MAX, |m| (hi + m) / 2.0),
                         dealt_clear: true,
+                        split,
                     };
                     hit.dealt_clear = air.iter().all(|b| {
                         let d = b.hitbox.damage * FRESH_DAMAGE;
@@ -769,6 +818,33 @@ box dair f=9 id=0 x=0 y=0 to=0,0 r=5 dmg=2 ang=270 kbg=100 fkb=0 bkb=20 send=pos
         // Its autolink box holds: the planner's move knows it (`plan::Move::holds`).
         assert_eq!(k.attack(nair[0]).holds, [Hold { frame: 2, id: 0, fkb: 0.0, angle: 367, lr: Lr::Position }]);
         assert!(k.attack(fair[0]).holds.is_empty());
+    }
+
+    #[test]
+    fn a_meteor_and_a_box_sending_up_at_the_same_damage_are_two_hits() {
+        // Captain Falcon's down air as his kit has it: 14% at 270 on the foot (box 0), 14% at 361 on the leg (box 1), frames 16 to
+        // 18; and an up air whose 9% boxes send at 80 and 45, which DI can't tell apart.
+        let mut text = String::from(
+            "fighter t kind=97\nfull_hop 2 3.5 4.5 5 5 4.5 3.5 2 0.5\nshort_hop 1 1.5 1.5 1 0.5\n\
+             double_jump shows=2 status=12 2 3.5 5.5 7.25 8.75 10 11 11.75 12.25 12.5 12.5\n",
+        );
+        for f in 16..=18 {
+            text += &format!("box dair f={f} id=0 x=0 y=-4 to=0,0 r=4 dmg=14 ang=270 kbg=80 fkb=0 bkb=20 send=pos sit=0x3 status=54\n");
+            text += &format!("box dair f={f} id=1 x=1 y=1 to=0,0 r=4 dmg=14 ang=361 kbg=60 fkb=0 bkb=20 send=pos sit=0x3 status=54\n");
+        }
+        text += "box uair f=7 id=0 x=0 y=9 to=0,0 r=4 dmg=9 ang=80 kbg=80 fkb=0 bkb=30 send=pos sit=0x3 status=54\n";
+        text += "box uair f=7 id=1 x=3 y=8 to=0,0 r=4 dmg=9 ang=45 kbg=80 fkb=0 bkb=30 send=pos sit=0x3 status=54\n";
+        let k = FighterKit::parse(&text).unwrap();
+        let dair: Vec<&Hit> = k.hits_of(Aerial::Dair).collect();
+        assert_eq!(dair.iter().map(|h| (h.sends, h.split)).collect::<Vec<_>>(), [(Sends::Away, true), (Sends::Down, true)]);
+        let boxes = k.air_boxes(Aerial::Dair);
+        let wanted = |h: &Hit| boxes.iter().filter(|b| k.attack(h).wants(b)).map(|b| (b.frame, b.id)).collect::<Vec<_>>();
+        assert_eq!(wanted(dair[0]), [(16, 1), (17, 1), (18, 1)]);
+        assert_eq!(wanted(dair[1]), [(16, 0), (17, 0), (18, 0)]);
+        assert!(k.skipped.iter().all(|(a, _)| *a != Aerial::Dair), "{:?}", k.skipped);
+        // 80 and 45 both send up: left out as before.
+        assert_eq!(k.hits_of(Aerial::Uair).count(), 0);
+        assert!(k.skipped.iter().any(|(a, why)| *a == Aerial::Uair && why.contains("does as much")), "{:?}", k.skipped);
     }
 
     #[test]

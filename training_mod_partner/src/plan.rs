@@ -341,6 +341,11 @@ pub struct Move<'a> {
     /// (`attack_at`). 79 aerials of the cast have holds before their first launching box (SSBU Reversing Agent
     /// `.lab/partner/airs/runs/multi/survey.py`, 2026-11-19).
     pub holds: &'a [Hold],
+    /// The boxes it chooses, by frame and id, sorted: of the boxes in its damage range, only these are wanted. Empty, every box in
+    /// the range is. A meteor and a box that sends up can do the same damage (Captain Falcon's down air: 14% at 270 degrees on his
+    /// foot, 14% at 361 on his leg), so the range can't tell them apart (`kit::Hit::split`). The hit-choice plan's choice of boxes
+    /// (SSBU Reversing Agent docs/PARTNER_HIT_CHOICE.md, "The planner").
+    pub chosen: &'a [(u32, u32)],
 }
 
 /// A box that holds the target (`Move::holds`), by its frame and id, with what its launch needs besides the box: its fixed
@@ -356,7 +361,9 @@ pub struct Hold {
 
 impl Move<'_> {
     pub fn wants(&self, b: &Hitbox) -> bool {
-        b.damage >= self.wanted_from && b.damage < self.wanted_below
+        b.damage >= self.wanted_from
+            && b.damage < self.wanted_below
+            && (self.chosen.is_empty() || self.chosen.binary_search(&(b.frame, b.id)).is_ok())
     }
 
     /// The hold `b` is, if it's one the move doesn't want.
@@ -2863,7 +2870,7 @@ mod tests {
     ];
 
     fn around(sends: Sends) -> Kit<'static> {
-        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends, root_up: &[], root_along: &[], holds: &[] };
+        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
         Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) }
     }
 
@@ -2901,7 +2908,7 @@ mod tests {
             Hitbox { frame: 6, id: 1, forward: 0.0, up: 8.0, radius: 30.0, damage: 2.5, kbg: 10.0, bkb: 30.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             Hitbox { frame: 9, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
-        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &[] };
+        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) };
         let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let t = Target { you_x: -100.0, ..at(&target, None) };
@@ -2918,7 +2925,7 @@ mod tests {
             Hitbox { frame: last, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ]));
         const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 0.0, angle: 367, lr: Lr::Position }];
-        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS };
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[] };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let target: &'static [(f32, f32)] = Box::leak(vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80].into_boxed_slice());
         let stun: &'static [f32] = Box::leak(vec![stun; 80].into_boxed_slice());
@@ -2977,7 +2984,7 @@ mod tests {
                 Hitbox { frame: 12, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             ]));
             let holds: &'static [Hold] = Box::leak(Box::new([Hold { frame: 6, id: 1, fkb, angle, lr: Lr::Position }]));
-            let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds };
+            let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds, chosen: &[] };
             let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
             let target = vec![(-4.0, ZELDA_FULL_HOP[12] - 6.0); 80];
             plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&target, None), 1).unwrap()
@@ -2997,7 +3004,7 @@ mod tests {
             Hitbox { frame: 9, id: 0, forward: 10.0, up: 8.0, radius: 3.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ]));
         const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 30.0, angle: 367, lr: Lr::Forward }];
-        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds: &HOLDS };
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[] };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&target, None), 1).unwrap();
@@ -3029,7 +3036,7 @@ mod tests {
             Hitbox { frame: 6, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             Hitbox { frame: 7, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
-        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[] };
+        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let low = vec![(0.0, -22.5); 120];
         let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&low, None), 1).unwrap();

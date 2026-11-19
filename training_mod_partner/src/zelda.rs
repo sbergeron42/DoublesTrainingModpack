@@ -84,13 +84,13 @@ pub const SWEET_DAMAGE: f32 = 10.0;
 
 /// The forward air's late hit: the 4% boxes, on frames 7 to 10, and on 6 where the sweet spot doesn't meet the target. It sends the
 /// way she faces.
-pub const FAIR_LATE: Move<'static> = Move { boxes: &ZELDA_FAIR, wanted_from: 0.0, wanted_below: SWEET_DAMAGE, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[] };
+pub const FAIR_LATE: Move<'static> = Move { boxes: &ZELDA_FAIR, wanted_from: 0.0, wanted_below: SWEET_DAMAGE, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
 /// The forward air's 20% sweet spot, frame 6 only.
-pub const FAIR_SWEET: Move<'static> = Move { boxes: &ZELDA_FAIR, wanted_from: SWEET_DAMAGE, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[] };
+pub const FAIR_SWEET: Move<'static> = Move { boxes: &ZELDA_FAIR, wanted_from: SWEET_DAMAGE, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
 /// The back air's late hit. It sends behind her.
-pub const BAIR_LATE: Move<'static> = Move { boxes: &ZELDA_BAIR, wanted_from: 0.0, wanted_below: SWEET_DAMAGE, sends: Sends::Behind, root_up: &[], root_along: &[], holds: &[] };
+pub const BAIR_LATE: Move<'static> = Move { boxes: &ZELDA_BAIR, wanted_from: 0.0, wanted_below: SWEET_DAMAGE, sends: Sends::Behind, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
 /// The back air's sweet spot.
-pub const BAIR_SWEET: Move<'static> = Move { boxes: &ZELDA_BAIR, wanted_from: SWEET_DAMAGE, wanted_below: f32::MAX, sends: Sends::Behind, root_up: &[], root_along: &[], holds: &[] };
+pub const BAIR_SWEET: Move<'static> = Move { boxes: &ZELDA_BAIR, wanted_from: SWEET_DAMAGE, wanted_below: f32::MAX, sends: Sends::Behind, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
 
 /// Zelda's neutral air on 13.0.5, the boxes that can hit a target in the air: four multi-hits (frames 6-7, 10-11, 14-15, 18-19;
 /// 2.5% in front, 1.5% behind, low knockback that holds the target in), then the last hit (frames 22-23, 5%, 361, ids 0 to 3),
@@ -218,13 +218,13 @@ pub const NAIR_HOLDS: [Hold; 32] = [
 ];
 
 /// The neutral air, its last hit wanted, its multi-hits holds. It sends away from her.
-pub const NAIR: Move<'static> = Move { boxes: &ZELDA_NAIR, wanted_from: NAIR_LAST_FROM, wanted_below: SWEET_DAMAGE, sends: Sends::Away, root_up: &[], root_along: &[], holds: &NAIR_HOLDS };
+pub const NAIR: Move<'static> = Move { boxes: &ZELDA_NAIR, wanted_from: NAIR_LAST_FROM, wanted_below: SWEET_DAMAGE, sends: Sends::Away, root_up: &[], root_along: &[], holds: &NAIR_HOLDS, chosen: &[] };
 /// The up air, either hit: it sends straight up.
-pub const UAIR: Move<'static> = Move { boxes: &ZELDA_UAIR, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Up, root_up: &[], root_along: &[], holds: &[] };
+pub const UAIR: Move<'static> = Move { boxes: &ZELDA_UAIR, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Up, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
 /// The down air's late hit, frames 15 to 24: it sends down, a little away from her.
-pub const DAIR_LATE: Move<'static> = Move { boxes: &ZELDA_DAIR, wanted_from: 0.0, wanted_below: SWEET_DAMAGE, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[] };
+pub const DAIR_LATE: Move<'static> = Move { boxes: &ZELDA_DAIR, wanted_from: 0.0, wanted_below: SWEET_DAMAGE, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
 /// The down air's meteor, frame 14 only.
-pub const DAIR_METEOR: Move<'static> = Move { boxes: &ZELDA_DAIR, wanted_from: SWEET_DAMAGE, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[] };
+pub const DAIR_METEOR: Move<'static> = Move { boxes: &ZELDA_DAIR, wanted_from: SWEET_DAMAGE, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
 
 /// Her forward air from a full hop, for the return. An attack showing on airborne frame 2 or 3 cuts the hop's rise short; from
 /// 4 on it doesn't (Switch, 13.0.5: heights to within 0.02). One on frame 1 wasn't measured, so it isn't planned.
