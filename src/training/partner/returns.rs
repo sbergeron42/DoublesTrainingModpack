@@ -990,7 +990,9 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
     // weapon's hit isn't hers) the game credits it to her entry. On the Switch the Phantom's kick landed on its planned frame in 19
     // of 19 reps that counted none of them (`ath-nayru`, 2026-11-14).
     let attackers = WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_SUCCEED_ATTACKER_ENTRY_ID);
-    let weapon = matches!(r.special, Some(Special::Phantom) | Some(Special::DinsFire));
+    // Olimar's forward, back, up and down airs hit with the lead Pikmin, an article of his: its hit is credited to his entry too.
+    let pikmin_air = r.special.is_none() && PARTNER_KIND.load(Relaxed) == *FIGHTER_KIND_PIKMIN && r.chosen.aerial != Aerial::Nair;
+    let weapon = pikmin_air || matches!(r.special, Some(Special::Phantom) | Some(Special::DinsFire));
     let by_partner = partner_hit || (weapon && (0..8).contains(&r.partner) && attackers & (1 << r.partner) != 0);
     if rose && r.attack_frame.is_some() {
         r.hit_attackers = attackers;
@@ -1290,8 +1292,17 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             .flatten()
             .map(|(h, t)| format!("{}:{:?}:{}:{}:{}", h.aerial.name(), h.sends, h.wanted_from, h.wanted_below, *t as u8))
             .collect();
+        // Olimar's Pikmin in order, the lead first (colours 0 red, 1 yellow, 2 blue, 3 white, 4 violet; - for none): his forward,
+        // back, up and down airs are the lead's.
+        let pik = if PARTNER_KIND.load(Relaxed) == *FIGHTER_KIND_PIKMIN {
+            let order = crate::training::character_specific::pikmin::get_current_pikmin(boma);
+            let order: Vec<String> = order.iter().map(|p| p.map_or("-".to_string(), |v| v.to_string())).collect();
+            format!(" pik={}", order.join(","))
+        } else {
+            String::new()
+        };
         rep::note(format!(
-            "PI f={} lf={} pk={} start={} x={} y={} vx={} vy={} lr={} turn={} room={} room_back={} allow={:?} short={} double_on={} ff={}              push={},{} p1={} extra_none={} opts={}",
+            "PI f={} lf={} pk={} start={} x={} y={} vx={} vy={} lr={} turn={} room={} room_back={} allow={:?} short={} double_on={} ff={} push={},{} p1={} extra_none={} opts={}{}",
             now,
             launched,
             PARTNER_KIND.load(Relaxed),
@@ -1312,7 +1323,8 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             r.push_now.1,
             r.p1_x,
             r.extra_found_none as u8,
-            opts.join(";")
+            opts.join(";"),
+            pik
         ));
     }
     let mut cost = NO_COST;

@@ -835,6 +835,15 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
                 ITEM_PENDING[entry_id as usize].store(true, std::sync::atomic::Ordering::Relaxed);
             }
 
+            // The rep matrix's save states were made with another fighter in the partner's slot, so an Olimar partner loads with
+            // no Pikmin, and his forward, back, up and down airs are the lead Pikmin's: with none they hit nothing (the user,
+            // 2026-11-19; his kit capture had no article on any frame). Test builds give him red, yellow and blue, the game's
+            // pluck order, on every load (`charge::handle_charge` removes his Pikmin, then spawns these in order).
+            #[cfg(feature = "partner_test")]
+            if fighter_kind == FIGHTER_KIND_PIKMIN && save_state.fighter_kind != fighter_kind {
+                let pikmin = charge::ChargeState { int_x: Some(0), int_y: Some(1), int_z: Some(2), ..Default::default() };
+                charge::handle_charge(module_accessor, fighter_kind, pikmin);
+            }
             // Set the charge of special moves if the fighter matches the kind in the save state
             if save_state.fighter_kind == fighter_kind {
                 charge::handle_charge(module_accessor, fighter_kind, save_state.charge);
