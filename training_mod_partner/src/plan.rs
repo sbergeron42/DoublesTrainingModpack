@@ -374,6 +374,20 @@ pub struct Kit<'a> {
     pub run_accel: f32,
     /// How many frames later a dash the other way gets moving: it turns the partner around, from the same frame.
     pub turn_dash_lag: u32,
+    /// Milestone 3's ground movement (`ground_path`, `ground_starts`), each from the fighter's own files (the agent repo's
+    /// `.lab/partner/hurtfiles/cast_ground_move.py`; checked frame for frame on 12 fighters' ground captures, 2026-11-18): how many
+    /// frames a held dash lasts before the run (its game_dash enables DASH_TO_RUN on the next), the same for a dash back from
+    /// standing (game_turndash), how many frames a dash let go stays a dash (its motion's length less 1) and a dash back (the
+    /// turn_dash motion's), how many a standing turn lasts (the turn motion's less 1), and a let-go dash's brake a frame from its
+    /// frame `dash_brake_from` (ground_brake before it): ground_brake, or Sonic's twice it (his param_private dash_brake_mul) from
+    /// the frame after his game_dash turns on FIGHTER_SONIC_STATUS_DASH_FLAG_BRAKE_INCREASE, 15.
+    pub dash_run: u32,
+    pub turn_dash_run: u32,
+    pub dash_len: u32,
+    pub turn_dash_len: u32,
+    pub turn_len: u32,
+    pub dash_brake: f32,
+    pub dash_brake_from: u32,
     /// Fast fall (`with_fast_fall`): the speed it falls at once it fast falls, its fighter_param dive_speed_y (1.6 times its fall
     /// speed), or 0 for none: not planned, or already fast falling.
     pub dive_speed: f32,
@@ -834,6 +848,125 @@ pub fn held_run_step(kit: &Kit, speed: f32) -> f32 {
         (speed - kit.ground_brake).max(kit.run_speed)
     } else {
         (speed + kit.run_accel).min(kit.run_speed)
+    }
+}
+
+/// What a partner moving along the ground is doing on one frame of a `ground_path` (milestone 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    /// Standing, before its dash shows.
+    Wait,
+    /// In its dash (or its dash back), on the dash's frame n from 1 (the frame it shows), and whether the stick is let go by then.
+    Dash { n: u32, let_go: bool },
+    /// Running.
+    Run,
+    /// Braking out of a run, on the brake's frame n from 1.
+    RunBrake(u32),
+    /// Standing again after a dash let go: it slides on by its speed, less `ground_brake` a frame.
+    Stopped,
+}
+
+/// One frame of a `ground_path`: where the partner is, its speed along the way it moves, and what it's doing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundFrame {
+    pub x: f32,
+    pub speed: f32,
+    pub state: Ground,
+}
+
+/// The partner's path along the ground from standing at `x`: full stick along `way` for `hold` frames from frame 0, then let go,
+/// for `frames` frames. `back`: the dash goes against its facing (a dash back: it turns round on the dash's first frame and gets
+/// moving `turn_dash_lag` frames later). Frames count as `run_takeoff`'s, from the first stick input being published: the dash
+/// shows on t = 2 (its frame 1) and moves from t = 3; the stick counts as held through t = hold + 1.
+///
+/// Recomp ground captures of 12 fighters (mod 8002a946, `gm_*` items, 2026-11-18; the agent repo's docs/PARTNER_GROUND.md,
+/// `hurtfiles/gm_check.py --rules`), frame for frame for all 12 unless said:
+/// - the dash holds `dash_speed` for `dash_holds` + 1 frames from the one it shows on (common.prc dash_speed_keep_frame 6), then
+///   goes toward `run_speed` (`held_run_step`) while the stick is held;
+/// - held, it runs from its frame `dash_run` + 1 (`turn_dash_run` + 1 for a dash back);
+/// - let go, it keeps the held curve until the hold is over, then loses `ground_brake` a frame (`dash_brake` from its frame
+///   `dash_brake_from`: Sonic's), and stays a dash for `dash_len`
+///   frames (`turn_dash_len` for a dash back), then stands, sliding on by `ground_brake` a frame;
+/// - a run let go brakes (`Ground::RunBrake`): `ground_brake` a frame (common.prc run_brake_brake_mul 1) down to 0. It stays in its
+///   brake for 20 to 35 frames in all, which isn't modelled: the path keeps it braking.
+/// Not modelled: Jigglypuff's run moves 0.62 less, then 0.29 more on its first frames than its run speed (the same in all over 5
+/// frames), Little Mac runs at 2.498 (his run_speed_max is 2.464), and Sonic's held dash stops at 3.0 and his run climbs slowly
+/// from there toward 3.85.
+pub fn ground_path(kit: &Kit, x: f32, way: f32, back: bool, hold: u32, frames: u32) -> Vec<GroundFrame> {
+    let lag = if back { kit.turn_dash_lag as i64 } else { 0 };
+    let (run_from, dash_len) = if back { (kit.turn_dash_run, kit.turn_dash_len) } else { (kit.dash_run, kit.dash_len) };
+    let (mut x, mut speed, mut state) = (x, 0.0f32, Ground::Wait);
+    let mut out = Vec::with_capacity(frames as usize);
+    for t in 0..frames as i64 {
+        let held = t <= hold as i64 + 1;
+        state = match state {
+            Ground::Wait if t >= 2 => Ground::Dash { n: 1, let_go: !held },
+            Ground::Dash { n, .. } if held && n >= run_from => Ground::Run,
+            Ground::Dash { n, .. } if !held && n >= dash_len => Ground::Stopped,
+            Ground::Dash { n, let_go } => Ground::Dash { n: n + 1, let_go: let_go || !held },
+            Ground::Run if !held => Ground::RunBrake(1),
+            Ground::RunBrake(n) => Ground::RunBrake(n + 1),
+            s => s,
+        };
+        // The dash's speed counts from the frame it gets moving (a dash back's `lag` frames later).
+        let moving = t - lag;
+        speed = match state {
+            Ground::Wait => 0.0,
+            Ground::Dash { .. } if moving < 2 => 0.0,
+            Ground::Dash { .. } if moving == 2 => kit.dash_speed,
+            Ground::Dash { .. } if moving <= 2 + kit.dash_holds as i64 => speed,
+            Ground::Dash { let_go: false, .. } | Ground::Run => held_run_step(kit, speed),
+            Ground::Dash { n, let_go: true } => {
+                (speed - if n >= kit.dash_brake_from { kit.dash_brake } else { kit.ground_brake }).max(0.0)
+            }
+            Ground::RunBrake(_) | Ground::Stopped => (speed - kit.ground_brake).max(0.0),
+        };
+        // The frame the dash gets moving shows its speed; the partner moves from the next.
+        if !matches!(state, Ground::Dash { .. } if moving <= 2) {
+            x += way * speed;
+        }
+        out.push(GroundFrame { x, speed, state });
+    }
+    out
+}
+
+/// Which ground attacks an input on a frame in this state brings out (milestone 3): the same 12 captures as `ground_path`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GroundStarts {
+    pub jab: bool,
+    pub tilt: bool,
+    pub forward_smash: bool,
+    pub up_smash: bool,
+    pub dash_attack: bool,
+    pub jump: bool,
+}
+
+/// The dash frame from which a tilt input in a dash let go brings out the tilt: common.prc dash_enable_attack_frame (13) + 1.
+pub const DASH_TILT_FROM: u32 = 14;
+/// The last dash frame a smash input brings out the forward smash on (common.prc dash_s4_frame 6: on its frame 6, a dash attack).
+pub const DASH_SMASH_TO: u32 = 5;
+
+/// What an attack input on a frame in `state` brings out. In the captures, for all 12 fighters:
+/// - standing: everything;
+/// - in a dash: the dash attack on any frame (a tilt input too, until `DASH_TILT_FROM` in a dash let go), the up smash on any frame,
+///   the forward smash up to `DASH_SMASH_TO`;
+/// - in a run: the dash attack and the up smash;
+/// - braking out of a run: the tilt at once (Mario, Fox, Kirby, Peach, Zelda and the rest: a forward tilt 4 frames in). The jab and
+///   the smashes out of the brake weren't captured: left out until they are.
+pub fn ground_starts(state: Ground) -> GroundStarts {
+    let all = GroundStarts { jab: true, tilt: true, forward_smash: true, up_smash: true, dash_attack: false, jump: true };
+    match state {
+        Ground::Wait | Ground::Stopped => all,
+        Ground::Dash { n, let_go } => GroundStarts {
+            jab: false,
+            tilt: let_go && n >= DASH_TILT_FROM,
+            forward_smash: n <= DASH_SMASH_TO,
+            up_smash: true,
+            dash_attack: true,
+            jump: true,
+        },
+        Ground::Run => GroundStarts { up_smash: true, dash_attack: true, jump: true, ..Default::default() },
+        Ground::RunBrake(_) => GroundStarts { tilt: true, jump: true, ..Default::default() },
     }
 }
 
@@ -2547,5 +2680,129 @@ mod tests {
         let higher = vec![(0.0, -21.4); 120];
         let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&higher, None), 1).unwrap();
         assert!(p.miss.is_none(), "{p:?}");
+    }
+
+    /// Mario's kit as his params and files have it (fighter_param.prc, cast_ground_move.py), for the ground path's tests.
+    fn mario_ground() -> Kit<'static> {
+        Kit {
+            dash_speed: 1.936,
+            run_speed: 1.76,
+            run_accel: 0.1538,
+            ground_brake: 0.102,
+            dash_brake: 0.102,
+            dash_run: 10,
+            turn_dash_run: 12,
+            dash_len: 29,
+            turn_dash_len: 31,
+            turn_len: 15,
+            ..kit()
+        }
+    }
+
+    /// Speeds and states from the dash's first frame (t = 2), as the captures log them.
+    fn from_dash(path: &[GroundFrame]) -> (Vec<f32>, Vec<Ground>) {
+        (path[2..].iter().map(|f| f.speed).collect(), path[2..].iter().map(|f| f.state).collect())
+    }
+
+    fn close(got: &[f32], want: &[f32]) {
+        for (k, (g, w)) in got.iter().zip(want).enumerate() {
+            assert!((g - w).abs() < 6e-4, "frame {}: {g} against {w}
+{got:?}", k + 1);
+        }
+    }
+
+    /// Runs of equal states, as `gm_check.py` prints them: (dashes, runs, brakes, stopped).
+    fn counts(states: &[Ground]) -> (usize, usize, usize, usize) {
+        let dash = states.iter().filter(|s| matches!(s, Ground::Dash { .. })).count();
+        let run = states.iter().filter(|s| matches!(s, Ground::Run)).count();
+        let brake = states.iter().filter(|s| matches!(s, Ground::RunBrake(_))).count();
+        let stopped = states.iter().filter(|s| matches!(s, Ground::Stopped)).count();
+        (dash, run, brake, stopped)
+    }
+
+    #[test]
+    fn the_ground_path_moves_as_marios_captured_dashes() {
+        // Recomp ground capture, mod 8002a946 (2026-11-18): items gm_dash_3, gm_dash_9 and gm_dash_20, each speed from the dash's
+        // first frame, 36 frames.
+        let dash_3 = [1.936, 1.936, 1.936, 1.936, 1.936, 1.936, 1.834, 1.732, 1.63, 1.528, 1.426, 1.324, 1.222, 1.12, 1.018, 0.916,
+                      0.814, 0.712, 0.61, 0.508, 0.406, 0.304, 0.202, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let dash_9 = [1.936, 1.936, 1.936, 1.936, 1.936, 1.936, 1.834, 1.76, 1.76, 1.658, 1.556, 1.454, 1.352, 1.25, 1.148, 1.046,
+                      0.944, 0.842, 0.74, 0.638, 0.536, 0.434, 0.332, 0.23, 0.128, 0.026, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let dash_20 = [1.936, 1.936, 1.936, 1.936, 1.936, 1.936, 1.834, 1.76, 1.76, 1.76, 1.76, 1.7604, 1.76, 1.76, 1.76, 1.76,
+                       1.76, 1.76, 1.76, 1.76, 1.658, 1.556, 1.454, 1.352, 1.25, 1.148, 1.046, 0.944, 0.842, 0.74, 0.638, 0.536,
+                       0.434, 0.332, 0.23, 0.128];
+        let kit = mario_ground();
+        for (hold, want, (dash, run)) in [(3, &dash_3, (29, 0)), (9, &dash_9, (29, 0)), (20, &dash_20, (10, 10))] {
+            let path = ground_path(&kit, 0.0, 1.0, false, hold, 38);
+            let (speeds, states) = from_dash(&path);
+            close(&speeds, want);
+            let (d, r, _, _) = counts(&states);
+            assert_eq!((d, r), (dash, run), "hold {hold}: {states:?}");
+        }
+        // A run let go brakes from its next frame; a dash let go stands after its 29 frames.
+        let path = ground_path(&kit, 0.0, 1.0, false, 20, 60);
+        assert_eq!(path[22].state, Ground::RunBrake(1));
+        let path = ground_path(&kit, 0.0, 1.0, false, 3, 40);
+        assert_eq!(path[31].state, Ground::Stopped);
+        assert_eq!(path[30].state, Ground::Dash { n: 29, let_go: true });
+    }
+
+    #[test]
+    fn the_ground_path_moves_as_zeldas_captured_dash_back_and_dash() {
+        // The same capture, Zelda: gm_run_back_40 (a dash back held 40 frames: still for 2 frames, then her dash; 17 frames of it,
+        // then the run) and gm_dash_9.
+        let back = [0.0, 0.0, 1.958, 1.958, 1.958, 1.958, 1.958, 1.958, 1.842, 1.726, 1.61, 1.494, 1.43, 1.43, 1.43, 1.43, 1.43,
+                    1.43, 1.43, 1.43];
+        let dash_9 = [1.958, 1.958, 1.958, 1.958, 1.958, 1.958, 1.842, 1.726, 1.61, 1.494, 1.378, 1.262, 1.146, 1.03, 0.914, 0.798,
+                      0.682, 0.566, 0.45, 0.334, 0.218, 0.102, 0.0, 0.0];
+        let path = ground_path(&kit(), 0.0, -1.0, true, 40, 40);
+        let (speeds, states) = from_dash(&path);
+        close(&speeds, &back);
+        assert_eq!(counts(&states).0, 17);
+        assert_eq!(states[17], Ground::Run);
+        let (speeds, states) = from_dash(&ground_path(&kit(), 0.0, 1.0, false, 9, 40));
+        close(&speeds, &dash_9);
+        // A let-go dash of hers lasts 37 frames.
+        assert!(states.iter().take(37).all(|s| matches!(s, Ground::Dash { .. })), "{states:?}");
+        // It moves her along `way`: the dash back's distance is the sum of its speeds, the other way.
+        let path = ground_path(&kit(), 10.0, -1.0, true, 40, 40);
+        let moved: f32 = path.iter().skip(5).map(|f| f.speed).sum();
+        assert!((path.last().unwrap().x - (10.0 - moved)).abs() < 1e-3, "{:?}", path.last());
+    }
+
+    #[test]
+    fn sonics_let_go_dash_brakes_twice_as_hard_from_its_frame_15() {
+        // The capture's gm_dash_3: 0.138 a frame (his ground_brake) through dash frame 14, then 0.276.
+        let want = [2.31, 2.31, 2.31, 2.31, 2.31, 2.31, 2.172, 2.034, 1.896, 1.758, 1.62, 1.482, 1.344, 1.206, 0.93, 0.654, 0.378,
+                    0.102, 0.0, 0.0];
+        let sonic = Kit {
+            dash_speed: 2.31,
+            run_speed: 3.85,
+            run_accel: 0.209,
+            ground_brake: 0.138,
+            dash_brake: 0.276,
+            dash_brake_from: 15,
+            dash_run: 10,
+            dash_len: 37,
+            ..kit()
+        };
+        close(&from_dash(&ground_path(&sonic, 0.0, 1.0, false, 3, 22)).0, &want);
+    }
+
+    #[test]
+    fn ground_attacks_come_out_of_each_state_as_in_the_captures() {
+        // A tilt input in a held dash is a dash attack; let go, a tilt from its frame 14.
+        assert!(!ground_starts(Ground::Dash { n: 20, let_go: false }).tilt);
+        assert!(!ground_starts(Ground::Dash { n: 13, let_go: true }).tilt);
+        assert!(ground_starts(Ground::Dash { n: 14, let_go: true }).tilt);
+        // The forward smash only early in the dash; the up smash and the dash attack any time.
+        assert!(ground_starts(Ground::Dash { n: 2, let_go: false }).forward_smash);
+        assert!(!ground_starts(Ground::Dash { n: 6, let_go: false }).forward_smash);
+        assert!(ground_starts(Ground::Dash { n: 8, let_go: false }).up_smash);
+        // From a run, the dash attack and the up smash; braking, the tilt.
+        let run = ground_starts(Ground::Run);
+        assert!(run.dash_attack && run.up_smash && !run.tilt && !run.forward_smash);
+        assert!(ground_starts(Ground::RunBrake(3)).tilt);
+        assert!(ground_starts(Ground::Wait).jab && !ground_starts(Ground::Wait).dash_attack);
     }
 }

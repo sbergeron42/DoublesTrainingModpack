@@ -296,6 +296,21 @@ pub struct Movement {
     pub turn_brake: Option<f32>,
     /// The fast fall's speed (`dive`, its fighter_param dive_speed_y), if the move line has it.
     pub dive_speed: Option<f32>,
+    /// Milestone 3's ground timings (`plan::Kit::dash_run` and on), when the move line has them: `dash_run`, `turn_dash_run`,
+    /// `dash_len`, `turn_dash_len`, `turn_len`, `dash_brake`, `dash_brake_from`.
+    pub ground: GroundTimes,
+}
+
+/// The move line's ground timings, each if it's there (`Kit`'s otherwise; `dash_brake`: the fighter's ground_brake).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GroundTimes {
+    pub dash_run: Option<u32>,
+    pub turn_dash_run: Option<u32>,
+    pub dash_len: Option<u32>,
+    pub turn_dash_len: Option<u32>,
+    pub turn_len: Option<u32>,
+    pub dash_brake: Option<f32>,
+    pub dash_brake_from: Option<u32>,
 }
 
 /// The stick a turn is made with, as a fraction of full (the mod's 60 of 127).
@@ -422,6 +437,15 @@ impl FighterKit {
                             _ => None,
                         },
                         dive_speed: number::<f32>(rest, "dive").ok(),
+                        ground: GroundTimes {
+                            dash_run: number(rest, "dash_run").ok(),
+                            turn_dash_run: number(rest, "turn_dash_run").ok(),
+                            dash_len: number(rest, "dash_len").ok(),
+                            turn_dash_len: number(rest, "turn_dash_len").ok(),
+                            turn_len: number(rest, "turn_len").ok(),
+                            dash_brake: number(rest, "dash_brake").ok(),
+                            dash_brake_from: number(rest, "dash_brake_from").ok(),
+                        },
                     });
                     let list = |key: &str| -> Result<Vec<f32>, String> {
                         match rest.iter().find_map(|w| w.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v)) {
@@ -543,6 +567,13 @@ impl FighterKit {
                 run_speed: m.run_speed,
                 run_accel: m.run_accel,
                 turn_brake: m.turn_brake.unwrap_or(rest.turn_brake),
+                dash_run: m.ground.dash_run.unwrap_or(rest.dash_run),
+                turn_dash_run: m.ground.turn_dash_run.unwrap_or(rest.turn_dash_run),
+                dash_len: m.ground.dash_len.unwrap_or(rest.dash_len),
+                turn_dash_len: m.ground.turn_dash_len.unwrap_or(rest.turn_dash_len),
+                turn_len: m.ground.turn_len.unwrap_or(rest.turn_len),
+                dash_brake: m.ground.dash_brake.unwrap_or(m.ground_brake),
+                dash_brake_from: m.ground.dash_brake_from.unwrap_or(0),
                 // A move line without it: no fast fall, rather than `rest`'s.
                 dive_speed: m.dive_speed.unwrap_or(0.0),
                 aerial_rise: &self.aerial_rise,
@@ -733,6 +764,25 @@ box dair f=9 id=0 x=0 y=0 to=0,0 r=5 dmg=2 ang=270 kbg=100 fkb=0 bkb=20 send=pos
         let k = FighterKit::parse(&swap(&with)).unwrap();
         assert_eq!(k.movement.unwrap().turn_brake, Some(0.0882));
         assert_eq!(FighterKit::parse(&swap(line)).unwrap().movement.unwrap().turn_brake, None);
+    }
+
+    #[test]
+    fn the_move_line_gives_the_ground_timings_and_zeldas_stand_in_otherwise() {
+        // Sonic's (cast_ground_move.py, milestone 3): his dash brakes at twice his ground_brake.
+        let line = "move jump_squat=4 double_speed=0.9 double_accel=0.065 drift_accel=0.065 drift_max=0.96 drift_brake=0.005 \
+                    ground_brake=0.138 jump_keeps=0.7 dash_speed=2.31 run_speed=3.85 run_accel=0.209";
+        let with = format!("{line} dash_run=10 turn_dash_run=12 dash_len=37 turn_dash_len=39 turn_len=11 dash_brake=0.276                             dash_brake_from=15");
+        let base = include_str!("../kits/generated/zelda.kit");
+        let swap = |m: &str| base.lines().map(|l| if l.starts_with("move ") { m } else { l }).collect::<Vec<_>>().join("\n");
+        let k = FighterKit::parse(&swap(&with)).unwrap();
+        let kit = k.kit(k.attack(&k.hits[0]), &crate::zelda::ZELDA_KIT);
+        assert_eq!((kit.dash_run, kit.turn_dash_run, kit.dash_len, kit.turn_dash_len, kit.turn_len), (10, 12, 37, 39, 11));
+        assert_eq!((kit.dash_brake, kit.dash_brake_from), (0.276, 15));
+        // Without them: Zelda's timings, and the let-go dash brakes at the fighter's own ground_brake.
+        let k = FighterKit::parse(&swap(line)).unwrap();
+        let kit = k.kit(k.attack(&k.hits[0]), &crate::zelda::ZELDA_KIT);
+        assert_eq!((kit.dash_run, kit.dash_len, kit.turn_len), (15, 37, 11));
+        assert_eq!(kit.dash_brake, 0.138);
     }
 
     #[test]

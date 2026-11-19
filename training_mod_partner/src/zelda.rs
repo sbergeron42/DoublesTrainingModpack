@@ -264,6 +264,15 @@ pub const ZELDA_KIT: Kit<'static> = Kit {
     // Her run_accel_add + run_accel_mul. Her run is slower than her dash, so a run never speeds up to it.
     run_accel: 0.1733,
     turn_dash_lag: 2,
+    // Her Dash and TurnDash scripts enable DASH_TO_RUN on frames 16 and 18; her dash motion is 38 frames, her turn_dash 40, her turn
+    // 12 (cast_ground_move.py).
+    dash_run: 15,
+    turn_dash_run: 17,
+    dash_len: 37,
+    turn_dash_len: 39,
+    turn_len: 11,
+    dash_brake: 0.116,
+    dash_brake_from: 0,
     // Her fighter_param dive_speed_y: 1.6 times her fall speed.
     dive_speed: 2.16,
     aerial_rise: &[],
