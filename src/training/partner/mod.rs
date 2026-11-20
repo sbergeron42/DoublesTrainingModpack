@@ -28,6 +28,7 @@ pub mod arrange;
 pub mod capture;
 pub mod feeder;
 pub mod hurt;
+pub mod hit_choice;
 pub mod predict;
 pub mod rep;
 pub mod returns;
