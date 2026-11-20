@@ -178,6 +178,7 @@ fn build_menu_json(app: &training_mod_tui::App<'static>) -> String {
 }
 
 fn close_menu(app: &training_mod_tui::App<'static>) {
+    crate::training::partner::hit_choice::save();
     frame_counter::start_counting(*MENU_CLOSE_FRAME_COUNTER);
     assign(&QUICK_MENU_ACTIVE, false);
     let menu_json = build_menu_json(app);
@@ -204,6 +205,7 @@ pub fn spawn_menu() {
         }
     }
     app.open();
+    crate::training::partner::hit_choice::refresh(&mut app, true);
     sync_profile_tabs(&mut app);
     assign(&Y_CHORDED, true);
 
@@ -444,7 +446,9 @@ pub unsafe fn handle_final_input_mapping(
                 || [LLeft, RLeft].iter().any(hold_condition))
             .then(|| {
                 received_input = true;
-                app.on_left();
+                if button_presses.dpad_left() || !app.jump_runtime_move(1, 0) {
+                    app.on_left();
+                }
             });
             (button_presses.dpad_right()
                 || button_presses.l_right()
@@ -452,7 +456,9 @@ pub unsafe fn handle_final_input_mapping(
                 || [LRight, RRight].iter().any(hold_condition))
             .then(|| {
                 received_input = true;
-                app.on_right();
+                if button_presses.dpad_right() || !app.jump_runtime_move(1, 2) {
+                    app.on_right();
+                }
             });
             (button_presses.dpad_up()
                 || button_presses.l_up()
@@ -460,7 +466,9 @@ pub unsafe fn handle_final_input_mapping(
                 || [LUp, RUp].iter().any(hold_condition))
             .then(|| {
                 received_input = true;
-                app.on_up();
+                if button_presses.dpad_up() || !app.jump_runtime_move(0, 1) {
+                    app.on_up();
+                }
             });
             (button_presses.dpad_down()
                 || button_presses.l_down()
@@ -468,10 +476,14 @@ pub unsafe fn handle_final_input_mapping(
                 || [LDown, RDown].iter().any(hold_condition))
             .then(|| {
                 received_input = true;
-                app.on_down();
+                if button_presses.dpad_down() || !app.jump_runtime_move(2, 1) {
+                    app.on_down();
+                }
             });
 
             if received_input {
+                crate::training::partner::hit_choice::capture(&mut app);
+                crate::training::partner::hit_choice::refresh(&mut app, false);
                 sync_profile_tabs(&mut app);
                 if app.page == AppPage::CLOSE {
                     // Save the profile being edited and each CPU's profile choice, then close

@@ -1232,6 +1232,13 @@ Jab, Dash Attack, Tilts, Smashes: from standing, or out of a dash (At The Hit); 
         ),
     };
     overall_menu.tabs.push(partner_tab);
+    for (id, title) in [
+        ("partner_hits_aerials", "Partner Aerials"),
+        ("partner_hits_tilts", "Partner Tilts"),
+        ("partner_hits_smashes", "Partner Smashes"),
+    ] {
+        overall_menu.tabs.push(training_mod_tui::runtime_placeholder_tab(id, title));
+    }
 
     // Ensure root tabs have first tab selected
     if overall_menu.tabs.get_selected().is_none() {

@@ -1,0 +1,208 @@
+//! Runtime UI and SD persistence; the planner only needs `chosen_hits`.
+use std::{collections::HashMap, fs, sync::Arc};
+use training_mod_partner::{
+    hit_choice::{button_summary, HitChoices, CROSS, TABS},
+    hits::{HitMove, Hits, NamedHit},
+};
+use training_mod_sync::*;
+use training_mod_tui::{
+    App, RuntimeSubMenu, StatefulTable, SubMenu, SubMenuType, Toggle, NX_SUBMENU_COLUMNS,
+    NX_SUBMENU_ROWS,
+};
+
+const ROOT: &str = "sd:/ultimate/TrainingModpack/partner";
+const CHOICES: &str = "sd:/ultimate/TrainingModpack/partner/hit_choice.txt";
+static CHOSEN: LazyLock<RwLock<HitChoices>> = LazyLock::new(|| {
+    RwLock::new(HitChoices::parse(
+        &fs::read_to_string(CHOICES).unwrap_or_default(),
+    ))
+});
+static HITS: LazyLock<RwLock<HashMap<i32, Arc<Hits>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+fn loaded_hits(kind: i32) -> Arc<Hits> {
+    if let Some(hits) = lock_read(&HITS).get(&kind) {
+        return hits.clone();
+    }
+    let mut cache = lock_write(&HITS);
+    cache
+        .entry(kind)
+        .or_insert_with(|| {
+            let mut hits = Hits::default();
+            for ext in ["hits", "ghits"] {
+                if let Ok(text) = fs::read_to_string(format!("{ROOT}/hits/{kind}.{ext}")) {
+                    if let Ok(part) = Hits::parse(&text) {
+                        hits.windows.extend(part.windows);
+                        hits.hits.extend(part.hits);
+                        hits.unreachable.extend(part.unreachable);
+                    }
+                }
+            }
+            Arc::new(hits)
+        })
+        .clone()
+}
+
+/// Empty means Auto. Stale names and hits with no reachable boxes are ignored.
+pub fn chosen_hits(kind: i32, mv: HitMove) -> Vec<NamedHit> {
+    let hits = loaded_hits(kind);
+    let choices = lock_read(&CHOSEN);
+    choices.resolve(kind, mv, &hits)
+}
+
+/// The current Partner row, including edits made before the menu closes.
+fn partner_kind(app: &App) -> Option<i32> {
+    let row = app
+        .tabs
+        .iter()
+        .find(|t| t.id == "partner")?
+        .submenus
+        .iter()
+        .find(|s| s.id == "partner")?;
+    let entry = row.toggles.iter().position(|t| t.value != 0)?;
+    if !(1..=3).contains(&entry) || !app.cpu_is_active[entry - 1] {
+        return None;
+    }
+    use training_mod_consts::FighterId;
+    let id = [
+        FighterId::Player,
+        FighterId::CPU,
+        FighterId::CPU2,
+        FighterId::CPU3,
+    ][entry];
+    let boma = crate::common::try_get_module_accessor(id)?;
+    if boma.is_null() {
+        return None;
+    }
+    Some(unsafe { smash::app::utility::get_kind(&mut *boma) })
+}
+
+/// Called on opening and after inputs. Rebuild only if the partner fighter changes.
+pub fn refresh(app: &mut App<'static>, force: bool) {
+    let kind = partner_kind(app);
+    if !force && kind == app.runtime_partner_kind {
+        return;
+    }
+    if app.selected_tab().is_runtime() && app.page != training_mod_tui::AppPage::CLOSE {
+        app.page = training_mod_tui::AppPage::SUBMENU;
+    }
+    app.runtime_partner_kind = kind;
+    app.runtime_submenus.clear();
+    let hits = kind.map(loaded_hits).unwrap_or_default();
+    let choices = lock_read(&CHOSEN);
+    for (category, id, title) in TABS {
+        let tab = match app.tabs.items.iter_mut().find(|t| t.id == id) {
+            Some(t) => t,
+            None => continue,
+        };
+        if kind.is_none() {
+            *tab = training_mod_tui::runtime_placeholder_tab(id, title);
+            continue;
+        }
+        tab.submenus = StatefulTable::new(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS);
+        for cell in CROSS.iter().filter(|c| c.tab == category) {
+            let named: Vec<_> = hits
+                .of_move(cell.mv)
+                .filter(|h| !h.chosen(&hits).is_empty())
+                .collect();
+            let selected = choices.get(kind.unwrap(), cell.mv);
+            let mut data = RuntimeSubMenu::default();
+            let toggles: Vec<_> = named
+                .iter()
+                .map(|h| {
+                    data.names.push(h.name.clone());
+                    let damage = if h.damage.0 == h.damage.1 {
+                        format!("{}%", h.damage.0)
+                    } else {
+                        format!("{}-{}%", h.damage.0, h.damage.1)
+                    };
+                    let detailed = format!("{} {} {}", h.name, damage, h.does);
+                    let label = if detailed.chars().count() <= 38 {
+                        detailed
+                    } else {
+                        format!("{} {}", h.name, damage)
+                    };
+                    data.labels.push(label);
+                    Toggle {
+                        title: "",
+                        value: u8::from(selected.contains(&h.name)),
+                        max: 1,
+                    }
+                })
+                .collect();
+            // Never silently truncate a move's choices to the grid size.
+            data.disabled =
+                toggles.is_empty() || toggles.len() > NX_SUBMENU_ROWS * NX_SUBMENU_COLUMNS;
+            let selected: Vec<_> = named
+                .iter()
+                .filter(|h| selected.contains(&h.name))
+                .map(|h| h.name.clone())
+                .collect();
+            data.summary = if data.disabled {
+                "-".into()
+            } else {
+                button_summary(&selected)
+            };
+            tab.submenus.items[cell.row][cell.col] = Some(SubMenu {
+                title: cell.title, id: cell.id,
+                help_text: "Select any named hits. Nothing selected = Auto. Choices are shared by this fighter kind, across CPU profiles.",
+                submenu_type: SubMenuType::ToggleMultiple,
+                toggles: if data.disabled { StatefulTable::new(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS) }
+                    else { StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, toggles) },
+                slider: None,
+            });
+            app.runtime_submenus.insert(cell.id, data);
+        }
+        tab.submenus.select(1, 1);
+    }
+}
+
+/// Keep the planner's in-memory choices and summaries current; no SD write per input.
+pub fn capture(app: &mut App<'static>) {
+    let kind = match app.runtime_partner_kind {
+        Some(k) => k,
+        None => return,
+    };
+    let mut choices = lock_write(&CHOSEN);
+    for tab in app.tabs.iter().filter(|t| t.is_runtime()) {
+        for submenu in tab.submenus.iter() {
+            let data = match app.runtime_submenus.get_mut(submenu.id) {
+                Some(d) if !d.disabled => d,
+                _ => continue,
+            };
+            let cell = match CROSS.iter().find(|c| c.id == submenu.id) {
+                Some(c) => c,
+                None => continue,
+            };
+            let names: Vec<_> = submenu
+                .toggles
+                .iter()
+                .zip(&data.names)
+                .filter(|(t, _)| t.value != 0)
+                .map(|(_, n)| n.clone())
+                .collect();
+            data.summary = button_summary(&names);
+            choices.set(kind, cell.mv, names);
+        }
+    }
+}
+
+pub fn save() {
+    // Best effort, with a temporary file so an interrupted write preserves the old file. The Switch's file system doesn't let a
+    // rename replace an existing file (Switch 1, 2026-11-20: the second save left hit_choice.txt.tmp beside the old choices),
+    // so the old file goes first, and a direct write is the last resort.
+    let text = lock_read(&CHOSEN).to_string();
+    let _ = fs::create_dir_all(ROOT);
+    let temp = format!("{CHOICES}.tmp");
+    if fs::write(&temp, &text).is_err() {
+        return;
+    }
+    if fs::rename(&temp, CHOICES).is_ok() {
+        return;
+    }
+    let _ = fs::remove_file(CHOICES);
+    if fs::rename(&temp, CHOICES).is_err() {
+        let _ = fs::write(CHOICES, &text);
+        let _ = fs::remove_file(&temp);
+    }
+}

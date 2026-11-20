@@ -4,6 +4,15 @@ use std::collections::HashMap;
 
 use crate::{InputControl, StatefulList, SubMenu, SubMenuType, Tab};
 
+/// Owned presentation data for menus populated at runtime. Never serialized.
+#[derive(Clone, Debug, Default)]
+pub struct RuntimeSubMenu {
+    pub labels: Vec<String>,
+    pub names: Vec<String>,
+    pub summary: String,
+    pub disabled: bool,
+}
+
 pub const MAX_CPU_SLOTS: usize = 3;
 pub const MAX_PROFILES: usize = 8;
 
@@ -50,6 +59,8 @@ impl ConfirmationState {
 // GameCube controller), keeping the open tab, button and setting.
 #[derive(Clone)]
 pub struct App<'a> {
+    pub runtime_submenus: HashMap<&'a str, RuntimeSubMenu>,
+    pub runtime_partner_kind: Option<i32>,
     /// Root-level tabs (global settings)
     pub tabs: StatefulList<Tab<'a>>,
     /// Per-CPU profile tabs (Mash, Override, Defensive)
@@ -75,8 +86,19 @@ pub struct App<'a> {
 }
 
 impl<'a> App<'a> {
+    /// Stick directions jump directly to a move on a runtime cross. An empty
+    /// direction is consumed without selecting the empty cell.
+    pub fn jump_runtime_move(&mut self, row: usize, col: usize) -> bool {
+        if self.page != AppPage::SUBMENU || !self.selected_tab().is_runtime() { return false; }
+        let table = &mut self.selected_tab().submenus;
+        if table.get(row, col).is_some() { table.select(row, col); }
+        true
+    }
+
     pub fn new() -> App<'a> {
         App {
+            runtime_submenus: HashMap::new(),
+            runtime_partner_kind: None,
             tabs: StatefulList::new(),
             profile_tabs: StatefulList::new(),
             editing_profile_idx: Some(0),
@@ -133,6 +155,12 @@ impl<'a> App<'a> {
     }
 
     pub fn load_defaults(&mut self) {
+        if self.selected_tab().is_runtime() {
+            for submenu in self.selected_tab().submenus.items.iter_mut().flatten().flatten() {
+                for toggle in submenu.toggles.items.iter_mut().flatten().flatten() { toggle.value = 0; }
+            }
+            return;
+        }
         if self.editing_profile_idx.is_some() {
             let json = self.serialized_default_profile_settings.clone();
             self.update_profile_from_json(&json);
@@ -144,6 +172,10 @@ impl<'a> App<'a> {
 
     pub fn load_defaults_for_current_submenu(&mut self) {
         let submenu_id = self.selected_submenu().id;
+        if self.runtime_submenus.contains_key(submenu_id) {
+            for toggle in self.selected_submenu().toggles.items.iter_mut().flatten().flatten() { toggle.value = 0; }
+            return;
+        }
         if self.editing_profile_idx.is_some() {
             let json = self.serialized_default_profile_settings.clone();
             self.update_profile_one_from_json(&json, submenu_id);
@@ -157,7 +189,7 @@ impl<'a> App<'a> {
     pub fn update_all_from_json(&mut self, json: &str) {
         let all_settings: HashMap<String, Vec<u8>> =
             serde_json::from_str(json).expect("Could not parse the json!");
-        for tab in self.tabs.iter_mut() {
+        for tab in self.tabs.iter_mut().filter(|t| !t.is_runtime()) {
             for submenu_opt in tab.submenus.iter_mut() {
                 if let Some(submenu) = submenu_opt {
                     if let Some(val) = all_settings.get(submenu.id) {
@@ -174,7 +206,7 @@ impl<'a> App<'a> {
         let all_settings: HashMap<String, Vec<u8>> =
             serde_json::from_str(json).expect("Could not parse the json!");
         if let Some(val) = all_settings.get(submenu_id) {
-            'tabs_scope: for tab in self.tabs.iter_mut() {
+            'tabs_scope: for tab in self.tabs.iter_mut().filter(|t| !t.is_runtime()) {
                 'submenus_scope: for submenu_opt in tab.submenus.iter_mut() {
                     if let Some(submenu) = submenu_opt {
                         if submenu.id == submenu_id {
@@ -402,9 +434,9 @@ impl<'a> Serialize for App<'a> {
         S: Serializer,
     {
         // Always serialize root tabs for the main menu JSON
-        let len: usize = self.tabs.iter().map(|tab| tab.len()).sum();
+        let len: usize = self.tabs.iter().filter(|t| !t.is_runtime()).map(|tab| tab.len()).sum();
         let mut map = serializer.serialize_map(Some(len))?;
-        for tab in self.tabs.iter() {
+        for tab in self.tabs.iter().filter(|t| !t.is_runtime()) {
             for submenu in tab.submenus.iter() {
                 map.serialize_entry(submenu.id, submenu)?;
             }
@@ -418,6 +450,9 @@ impl<'a> InputControl for App<'a> {
         match self.page {
             AppPage::PROFILE => self.page = self.profile_return_page,
             AppPage::SUBMENU => {
+                let id = self.selected_submenu().id;
+                if self.runtime_submenus.get(id).map_or(false, |m| m.disabled) ||
+                    (self.selected_tab().is_runtime() && self.selected_submenu().toggles.len() == 0) { return; }
                 self.page = match self.selected_submenu().submenu_type {
                     SubMenuType::ToggleSingle => AppPage::TOGGLE,
                     SubMenuType::ToggleMultiple => AppPage::TOGGLE,
@@ -476,7 +511,7 @@ impl<'a> InputControl for App<'a> {
     }
     fn on_x(&mut self) {
         // Save defaults applies to root settings only
-        if self.editing_profile_idx.is_none() {
+        if self.editing_profile_idx.is_none() && !self.selected_tab().is_runtime() {
             self.save_default_settings();
         }
     }

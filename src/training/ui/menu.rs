@@ -266,6 +266,7 @@ unsafe fn render_profile_header_page(app: &mut App, root_pane: &Pane) {
 unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) {
     let root_tabs_clone = app.tabs.clone();
     let profile_tabs_clone = app.profile_tabs.clone();
+    let runtime = app.runtime_submenus.clone();
     let tab = app.selected_tab();
     for row in 0..NX_SUBMENU_ROWS {
         let menu_button_row = root_pane
@@ -289,6 +290,11 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
 
                 // Set Pane Visibility
                 title_text.set_text_string(submenu.title);
+                if let Some(data) = runtime.get(submenu.id) {
+                    let value = menu_button.find_pane_by_name_recursive_expect("ValueTxt");
+                    value.set_visible(true);
+                    value.as_textbox().set_text_string(&data.summary);
+                }
 
                 // In the actual 'layout.arc' file, every icon image is stacked
                 // into a single container pane, with each image directly on top of another.
@@ -344,16 +350,20 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
                     title_text.text_outline_enable(false);
                     title_text.set_color(178, 199, 211, 255);
                 }
+                if runtime.get(submenu.id).map_or(false, |d| d.disabled) {
+                    title_text.set_color(110, 110, 110, 255);
+                }
                 menu_button.set_visible(true);
                 menu_button
                     .find_pane_by_name_recursive_expect("Icon")
-                    .set_visible(true);
+                    .set_visible(!tab.is_runtime());
             }
         }
     }
 }
 
 unsafe fn render_toggle_page(app: &mut App, root_pane: &Pane, highlight: bool) {
+    let runtime = app.runtime_submenus.clone();
     let root_tabs_clone = app.tabs.clone();
     let profile_tabs_clone = app.profile_tabs.clone();
     let submenu = app.selected_submenu();
@@ -411,7 +421,8 @@ unsafe fn render_toggle_page(app: &mut App, root_pane: &Pane, highlight: bool) {
                     }
                 }
 
-                title_text.set_text_string(toggle.title);
+                let label = runtime.get(submenu.id).and_then(|d| d.labels.get(row * NX_SUBMENU_COLUMNS + col));
+                title_text.set_text_string(label.map_or(toggle.title, String::as_str));
 
                 if use_check_icon {
                     menu_button
@@ -560,7 +571,10 @@ unsafe fn render_confirmation_page(app: &mut App, root_pane: &Pane) {
     let show_cols = [1, 2]; // Columns in the middle of the page
     let no_col = show_cols[0]; // Left
     let yes_col = show_cols[1]; // Right
+    let runtime = app.selected_tab().is_runtime();
     let help_text = match app.confirmation_return_page {
+        AppPage::SUBMENU if runtime => "Reset all hit choices on this tab to Auto?",
+        AppPage::TOGGLE if runtime => "Reset this move to Auto?",
         AppPage::TOGGLE | AppPage::SLIDER => {
             "Are you sure you want to reset the current setting to the defaults?"
         }
@@ -772,14 +786,14 @@ pub unsafe fn draw(root_pane: &Pane) {
     // confirming a reset), Reset, and Clear Toggle in a weighted toggle menu
     let mut items: Vec<KeyHelp> = Vec::new();
     let mut hidden: Vec<&'static str> = Vec::new();
-    if app.editing_profile_idx.is_none() {
+    if app.editing_profile_idx.is_none() && !app.selected_tab().is_runtime() {
         items.push(KeyHelp {
             name: "SaveDefaults",
             glyphs: vec![*save_defaults_key.unwrap()],
             title: "Save Defaults",
             short: "Save",
         });
-    } else if app.active_cpu_count() > 1 && app.page != AppPage::CONFIRMATION {
+    } else if app.editing_profile_idx.is_some() && app.active_cpu_count() > 1 && app.page != AppPage::CONFIRMATION {
         items.push(KeyHelp {
             name: "SaveDefaults",
             glyphs: switch_cpu_glyphs,

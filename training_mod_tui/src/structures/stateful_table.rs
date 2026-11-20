@@ -126,9 +126,9 @@ impl<T: Clone + Serialize> StatefulTable<T> {
     }
 
     pub fn next_row_checked(&mut self) {
-        self.next_row();
-        if self.get_selected().is_none() {
-            self.next_row_checked();
+        for _ in 0..self.rows {
+            self.next_row();
+            if self.get_selected().is_some() { return; }
         }
     }
 
@@ -148,9 +148,9 @@ impl<T: Clone + Serialize> StatefulTable<T> {
     }
 
     pub fn prev_row_checked(&mut self) {
-        self.prev_row();
-        if self.get_selected().is_none() {
-            self.prev_row_checked();
+        for _ in 0..self.rows {
+            self.prev_row();
+            if self.get_selected().is_some() { return; }
         }
     }
 
@@ -170,9 +170,9 @@ impl<T: Clone + Serialize> StatefulTable<T> {
     }
 
     pub fn next_col_checked(&mut self) {
-        self.next_col();
-        if self.get_selected().is_none() {
-            self.next_col_checked();
+        for _ in 0..self.cols {
+            self.next_col();
+            if self.get_selected().is_some() { return; }
         }
     }
 
@@ -191,8 +191,10 @@ impl<T: Clone + Serialize> StatefulTable<T> {
     }
 
     pub fn prev_col_checked(&mut self) {
-        self.prev_col();
-        self.carriage_return();
+        for _ in 0..self.cols {
+            self.prev_col();
+            if self.get_selected().is_some() { return; }
+        }
     }
 
     /// If the selected cell is None, move selection to the left until you get Some.
@@ -240,8 +242,11 @@ pub struct StatefulTableIterator<'a, T: Clone + Serialize> {
 impl<'a, T: Clone + Serialize> Iterator for StatefulTableIterator<'a, T> {
     type Item = &'a T;
     fn next(&mut self) -> Option<Self::Item> {
-        self.index += 1;
-        self.stateful_table.get_by_idx(self.index - 1)
+        while self.index < self.stateful_table.full_len() {
+            self.index += 1;
+            if let Some(item) = self.stateful_table.get_by_idx(self.index - 1) { return Some(item); }
+        }
+        None
     }
 }
 

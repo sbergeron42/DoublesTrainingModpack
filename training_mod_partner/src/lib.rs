@@ -2,6 +2,7 @@
 //! flights logged on the Switch (`tests/`). The mod reads the game and calls these (`src/training/partner/`).
 
 pub mod hits;
+pub mod hit_choice;
 pub mod hurtdata;
 pub mod kit;
 pub mod knockback;
