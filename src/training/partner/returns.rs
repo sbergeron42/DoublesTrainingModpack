@@ -50,7 +50,8 @@ use training_mod_partner::plan::{
     fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
-use training_mod_partner::kit::{generated_kit_file, ground_kit_file, kit_file, Aerial, FighterKit, GroundHit, GroundMove, Hit, AERIALS, FRESH_DAMAGE, KIT_SD};
+use training_mod_partner::kit::{generated_kit_file, ground_kit_file, kit_file, Aerial, FighterKit, GroundHit, GroundMove, Hit, AERIALS, FRESH_DAMAGE, KIT_SD, SHORT_HOP_DAMAGE};
+use training_mod_partner::hits::HitMove;
 use training_mod_partner::knockback::{hitlag_end_from_hit, DI_FAN};
 use training_mod_partner::predict::{predict, Contact, Point};
 use training_mod_partner::specials::{plan_best_air, plan_best_moving, plan_best_over, plan_best_over_air, plan_best_over_moving, plan_one,
@@ -501,6 +502,9 @@ struct Rep {
     // The attack status the partner showed after the press (FIGHTER_STATUS_KIND_ATTACK .. ATTACK_HI4), and `attack_seen` its first
     // frame: that the input brought out the planned move, when planned.
     ground_status: i32,
+    // The menu's hit choice for the move planned with (`with_choice`): each chosen hit's name and damage, for the result. Empty:
+    // Auto.
+    choice: Vec<(String, f32, f32)>,
 }
 
 impl Rep {
@@ -630,6 +634,7 @@ impl Rep {
             ground_plan: None,
             ground_us: 0,
             ground_status: -1,
+            choice: Vec::new(),
         }
     }
 
@@ -697,7 +702,9 @@ impl Rep {
     fn set_hit(&mut self, hit: Hit) {
         let kit = partner_kit();
         self.chosen = hit;
-        self.attack = kit.attack(&hit);
+        let (attack, choice) = with_choice(kit.attack(&hit), HitMove::Air(hit.aerial));
+        self.attack = attack;
+        self.choice = choice;
     }
 
     /// The earliest airborne frame its double jump could show on, if it has one left (0 if not).
@@ -1167,7 +1174,9 @@ fn outcome(r: &mut Rep) -> (&'static str, String) {
     let sent_y = r.hit_sent.map(|(_, y)| y).or(r.sent_y);
     let wrong_way_sent = r.chosen.split && sent_y.map_or(false, |sy| (sy < 0.0) != (r.chosen.sends == Sends::Down));
     let (result, message) = if let Some((_, dealt)) = r.hit {
-        if dealt < r.attack.wanted_from || dealt >= r.attack.wanted_below || wrong_way_sent {
+        let named = chosen_landed(&r.choice, dealt, true);
+        let off = if r.choice.is_empty() { dealt < r.attack.wanted_from || dealt >= r.attack.wanted_below } else { named.is_none() };
+        if off || wrong_way_sent {
             ("wrong_hitbox", format!("Wrong hitbox: {}", other_boxes(&r.chosen)))
         } else {
             let way = match r.attack.sends {
@@ -1182,7 +1191,8 @@ fn outcome(r: &mut Rep) -> (&'static str, String) {
                     None => "",
                 },
             };
-            ("hit", format!("{}{}{}", move_name(&r.chosen).1, way, reacted))
+            let name = named.map_or_else(|| move_name(&r.chosen).1.to_string(), |n| format!("{} {}", move_name(&r.chosen).1, n));
+            ("hit", format!("{}{}{}", name, way, reacted))
         }
     } else if r.multi_hits > 0 {
         // Its holds met the target and the last hit didn't: dropped, or never caught.
@@ -1912,10 +1922,55 @@ fn with_tiers_above(hit: Hit) -> Hit {
     out
 }
 
+/// The chosen boxes of every planned move (`with_choice`), kept for the planner's `Move<'static>`: one copy of each set.
+static CHOSEN_BOXES: Lazy<Mutex<Vec<&'static [(u32, u32)]>>> = Lazy::new(|| Mutex::new(Vec::new()));
+
+fn chosen_slice(pairs: Vec<(u32, u32)>) -> &'static [(u32, u32)] {
+    let mut all = CHOSEN_BOXES.lock().unwrap();
+    if let Some(&s) = all.iter().find(|s| s[..] == pairs[..]) {
+        return s;
+    }
+    let s: &'static [(u32, u32)] = Box::leak(pairs.into_boxed_slice());
+    all.push(s);
+    s
+}
+
+/// The menu's hit choice for a move (the hit-choice plan's step 2, SSBU Reversing Agent docs/PARTNER_HIT_CHOICE.md): of the
+/// option's wanted boxes (its way and damage tiers), only the chosen hits' (`hit_choice::chosen_boxes`). An option with none of
+/// them wants nothing: it makes no plan, and the options leave it out (`first_frame`). Nothing chosen (Auto): the option as it
+/// was. Also each chosen hit's name and damage, for the result.
+fn with_choice(attack: Move<'static>, mv: HitMove) -> (Move<'static>, Vec<(String, f32, f32)>) {
+    let Some((pairs, named)) = super::hit_choice::chosen_boxes(PARTNER_KIND.load(Relaxed), mv) else {
+        return (attack, Vec::new());
+    };
+    let mut keep: Vec<(u32, u32)> =
+        attack.boxes.iter().filter(|b| attack.wants(b) && pairs.binary_search(&(b.frame, b.id)).is_ok()).map(|b| (b.frame, b.id)).collect();
+    keep.sort_unstable();
+    keep.dedup();
+    if keep.is_empty() {
+        return (Move { wanted_from: f32::MAX, wanted_below: f32::MAX, chosen: &[], ..attack }, named);
+    }
+    (Move { chosen: chosen_slice(keep), ..attack }, named)
+}
+
+/// The chosen hit a dealt damage is, if any: its own damage fresh (`kit::FRESH_DAMAGE`) or not, and for an aerial from a short
+/// hop too (`kit::SHORT_HOP_DAMAGE`), give or take the log's rounding.
+fn chosen_landed(choice: &[(String, f32, f32)], dealt: f32, air: bool) -> Option<String> {
+    let factors: &[f32] = if air {
+        &[1.0, FRESH_DAMAGE, SHORT_HOP_DAMAGE, SHORT_HOP_DAMAGE * FRESH_DAMAGE]
+    } else {
+        &[1.0, FRESH_DAMAGE]
+    };
+    choice
+        .iter()
+        .find(|(_, lo, hi)| factors.iter().any(|f| dealt / f >= lo - 0.06 && dealt / f <= hi + 0.06))
+        .map(|(n, _, _)| n.clone())
+}
+
 /// The first frame a move's wanted boxes are up.
 fn first_frame(hit: &Hit) -> Option<u32> {
     let kit = partner_kit();
-    let attack = kit.attack(hit);
+    let attack = with_choice(kit.attack(hit), HitMove::Air(hit.aerial)).0;
     kit.air_boxes(hit.aerial).iter().filter(|b| attack.wants(b)).map(|b| b.frame as u32).min()
 }
 
@@ -2538,7 +2593,7 @@ pub fn detail() -> String {
          fan_hit={} hitlag_read={} hitlag_end={} fan_checks={} fan_last={} early={} early_mode={} fan_us={} fan_plan_us={} fan_err20={:.3} fan_di={} \
          special={} press_on={} second_on={} steer={} age_charge={} special_hit_on={} special_id={} special_damage={:.2} \
          special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} \
-         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} result={}",
+         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} choice={} result={}",
         r.planning as i32,
         r.start_x,
         match r.stimulus {
@@ -2705,6 +2760,7 @@ pub fn detail() -> String {
         r.ground_plan.map_or("none".to_string(), |p| ground_plan_text(&p)),
         r.ground_us,
         r.ground_status,
+        if r.choice.is_empty() { "-".to_string() } else { r.choice.iter().map(|(n, _, _)| n.replace(' ', "_")).collect::<Vec<_>>().join("|") },
         r.result,
     )
 }
@@ -2737,7 +2793,7 @@ fn ground_options(mv: GroundMove, toward: f32) -> Vec<(GroundHit, Option<f32>)> 
         .filter_map(|way| {
             let weakest = kit.ground_hits_of(mv).copied().filter(|h| h.sends == way).min_by(|x, y| x.damage.0.total_cmp(&y.damage.0))?;
             let hit = ground_with_tiers_above(weakest);
-            let attack = kit.ground_attack(&hit);
+            let attack = with_choice(kit.ground_attack(&hit), HitMove::Ground(mv)).0;
             let first = kit.ground_air_boxes(mv).iter().filter(|b| attack.wants(b)).map(|b| b.frame).min()?;
             let faces = match way {
                 Sends::Ahead => Some(toward),
@@ -2833,7 +2889,7 @@ unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     for &(hit, faces) in &options {
         let motion = partner_kit().ground_motion(mv);
         let p = {
-            let kit = Kit { attack: partner_kit().ground_attack(&hit), jostle: NO_JOSTLE, ..base_kit() };
+            let kit = Kit { attack: with_choice(partner_kit().ground_attack(&hit), HitMove::Ground(mv)).0, jostle: NO_JOSTLE, ..base_kit() };
             plan_ground(&kit, &motion, x, y, lr, room, runs, faces, &r.target_from(now), 1)
         };
         if lands(&p).map_or(false, |m| m >= THIN_MARGIN) {
@@ -2875,7 +2931,7 @@ unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     };
     r.ground_hit = Some(hit);
     r.ground_plan = Some(planned.plan);
-    r.attack = partner_kit().ground_attack(&hit);
+    (r.attack, r.choice) = with_choice(partner_kit().ground_attack(&hit), HitMove::Ground(hit.mv));
     r.plan_miss = None;
     r.plan_frame = now;
     r.start_vx = vx;
@@ -3013,7 +3069,12 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
     let (result, message) = if let Some((_, dealt)) = r.hit {
         if wrong_move {
             ("wrong_move", format!("Wrong move: status {} came out, not the {}", r.ground_status, hit.mv.name()))
-        } else if dealt / FRESH_DAMAGE < r.attack.wanted_from || dealt / FRESH_DAMAGE >= r.attack.wanted_below || wrong_way_sent {
+        } else if (if r.choice.is_empty() {
+            dealt / FRESH_DAMAGE < r.attack.wanted_from || dealt / FRESH_DAMAGE >= r.attack.wanted_below
+        } else {
+            chosen_landed(&r.choice, dealt, false).is_none()
+        }) || wrong_way_sent
+        {
             ("wrong_hitbox", format!("Wrong hitbox: another box of the {}", hit.mv.name()))
         } else {
             let way = match hit.sends {

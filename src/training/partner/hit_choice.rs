@@ -50,6 +50,31 @@ pub fn chosen_hits(kind: i32, mv: HitMove) -> Vec<NamedHit> {
     choices.resolve(kind, mv, &hits)
 }
 
+/// The menu's choice for a move, for the planner (`returns.rs` `with_choice`): the chosen hits' boxes, sorted (frame, id) as
+/// `plan::Move::chosen` wants them, and each chosen hit's name and damage for the drill's result. A "Full" hit's damage is both
+/// hits' together, so only its most counts. None: nothing chosen (Auto), or no chosen name is in the fighter's hits files.
+pub fn chosen_boxes(kind: i32, mv: HitMove) -> Option<(Vec<(u32, u32)>, Vec<(String, f32, f32)>)> {
+    let named = chosen_hits(kind, mv);
+    if named.is_empty() {
+        return None;
+    }
+    let hits = loaded_hits(kind);
+    let mut pairs: Vec<(u32, u32)> = named.iter().flat_map(|h| h.chosen(&hits)).collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    if pairs.is_empty() {
+        return None;
+    }
+    let damage = named
+        .iter()
+        .map(|h| {
+            let lo = if h.how == training_mod_partner::hits::How::Full { 0.0 } else { h.damage.0 };
+            (h.name.clone(), lo, h.damage.1)
+        })
+        .collect();
+    Some((pairs, damage))
+}
+
 /// The current Partner row, including edits made before the menu closes.
 fn partner_kind(app: &App) -> Option<i32> {
     let row = app
