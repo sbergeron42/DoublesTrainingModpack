@@ -50,7 +50,7 @@ use training_mod_partner::plan::{
     fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
-use training_mod_partner::kit::{generated_kit_file, ground_kit_file, kit_file, Aerial, FighterKit, GroundHit, GroundMove, Hit, AERIALS, KIT_SD};
+use training_mod_partner::kit::{generated_kit_file, ground_kit_file, kit_file, Aerial, FighterKit, GroundHit, GroundMove, Hit, AERIALS, FRESH_DAMAGE, KIT_SD};
 use training_mod_partner::knockback::{hitlag_end_from_hit, DI_FAN};
 use training_mod_partner::predict::{predict, Contact, Point};
 use training_mod_partner::specials::{plan_best_air, plan_best_moving, plan_best_over, plan_best_over_air, plan_best_over_moving, plan_one,
@@ -213,7 +213,9 @@ const NO_JOSTLE: Jostle<'static> =
     Jostle { jump: &[], fall: &[], double: &[], attack: &[], jump_from: 0.0, speed_now: 0.0, way_now: 0.0, double_on: 0 };
 /// What another fighter's kit file doesn't give: Zelda's (the double jump's earliest frames, the dash's timing, how a turn brakes,
 /// the earliest attack frames). Its jostle boxes are set per plan (`Rep::jostle_kit`).
-const OTHER_REST: Kit<'static> = Kit { jostle: NO_JOSTLE, ..ZELDA_KIT };
+/// No walk table: a kit without one makes no walk plans (2026-11-20, a Codex review of milestone 3: Zelda's walk speeds stood in
+/// for the fighter's own, a few units off at a 24-frame walk). Every kit of the sweep has its own `walk=`.
+const OTHER_REST: Kit<'static> = Kit { jostle: NO_JOSTLE, walk: &[], ..ZELDA_KIT };
 
 /// The partner's jostle boxes for a forward jump from the ground and its forward air: Zelda's tables, or another fighter's from its
 /// kit file's `jostle` lines (none: no push modelled).
@@ -2954,7 +2956,28 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     None
 }
 
+/// The status a ground move's attack starts in: the first attack status `ground_frame` sees (`Rep::ground_status`). The sweep's
+/// hit reps (3,059, 2026-11-20): dash attack 41, forward tilt 42, up tilt 43, down tilt 44, forward smash 45, down smash 48, up
+/// smash 51, each move only its own.
+fn ground_move_status(mv: GroundMove) -> i32 {
+    match mv {
+        GroundMove::Jab => *FIGHTER_STATUS_KIND_ATTACK,
+        GroundMove::DashAttack => *FIGHTER_STATUS_KIND_ATTACK_DASH,
+        GroundMove::Ftilt => *FIGHTER_STATUS_KIND_ATTACK_S3,
+        GroundMove::Utilt => *FIGHTER_STATUS_KIND_ATTACK_HI3,
+        GroundMove::Dtilt => *FIGHTER_STATUS_KIND_ATTACK_LW3,
+        GroundMove::Fsmash => *FIGHTER_STATUS_KIND_ATTACK_S4_START,
+        GroundMove::Usmash => *FIGHTER_STATUS_KIND_ATTACK_HI4_START,
+        GroundMove::Dsmash => *FIGHTER_STATUS_KIND_ATTACK_LW4_START,
+    }
+}
+
 /// How a ground return ended: as an aerial's (`outcome`), by the damage it dealt and, for a split hit, the way the target went.
+/// Another attack than the planned one (a dash attack for a forward smash) is `wrong_move`, not a hit: a move with one damage
+/// tier takes any damage (`wanted_from` 0, `wanted_below` MAX), so the damage alone can't tell (the same review).
+/// The damage dealt is the fresh move's (`kit::FRESH_DAMAGE`, 1.05): the range is in the boxes' own damage, so it's compared
+/// divided by that (a Codex audit, 2026-11-20: Donkey Kong's 17% down smash box dealt 17.85 against its range 0 to 17.5, 13 of
+/// the sweep's wrong_hitbox reps a hit). A ground hit's range, unlike an aerial's, isn't chosen to keep dealt damage inside it.
 fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
     let reacted = match (r.first_input, r.stimulus_frame()) {
         (Some(input), Some(s)) => format!(" (+{}f)", input as i64 - s as i64),
@@ -2986,8 +3009,11 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
             }
             _ => sent_y.map_or(false, |sy| (sy < 0.0) != (hit.sends == Sends::Down)),
         };
+    let wrong_move = r.ground_status >= 0 && r.ground_status != ground_move_status(hit.mv);
     let (result, message) = if let Some((_, dealt)) = r.hit {
-        if dealt < r.attack.wanted_from || dealt >= r.attack.wanted_below || wrong_way_sent {
+        if wrong_move {
+            ("wrong_move", format!("Wrong move: status {} came out, not the {}", r.ground_status, hit.mv.name()))
+        } else if dealt / FRESH_DAMAGE < r.attack.wanted_from || dealt / FRESH_DAMAGE >= r.attack.wanted_below || wrong_way_sent {
             ("wrong_hitbox", format!("Wrong hitbox: another box of the {}", hit.mv.name()))
         } else {
             let way = match hit.sends {
