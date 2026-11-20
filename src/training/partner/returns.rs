@@ -504,7 +504,7 @@ struct Rep {
     ground_status: i32,
     // The menu's hit choice for the move planned with (`with_choice`): each chosen hit's name and damage, for the result. Empty:
     // Auto.
-    choice: Vec<(String, f32, f32)>,
+    choice: Vec<super::hit_choice::Chosen>,
 }
 
 impl Rep {
@@ -1173,8 +1173,8 @@ fn outcome(r: &mut Rep) -> (&'static str, String) {
     // that sends down: in its hitlag (`hit_sent`), else after it. Its launch unread (the rep over first), it goes by the damage alone.
     let sent_y = r.hit_sent.map(|(_, y)| y).or(r.sent_y);
     let wrong_way_sent = r.chosen.split && sent_y.map_or(false, |sy| (sy < 0.0) != (r.chosen.sends == Sends::Down));
-    let (result, message) = if let Some((_, dealt)) = r.hit {
-        let named = chosen_landed(&r.choice, dealt, true);
+    let (result, message) = if let Some((frame, dealt)) = r.hit {
+        let named = chosen_landed(&r.choice, dealt, true, hit_attack_frame(r, frame));
         let off = if r.choice.is_empty() { dealt < r.attack.wanted_from || dealt >= r.attack.wanted_below } else { named.is_none() };
         if off || wrong_way_sent {
             ("wrong_hitbox", format!("Wrong hitbox: {}", other_boxes(&r.chosen)))
@@ -1939,7 +1939,7 @@ fn chosen_slice(pairs: Vec<(u32, u32)>) -> &'static [(u32, u32)] {
 /// option's wanted boxes (its way and damage tiers), only the chosen hits' (`hit_choice::chosen_boxes`). An option with none of
 /// them wants nothing: it makes no plan, and the options leave it out (`first_frame`). Nothing chosen (Auto): the option as it
 /// was. Also each chosen hit's name and damage, for the result.
-fn with_choice(attack: Move<'static>, mv: HitMove) -> (Move<'static>, Vec<(String, f32, f32)>) {
+fn with_choice(attack: Move<'static>, mv: HitMove) -> (Move<'static>, Vec<super::hit_choice::Chosen>) {
     let Some((pairs, named)) = super::hit_choice::chosen_boxes(PARTNER_KIND.load(Relaxed), mv) else {
         return (attack, Vec::new());
     };
@@ -1953,18 +1953,24 @@ fn with_choice(attack: Move<'static>, mv: HitMove) -> (Move<'static>, Vec<(Strin
     (Move { chosen: chosen_slice(keep), ..attack }, named)
 }
 
-/// The chosen hit a dealt damage is, if any: its own damage fresh (`kit::FRESH_DAMAGE`) or not, and for an aerial from a short
-/// hop too (`kit::SHORT_HOP_DAMAGE`), give or take the log's rounding.
-fn chosen_landed(choice: &[(String, f32, f32)], dealt: f32, air: bool) -> Option<String> {
-    let factors: &[f32] = if air {
-        &[1.0, FRESH_DAMAGE, SHORT_HOP_DAMAGE, SHORT_HOP_DAMAGE * FRESH_DAMAGE]
-    } else {
-        &[1.0, FRESH_DAMAGE]
-    };
+/// The chosen hit that landed, if any: its damage (dealt fresh, `kit::FRESH_DAMAGE`, as Training deals every hit, and for an
+/// aerial from a short hop too, `kit::SHORT_HOP_DAMAGE`), on an attack frame `k` of its windows, give or take one. Damage alone
+/// can't tell some: Captain Falcon's up air has a 9% box in its clean window (the knee) and its late one (the Tipman's leg). On
+/// the box (2026-11-20, test hc), 3 of 6 "Tipman" reps dealt the clean leg's 10% from a short hop (8.93), on attack frame 7.
+fn chosen_landed(choice: &[super::hit_choice::Chosen], dealt: f32, air: bool, k: Option<u32>) -> Option<String> {
+    let factors: &[f32] = if air { &[FRESH_DAMAGE, SHORT_HOP_DAMAGE * FRESH_DAMAGE] } else { &[FRESH_DAMAGE] };
     choice
         .iter()
-        .find(|(_, lo, hi)| factors.iter().any(|f| dealt / f >= lo - 0.06 && dealt / f <= hi + 0.06))
-        .map(|(n, _, _)| n.clone())
+        .find(|c| {
+            factors.iter().any(|f| dealt / f >= c.damage.0 - 0.03 && dealt / f <= c.damage.1 + 0.03)
+                && (c.windows.is_empty() || k.map_or(true, |k| c.windows.iter().any(|&(a, b)| k + 1 >= a && k <= b + 1)))
+        })
+        .map(|c| c.name.clone())
+}
+
+/// The attack frame a hit on `frame` landed on (1 = the attack's first), from its first attack status (`Rep::attack_seen`).
+fn hit_attack_frame(r: &Rep, frame: u32) -> Option<u32> {
+    r.attack_seen.filter(|&s| frame >= s).map(|s| frame - s + 1)
 }
 
 /// The first frame a move's wanted boxes are up.
@@ -2760,7 +2766,7 @@ pub fn detail() -> String {
         r.ground_plan.map_or("none".to_string(), |p| ground_plan_text(&p)),
         r.ground_us,
         r.ground_status,
-        if r.choice.is_empty() { "-".to_string() } else { r.choice.iter().map(|(n, _, _)| n.replace(' ', "_")).collect::<Vec<_>>().join("|") },
+        if r.choice.is_empty() { "-".to_string() } else { r.choice.iter().map(|c| c.name.replace(' ', "_")).collect::<Vec<_>>().join("|") },
         r.result,
     )
 }
@@ -3072,7 +3078,7 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
         } else if (if r.choice.is_empty() {
             dealt / FRESH_DAMAGE < r.attack.wanted_from || dealt / FRESH_DAMAGE >= r.attack.wanted_below
         } else {
-            chosen_landed(&r.choice, dealt, false).is_none()
+            chosen_landed(&r.choice, dealt, false, r.hit.and_then(|(frame, _)| hit_attack_frame(r, frame))).is_none()
         }) || wrong_way_sent
         {
             ("wrong_hitbox", format!("Wrong hitbox: another box of the {}", hit.mv.name()))

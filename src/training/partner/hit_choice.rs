@@ -50,10 +50,21 @@ pub fn chosen_hits(kind: i32, mv: HitMove) -> Vec<NamedHit> {
     choices.resolve(kind, mv, &hits)
 }
 
+/// A chosen hit as the drill's result tells it: by its damage and the attack frames of its windows.
+#[derive(Clone, Debug)]
+pub struct Chosen {
+    pub name: String,
+    pub damage: (f32, f32),
+    /// Its windows' first and last attack frames. Empty for a hit through holds or a "Full" one, whose last hit's frame moves
+    /// with the hitlag before it: told by its damage alone.
+    pub windows: Vec<(u32, u32)>,
+}
+
 /// The menu's choice for a move, for the planner (`returns.rs` `with_choice`): the chosen hits' boxes, sorted (frame, id) as
-/// `plan::Move::chosen` wants them, and each chosen hit's name and damage for the drill's result. A "Full" hit's damage is both
-/// hits' together, so only its most counts. None: nothing chosen (Auto), or no chosen name is in the fighter's hits files.
-pub fn chosen_boxes(kind: i32, mv: HitMove) -> Option<(Vec<(u32, u32)>, Vec<(String, f32, f32)>)> {
+/// `plan::Move::chosen` wants them, and each chosen hit for the drill's result. A "Full" hit's damage is both hits' together,
+/// so only its most counts. None: nothing chosen (Auto), or no chosen name is in the fighter's hits files.
+pub fn chosen_boxes(kind: i32, mv: HitMove) -> Option<(Vec<(u32, u32)>, Vec<Chosen>)> {
+    use training_mod_partner::hits::How;
     let named = chosen_hits(kind, mv);
     if named.is_empty() {
         return None;
@@ -65,14 +76,19 @@ pub fn chosen_boxes(kind: i32, mv: HitMove) -> Option<(Vec<(u32, u32)>, Vec<(Str
     if pairs.is_empty() {
         return None;
     }
-    let damage = named
+    let chosen = named
         .iter()
-        .map(|h| {
-            let lo = if h.how == training_mod_partner::hits::How::Full { 0.0 } else { h.damage.0 };
-            (h.name.clone(), lo, h.damage.1)
+        .map(|h| Chosen {
+            name: h.name.clone(),
+            damage: (if h.how == How::Full { 0.0 } else { h.damage.0 }, h.damage.1),
+            windows: if h.how == How::Alone {
+                hits.windows.iter().filter(|w| w.mv == h.mv && h.windows.contains(&w.index)).map(|w| (w.from, w.to)).collect()
+            } else {
+                Vec::new()
+            },
         })
         .collect();
-    Some((pairs, damage))
+    Some((pairs, chosen))
 }
 
 /// The current Partner row, including edits made before the menu closes.
