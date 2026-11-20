@@ -96,6 +96,10 @@ fn check_ground_paths() {
                     trace.push(format!("t{t}:{e:+.2}/s{s}/v{:.2}~{:.2}", vx.abs(), path[t as usize].speed));
                 }
             }
+            // A press on the brake's first two frames came out late (plan::BRAKE_ATTACK_FROM): the planner no longer makes it.
+            if at(press).map(|v| v.0) == Some(5) && press <= hold + 3 && std::env::var("ALL_PRESSES").is_err() {
+                continue;
+            }
             let Some((_, xa, _, _)) = at(press + 2) else { continue };
             let ea = (xa - path[press as usize + 2].x) * way;
             // The attack from its first frame to the hit (or 20 frames).
@@ -109,9 +113,21 @@ fn check_ground_paths() {
             let f1 = path[press as usize + 2];
             let attack_lr = plan_lr;
             let hit_frame: u32 = p[7].parse().unwrap_or(0);
-            let n = hit_frame.max(1).min(40);
+            // Up to the attack frame before the logged hit: from the hit on, the hitlag holds the partner where it is.
+            let first_attack_frame = f2 - 1 + press; // attack frame k shows on first_attack_frame + k
+            let before_hit = r.get("hit").and_then(|h| h.parse::<i64>().ok()).filter(|&h| h > first_attack_frame as i64 + 1).map(|h| (h - first_attack_frame as i64 - 1) as u32);
+            let n = before_hit.map_or(hit_frame, |b| b.min(hit_frame.max(1))).max(1).min(40);
             let kit = Kit { attack: fk.ground_attack(fk.ground_hits_of(mv).next().unwrap()), ..base };
-            let apath = ground_attack_path(&kit, &motion, attack_lr, f1.x, way * f1.speed, n);
+            // plan_ground's DASH_TILT_KEEP: a jab or tilt pressed in a dash (3) or a dash back (7) keeps 2/3 of the speed.
+            let keep = match (at(press).map(|v| v.0), motion.kind) {
+                (Some(3) | Some(7), training_mod_partner::plan::GroundKind::Jab | training_mod_partner::plan::GroundKind::Tilt)
+                    if std::env::var("OLD_KEEP").is_err() =>
+                {
+                    training_mod_partner::plan::DASH_TILT_KEEP
+                }
+                _ => 1.0,
+            };
+            let apath = ground_attack_path(&kit, &motion, attack_lr, f1.x, way * f1.speed * keep, n);
             let eh = match at(press + 1 + n) {
                 Some((_, xh, _, _)) => (xh - apath[n as usize - 1].0) * way,
                 None => f32::NAN,
@@ -124,6 +140,19 @@ fn check_ground_paths() {
                 g.0 += 1;
                 g.1 += eh;
                 g.2 += eh.abs();
+            }
+            // FILTER=<text>: print the matching reps' attack frames, logged move against the model's, frame by frame.
+            if let Ok(fl) = std::env::var("FILTER") {
+                let label = format!("{} {} {kind_name} status {st}", parts[1], mv.name());
+                if fl.split(',').all(|w| label.contains(w)) {
+                    let mut moves = Vec::new();
+                    for k in 1..=n.min(16) {
+                        let (Some(a), Some(b)) = (at(press + k), at(press + 1 + k)) else { break };
+                        let model = if k == 1 { (apath[0].0 - path[press as usize + 1].x) * way } else { (apath[k as usize - 1].0 - apath[k as usize - 2].0) * way };
+                        moves.push(format!("f{k}:{:+.2}~{:+.2}/s{}", (b.1 - a.1) * way, model, b.0));
+                    }
+                    println!("{label} rep {} hold {hold} press {press} lr {attack_lr} way {way}: path {}\n    attack {}", r["rep"], trace.join(" "), moves.join(" "));
+                }
             }
             let e = stats.entry(kind_name.clone()).or_default();
             e.0 += 1;

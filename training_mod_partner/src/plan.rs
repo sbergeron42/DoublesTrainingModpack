@@ -1178,7 +1178,11 @@ pub const DASH_SMASH_TO: u32 = 3;
 pub fn ground_starts(state: Ground) -> GroundStarts {
     let all = GroundStarts { jab: true, tilt: true, forward_smash: true, up_smash: true, down_smash: true, dash_attack: false, jump: true };
     match state {
-        Ground::Wait | Ground::Stopped | Ground::Walk | Ground::RunBrake(_) => all,
+        Ground::Wait | Ground::Stopped | Ground::Walk => all,
+        // An attack input on the brake's first two frames comes out on its fifth anyway (BRAKE_ATTACK_FROM): left out, so the press
+        // a plan makes is the frame the attack shows two frames after.
+        Ground::RunBrake(n) if n >= BRAKE_ATTACK_FROM => all,
+        Ground::RunBrake(_) => GroundStarts { jump: true, ..Default::default() },
         Ground::Dash { n, let_go } => GroundStarts {
             jab: false,
             tilt: let_go && n >= DASH_TILT_FROM,
@@ -1191,6 +1195,17 @@ pub fn ground_starts(state: Ground) -> GroundStarts {
         Ground::Run => GroundStarts { up_smash: true, dash_attack: true, jump: true, ..Default::default() },
     }
 }
+
+/// The run's brake frame (from 1) an attack input may come on and show two frames later, on the brake's frame 5. The box's
+/// new-build lane runs (2026-11-20, 10 Cloud pairs): pressed on the brake's first frame, 98 of 103 attacks came out 4 frames later
+/// (on its fifth); on its second, 11 of 13 three frames later (its fifth); from its third, every one two frames later.
+pub const BRAKE_ATTACK_FROM: u32 = 3;
+
+/// A jab or tilt pressed in a dash (let go, or a dash back's) keeps this share of the dash's speed from its first frame (that frame
+/// itself moves the dash's speed): Donkey Kong's up tilt 1.26 to 0.84, Yoshi's 1.03 to 0.69, the down tilt and forward tilt alike
+/// where they don't move by their own motion; then `ground_brake` a frame as ever (the box's new-build lane runs, 2026-11-20). A
+/// dash attack keeps it all, a smash loses its start brake (`SMASH_START_BRAKE`).
+pub const DASH_TILT_KEEP: f32 = 2.0 / 3.0;
 
 /// The walk's stick for its first `WALK_FULL_ON` frames: just under the dash's (common.prc dash_stick_x 0.85 is 107.95 of 127).
 /// Full stick on the walk's second frame dashed; on its third it walks, faster than 107 throughout or 100 then full (the user,
@@ -1439,11 +1454,15 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 let f = path[press as usize + 2];
                 if ground_starts(path[press as usize].state).allows(m.kind) && inside(f.x) {
                     let mm = if matches!(path[press as usize].state, Ground::RunBrake(_) | Ground::Stopped) { &slid_m } else { m };
+                    let keep = match (path[press as usize].state, m.kind) {
+                        (Ground::Dash { .. }, GroundKind::Jab | GroundKind::Tilt) => DASH_TILT_KEEP,
+                        _ => 1.0,
+                    };
                     if along {
-                        attack(GroundPlan { hold, press, ..dashed }, f.x, way * f.speed, mm);
+                        attack(GroundPlan { hold, press, ..dashed }, f.x, way * f.speed * keep, mm);
                     }
                     if turned && matches!(path[press as usize].state, Ground::Dash { let_go: true, n } if n >= DASH_TILT_FROM) {
-                        attack(GroundPlan { hold, press, lr: -way, turns: true, ..dashed }, f.x, way * f.speed, mm);
+                        attack(GroundPlan { hold, press, lr: -way, turns: true, ..dashed }, f.x, way * f.speed * keep, mm);
                     }
                 }
             }
