@@ -13,7 +13,7 @@
 //! spots, the neutral air's last hit, the up air (17% and 12% together), and the down air's late hit and meteor.
 
 use crate::knockback::Lr;
-use crate::plan::{DoubleAnim, GroundKind, GroundMotion, Hitbox, Hold, Kit, Move, Sends};
+use crate::plan::{DoubleAnim, GroundKind, GroundMotion, Hitbox, Hold, Kit, Move, Sends, SMASH_START_BRAKE};
 
 /// The kit files built in, by fighter name.
 pub const KIT_FILES: [(&str, &str); 5] = [
@@ -1075,6 +1075,7 @@ impl FighterKit {
             kind: mv.kind(),
             moves: self.ground_moves[i].unwrap_or(false),
             start: self.ground_start[i],
+            start_brake: SMASH_START_BRAKE,
             lead,
             reverses: mv == GroundMove::Ftilt,
         }

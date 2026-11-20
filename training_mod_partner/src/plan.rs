@@ -1106,8 +1106,11 @@ pub struct GroundMotion {
     /// `root_up`) replaces the speed. Else the speed slides on, less `ground_brake` a frame.
     pub moves: bool,
     /// An up or down smash's start (ATTACK_HI4_START, ATTACK_LW4_START), in frames: from its second frame through the attack's first
-    /// after it, the speed loses `SMASH_START_BRAKE` times `ground_brake` a frame. 0 for the other moves.
+    /// after it, the speed loses `start_brake` times `ground_brake` a frame. 0 for the other moves.
     pub start: u32,
+    /// How many times `ground_brake` that start loses a frame: `SMASH_START_BRAKE` pressed in a dash or a run; 1 out of a walk, the
+    /// run's brake or a stop (the second ground capture and the box's first new-build lane runs, 2026-11-20).
+    pub start_brake: f32,
     /// Frames its stick goes on before the press, which must come after the reaction and after the dash's stick: the down tilt
     /// crouches 2 first (the ground capture's input). 0 for the rest.
     pub lead: u32,
@@ -1139,7 +1142,7 @@ pub fn ground_attack_path(kit: &Kit, m: &GroundMotion, lr: f32, x1: f32, v1: f32
         if k > 1 {
             let slows = |v: f32, by: f32| v.signum() * (v.abs() - by).max(0.0);
             v = if m.start > 0 && k <= m.start + 1 {
-                slows(v, SMASH_START_BRAKE * kit.ground_brake)
+                slows(v, m.start_brake * kit.ground_brake)
             } else if m.moves {
                 0.0
             } else {
@@ -1374,7 +1377,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
     if !kit.walk.is_empty() && faces_ok(facing) {
         let walk_room = run_room.0.min(room.0);
         let frames = MAX_WALK + m.lead + MAX_WAIT + 4;
-        let walk_m = GroundMotion { start: 0, ..*m };
+        let walk_m = GroundMotion { start_brake: 1.0, ..*m };
         for hold in 2..=MAX_WALK {
             let path = ground_walk_path(kit, x, facing, hold, frames);
             if (path[hold as usize + 1].x - x) * facing > walk_room {
@@ -1423,6 +1426,11 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         }
         // A dash attack only with the stick held through its press: pressed after the stick was let go, the PC lane's sample batch
         // (m3d, 2026-11-19) got a jab (36) or no attack (33) of 69, against 22 dash attacks of 22 held.
+        // A smash pressed out of the run's brake or once the dash has stopped loses `ground_brake` a frame through its start, as out
+        // of a walk: the doubled brake is a dash's and a run's (the box's first new-build lane runs, 2026-11-20: down smashes out of
+        // the brake went 1.2 to 2.3 units further than the doubled brake had them; the ground captures, Mario, Zelda and Fox: 1.250,
+        // 1.148, 1.046 out of Mario's brake, 1.658, 1.454, 1.250 out of his dash).
+        let slid_m = GroundMotion { start_brake: 1.0, ..*m };
         for hold in (1..=GROUND_MAX_HOLD).filter(|_| m.kind != GroundKind::DashAttack) {
             let path = ground_path(kit, x, way, back, hold, tail);
             // After the dash's stick, and its lead (published from press - lead on, after the dash's last at hold - 1).
@@ -1430,11 +1438,12 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
             for press in from..=(from + GROUND_LET_GO_WAIT).min(tail - 3) {
                 let f = path[press as usize + 2];
                 if ground_starts(path[press as usize].state).allows(m.kind) && inside(f.x) {
+                    let mm = if matches!(path[press as usize].state, Ground::RunBrake(_) | Ground::Stopped) { &slid_m } else { m };
                     if along {
-                        attack(GroundPlan { hold, press, ..dashed }, f.x, way * f.speed, m);
+                        attack(GroundPlan { hold, press, ..dashed }, f.x, way * f.speed, mm);
                     }
                     if turned && matches!(path[press as usize].state, Ground::Dash { let_go: true, n } if n >= DASH_TILT_FROM) {
-                        attack(GroundPlan { hold, press, lr: -way, turns: true, ..dashed }, f.x, way * f.speed, m);
+                        attack(GroundPlan { hold, press, lr: -way, turns: true, ..dashed }, f.x, way * f.speed, mm);
                     }
                 }
             }
