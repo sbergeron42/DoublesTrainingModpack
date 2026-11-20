@@ -1551,9 +1551,9 @@ fn gap(hx: f32, hy: f32, hz: f32, to: (f32, f32, f32), radius: f32, tx: f32, ty:
 }
 
 /// A circle around a whole shape: its centre and radius, relative to the fighter's position.
-pub(crate) type Bound = (f32, f32, f32);
+pub type Bound = (f32, f32, f32);
 
-fn bound(shape: &[Capsule]) -> Bound {
+pub fn bound(shape: &[Capsule]) -> Bound {
     let (mut lo_x, mut lo_y, mut hi_x, mut hi_y, mut r) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN, 0f32);
     for c in shape {
         lo_x = lo_x.min(c.ax).min(c.bx);
@@ -1594,7 +1594,7 @@ fn gap_shape(hx: f32, hy: f32, hz: f32, to: (f32, f32, f32), radius: f32, tx: f3
 impl Target<'_> {
     /// How far a hitbox is from the target on frame `ti` of its path: from its real hurtboxes when known. `bounds` are their
     /// shapes' circles, frame by frame.
-    pub(crate) fn gap(&self, ti: usize, hx: f32, hy: f32, hz: f32, to: (f32, f32, f32), radius: f32, bounds: &[Option<Bound>]) -> f32 {
+    pub fn gap(&self, ti: usize, hx: f32, hy: f32, hz: f32, to: (f32, f32, f32), radius: f32, bounds: &[Option<Bound>]) -> f32 {
         let (tx, ty) = self.path[ti];
         match self.shapes.get(ti) {
             Some(Some(shape)) => gap_shape(hx, hy, hz, to, radius, tx, ty, shape, self.grow, bounds.get(ti).copied().flatten()),
