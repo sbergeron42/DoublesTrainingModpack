@@ -176,6 +176,99 @@ const KIT_GM_RUN_USMASH_BACK: u32 = 267;
 const KIT_GM_DASH_FTILT: u32 = 268;
 const KIT_GM_DASH_STOP_FTILT: u32 = 269;
 const KIT_GM_BRAKE_FTILT_BACK: u32 = 270;
+// Milestone 3, walk starts and more (2026-11-20, the user: "there is an optimal way to accel into a walk without triggering a
+// dash"; "full stick is safe on third frame pretty sure but verify with capture"). Walks with the stick just under the dash's 0.85
+// (107 of 127) for 1, 2 or 3 frames and then full, 107 throughout, and 100 then full on the 3rd; out of that walk (12 frames, full on
+// the 3rd) each attack; a dash back held 8 frames, then the stick flicked toward the target with A at once (0) or a tilt 1 to 3
+// frames after the flick (the turn dash's first frames: SmashWiki says they cancel into any ground move, keeping some momentum),
+// and a down smash 1 after; a dash back from standing with a tilt back on the next frame; and the jab, the down tilt and the
+// smashes out of a run's brake (the forward tilt's is KIT_GM_BRAKE_FTILT_BACK). Walks go toward the target, the rest away first.
+const KIT_GM_WALK_OPT2: u32 = 271;
+const KIT_GM_WALK_OPT3: u32 = 272;
+const KIT_GM_WALK_OPT4: u32 = 273;
+const KIT_GM_WALK_107: u32 = 274;
+const KIT_GM_WALK_OPT3_100: u32 = 275;
+const KIT_GM_WALK_JAB: u32 = 276;
+const KIT_GM_WALK_FTILT: u32 = 277;
+const KIT_GM_WALK_UTILT: u32 = 278;
+const KIT_GM_WALK_DTILT: u32 = 279;
+const KIT_GM_WALK_FSMASH: u32 = 280;
+const KIT_GM_WALK_USMASH: u32 = 281;
+const KIT_GM_WALK_DSMASH: u32 = 282;
+const KIT_GM_DBACK_TURN_SMASHIN_0: u32 = 283;
+const KIT_GM_DBACK_TURN_FTILT_1: u32 = 284;
+const KIT_GM_DBACK_TURN_FTILT_2: u32 = 285;
+const KIT_GM_DBACK_TURN_FTILT_3: u32 = 286;
+const KIT_GM_DBACK_TURN_DSMASH_1: u32 = 287;
+const KIT_GM_SBACK_FTILT_1: u32 = 288;
+const KIT_GM_BRAKE_JAB_BACK: u32 = 289;
+const KIT_GM_BRAKE_DSMASH_BACK: u32 = 290;
+const KIT_GM_BRAKE_FSMASH_BACK: u32 = 291;
+const KIT_GM_BRAKE_USMASH_BACK: u32 = 292;
+const KIT_GM_BRAKE_DTILT_BACK: u32 = 293;
+// Straight out of a run (the user, 2026-11-20: "you can do a tilt or smash attack directly out of run without a brake first"):
+// a run back for 30 script frames, then on the next each tilt, the jab, the down tilt after a 2-frame crouch, and the forward
+// smash both ways and the down smash (KIT_GM_RUN_ATTACK_BACK and KIT_GM_RUN_USMASH_BACK have the dash attack and the up smash).
+const KIT_GM_RUN_FTILT_BACK: u32 = 294;
+const KIT_GM_RUN_UTILT_BACK: u32 = 295;
+const KIT_GM_RUN_DTILT_BACK: u32 = 296;
+const KIT_GM_RUN_CROUCH_DTILT_BACK: u32 = 297;
+const KIT_GM_RUN_FSMASH_BACK: u32 = 298;
+const KIT_GM_RUN_DSMASH_BACK: u32 = 299;
+const KIT_GM_RUN_JAB_BACK: u32 = 300;
+const KIT_GM_RUN_FSMASH_TURN: u32 = 301;
+// The user's inputs (2026-11-20): "try c-stick out of run in a capture. if you do cstick up out of an initial dash you can get an
+// instant dash attack. if you are looking for smash attack or tilt out of running, you just have to angle the stick the right way
+// and press A ... when you do dashback ftilt, the intention is dash back but ftilting backwards, facing the [player]". After a run
+// back of 30 script frames: the C-stick down (alone with CSTICK_ON, and with A and Smash), back, forward and up, the run's stick
+// still held; A with the stick flicked down (no Smash); the stick let go (or down) one frame before the tilt, down tilt or down
+// smash; A with the stick angled down and back at tilt range. Three frames into a dash: the C-stick up and down. A dash back from
+// standing with a forward tilt toward the facing it started with (the target's, the partner's own way) 1, 2, 4 or 8 frames in, and
+// the C-stick forward on its second frame.
+const KIT_GM_RUN_C_DOWN: u32 = 302;
+const KIT_GM_RUN_C_DOWN_ATK: u32 = 303;
+const KIT_GM_RUN_C_BACK: u32 = 304;
+const KIT_GM_RUN_C_FWD: u32 = 305;
+const KIT_GM_RUN_C_UP: u32 = 306;
+const KIT_GM_RUN_FLICK_DSMASH: u32 = 307;
+const KIT_GM_RUN_GAP1_FTILT: u32 = 308;
+const KIT_GM_RUN_GAP1_DTILT: u32 = 309;
+const KIT_GM_RUN_GAP1_DSMASH: u32 = 310;
+const KIT_GM_RUN_DIAG_DTILT: u32 = 311;
+const KIT_GM_DASH_C_UP_3: u32 = 312;
+const KIT_GM_DASH_C_DOWN_3: u32 = 313;
+const KIT_GM_DBACK_FTILT_FWD_1: u32 = 314;
+const KIT_GM_DBACK_FTILT_FWD_2: u32 = 315;
+const KIT_GM_DBACK_FTILT_FWD_4: u32 = 316;
+const KIT_GM_DBACK_FTILT_FWD_8: u32 = 317;
+const KIT_GM_DBACK_C_FWD_1: u32 = 318;
+// The C-stick as the game's input mapping makes it (13.0.5 FUN_7101752870, its caller FUN_7101750dd0 at OFFSET_FIM): in Smash
+// mode a C-stick press gives Attack | Smash | CStickOn (0xa1) with the MAIN stick set to the C-stick's direction; in Tilt mode
+// Attack | CStickOn (0x81), the main stick the C-stick's direction scaled down (here 60 of 127). The first C-stick items above set
+// only CStickOn and the right stick, and the main stick kept the run's. After a run back of 30: Smash down, back, forward, up; Tilt
+// down and back. Three frames into a dash: Smash up (the user: "if you do cstick up out of an initial dash you can get an instant
+// dash attack") and down. A dash back's second frame: Smash forward. Twelve frames into a walk: Smash down.
+const KIT_GM_RUN_CS_DOWN: u32 = 319;
+const KIT_GM_RUN_CS_BACK: u32 = 320;
+const KIT_GM_RUN_CS_FWD: u32 = 321;
+const KIT_GM_RUN_CS_UP: u32 = 322;
+const KIT_GM_RUN_CT_DOWN: u32 = 323;
+const KIT_GM_RUN_CT_BACK: u32 = 324;
+const KIT_GM_DASH_CS_UP_3: u32 = 325;
+const KIT_GM_DASH_CS_DOWN_3: u32 = 326;
+const KIT_GM_DBACK_CS_FWD_1: u32 = 327;
+const KIT_GM_WALK_CS_DOWN: u32 = 328;
+// The dash attack in the dash's first frames (the user: "if you do cstick up out of an initial dash you can get an instant dash
+// attack"; the C-stick up in Smash mode gave the up smash, gm_dash_cs_up_3): a dash forward, then on script frame 1, 2 or 3 A with
+// the stick at tilt range forward (70, no smash input), or the C-stick up in Tilt mode (Attack | CStickOn, the main stick up at 60) on
+// 1 or 3, or A with the stick straight up at 60 on 1. A full stick with A there is the forward smash (KIT_GM_DASH_ATTACK_1).
+const KIT_GM_DASH_TILTA_1: u32 = 329;
+const KIT_GM_DASH_TILTA_2: u32 = 330;
+const KIT_GM_DASH_TILTA_3: u32 = 331;
+const KIT_GM_DASH_CT_UP_1: u32 = 332;
+const KIT_GM_DASH_CT_UP_3: u32 = 333;
+const KIT_GM_DASH_A_UP_1: u32 = 334;
+const KIT_GM2_ITEMS: [u32; 64] = [KIT_GM_WALK_OPT2, KIT_GM_WALK_OPT3, KIT_GM_WALK_OPT4, KIT_GM_WALK_107, KIT_GM_WALK_OPT3_100, KIT_GM_WALK_JAB, KIT_GM_WALK_FTILT, KIT_GM_WALK_UTILT, KIT_GM_WALK_DTILT, KIT_GM_WALK_FSMASH, KIT_GM_WALK_USMASH, KIT_GM_WALK_DSMASH, KIT_GM_DBACK_TURN_SMASHIN_0, KIT_GM_DBACK_TURN_FTILT_1, KIT_GM_DBACK_TURN_FTILT_2, KIT_GM_DBACK_TURN_FTILT_3, KIT_GM_DBACK_TURN_DSMASH_1, KIT_GM_SBACK_FTILT_1, KIT_GM_BRAKE_JAB_BACK, KIT_GM_BRAKE_DSMASH_BACK, KIT_GM_BRAKE_FSMASH_BACK, KIT_GM_BRAKE_USMASH_BACK, KIT_GM_BRAKE_DTILT_BACK, KIT_GM_RUN_FTILT_BACK, KIT_GM_RUN_UTILT_BACK, KIT_GM_RUN_DTILT_BACK, KIT_GM_RUN_CROUCH_DTILT_BACK, KIT_GM_RUN_FSMASH_BACK, KIT_GM_RUN_DSMASH_BACK, KIT_GM_RUN_JAB_BACK, KIT_GM_RUN_FSMASH_TURN, KIT_GM_RUN_C_DOWN, KIT_GM_RUN_C_DOWN_ATK, KIT_GM_RUN_C_BACK, KIT_GM_RUN_C_FWD, KIT_GM_RUN_C_UP, KIT_GM_RUN_FLICK_DSMASH, KIT_GM_RUN_GAP1_FTILT, KIT_GM_RUN_GAP1_DTILT, KIT_GM_RUN_GAP1_DSMASH, KIT_GM_RUN_DIAG_DTILT, KIT_GM_DASH_C_UP_3, KIT_GM_DASH_C_DOWN_3, KIT_GM_DBACK_FTILT_FWD_1, KIT_GM_DBACK_FTILT_FWD_2, KIT_GM_DBACK_FTILT_FWD_4, KIT_GM_DBACK_FTILT_FWD_8, KIT_GM_DBACK_C_FWD_1, KIT_GM_RUN_CS_DOWN, KIT_GM_RUN_CS_BACK, KIT_GM_RUN_CS_FWD, KIT_GM_RUN_CS_UP, KIT_GM_RUN_CT_DOWN, KIT_GM_RUN_CT_BACK, KIT_GM_DASH_CS_UP_3, KIT_GM_DASH_CS_DOWN_3, KIT_GM_DBACK_CS_FWD_1, KIT_GM_WALK_CS_DOWN, KIT_GM_DASH_TILTA_1, KIT_GM_DASH_TILTA_2, KIT_GM_DASH_TILTA_3, KIT_GM_DASH_CT_UP_1, KIT_GM_DASH_CT_UP_3, KIT_GM_DASH_A_UP_1];
 const KIT_GM_ITEMS: [u32; 21] = [
     KIT_GM_WALK_SLOW, KIT_GM_WALK_MID, KIT_GM_WALK_RAMP, KIT_GM_DASH_3, KIT_GM_DASH_9, KIT_GM_DASH_20, KIT_GM_RUN_BACK,
     KIT_GM_DASH_BACK_5, KIT_GM_PIVOT_FTILT, KIT_GM_TURN, KIT_GM_TURN_FTILT, KIT_GM_DASH_USMASH_2, KIT_GM_DASH_USMASH_8,
@@ -183,7 +276,13 @@ const KIT_GM_ITEMS: [u32; 21] = [
     KIT_GM_DASH_FTILT, KIT_GM_DASH_STOP_FTILT, KIT_GM_BRAKE_FTILT_BACK,
 ];
 // KIT_GROUND's cycle: the attacks, then the ground movement.
-const KIT_GROUND_CYCLE: [u32; 31] = [
+// The walk first (each fighter's walk table, hurtfiles/gm_walk.py), then its attacks, so a short capture of the cast has them.
+const KIT_GROUND_CYCLE: [u32; 103] = [
+    KIT_GM_DASH_TILTA_1, KIT_GM_DASH_TILTA_2, KIT_GM_DASH_TILTA_3, KIT_GM_DASH_CT_UP_1, KIT_GM_DASH_CT_UP_3, KIT_GM_DASH_A_UP_1,
+    KIT_GM_RUN_CS_DOWN, KIT_GM_RUN_CS_BACK, KIT_GM_RUN_CS_FWD, KIT_GM_RUN_CS_UP, KIT_GM_RUN_CT_DOWN, KIT_GM_RUN_CT_BACK, KIT_GM_DASH_CS_UP_3, KIT_GM_DASH_CS_DOWN_3, KIT_GM_DBACK_CS_FWD_1, KIT_GM_WALK_CS_DOWN,
+    KIT_GM_RUN_C_DOWN, KIT_GM_RUN_C_DOWN_ATK, KIT_GM_RUN_C_BACK, KIT_GM_RUN_C_FWD, KIT_GM_RUN_C_UP, KIT_GM_RUN_FLICK_DSMASH, KIT_GM_RUN_GAP1_FTILT, KIT_GM_RUN_GAP1_DTILT, KIT_GM_RUN_GAP1_DSMASH, KIT_GM_RUN_DIAG_DTILT, KIT_GM_DASH_C_UP_3, KIT_GM_DASH_C_DOWN_3, KIT_GM_DBACK_FTILT_FWD_1, KIT_GM_DBACK_FTILT_FWD_2, KIT_GM_DBACK_FTILT_FWD_4, KIT_GM_DBACK_FTILT_FWD_8, KIT_GM_DBACK_C_FWD_1,
+    KIT_GM_WALK_OPT3, KIT_GM_WALK_JAB, KIT_GM_WALK_FTILT, KIT_GM_WALK_UTILT, KIT_GM_WALK_DTILT, KIT_GM_WALK_FSMASH, KIT_GM_WALK_USMASH,
+    KIT_GM_WALK_DSMASH, KIT_GM_RUN_FTILT_BACK, KIT_GM_RUN_UTILT_BACK, KIT_GM_RUN_DTILT_BACK, KIT_GM_RUN_CROUCH_DTILT_BACK, KIT_GM_RUN_FSMASH_BACK, KIT_GM_RUN_DSMASH_BACK, KIT_GM_RUN_JAB_BACK, KIT_GM_RUN_FSMASH_TURN, KIT_GM_WALK_OPT2, KIT_GM_WALK_OPT3, KIT_GM_WALK_OPT4, KIT_GM_WALK_107, KIT_GM_WALK_OPT3_100, KIT_GM_WALK_JAB, KIT_GM_WALK_FTILT, KIT_GM_WALK_UTILT, KIT_GM_WALK_DTILT, KIT_GM_WALK_FSMASH, KIT_GM_WALK_USMASH, KIT_GM_WALK_DSMASH, KIT_GM_DBACK_TURN_SMASHIN_0, KIT_GM_DBACK_TURN_FTILT_1, KIT_GM_DBACK_TURN_FTILT_2, KIT_GM_DBACK_TURN_FTILT_3, KIT_GM_DBACK_TURN_DSMASH_1, KIT_GM_SBACK_FTILT_1, KIT_GM_BRAKE_JAB_BACK, KIT_GM_BRAKE_DSMASH_BACK, KIT_GM_BRAKE_FSMASH_BACK, KIT_GM_BRAKE_USMASH_BACK, KIT_GM_BRAKE_DTILT_BACK,
     KIT_JAB, KIT_FTILT, KIT_UTILT, KIT_DTILT, KIT_FSMASH, KIT_USMASH, KIT_DSMASH, KIT_DASH_ATTACK, KIT_DASH_ATTACK_BACK, KIT_GRAB,
     KIT_GM_WALK_SLOW, KIT_GM_WALK_MID, KIT_GM_WALK_RAMP, KIT_GM_DASH_3, KIT_GM_DASH_9, KIT_GM_DASH_20, KIT_GM_RUN_BACK,
     KIT_GM_DASH_BACK_5, KIT_GM_PIVOT_FTILT, KIT_GM_TURN, KIT_GM_TURN_FTILT, KIT_GM_DASH_USMASH_2, KIT_GM_DASH_USMASH_8,
@@ -735,6 +834,206 @@ fn kit_ground_move(scenario: u32, f: u32, forward: i32, back: i32) -> Option<(Ma
     Some((input, None))
 }
 
+/// KIT_GM2_ITEMS' input on script frame `f` (KIT_GROUND_RUN_FRAMES each).
+fn kit_ground_move2(scenario: u32, f: u32, forward: i32, back: i32) -> Option<(MappedInputs, Option<i32>)> {
+    if f >= KIT_GROUND_RUN_FRAMES {
+        return None;
+    }
+    let smash = Buttons::from_bits_truncate(ATTACK.bits() | Buttons::SMASH.bits());
+    let tilt = |way: i32| inputs(ATTACK, TILT_STICK * way.signum());
+    let stick = |x: i32| inputs(NEUTRAL, x);
+    let fw = forward.signum();
+    // Just under the dash's stick (0.85 of 127 is 107.95), then full from script frame `full_on` (0-based) to `until`.
+    let walk = |f: u32, first: i32, full_on: u32, until: u32| {
+        if f >= until {
+            stick(0)
+        } else if f < full_on {
+            stick(first * fw)
+        } else {
+            stick(forward)
+        }
+    };
+    const WALK_ATTACK_AT: u32 = 12;
+    // The C-stick: the right stick with CSTICK_ON (the flag the game's input mapping sets for it), the left stick as given.
+    // The C-stick as the game's mapping makes it: Smash mode (Attack | Smash | CStickOn, the main stick on the C-stick's way) and Tilt
+    // mode (Attack | CStickOn, the main stick on its way at 60).
+    let cs = |x: i32, y: i32| {
+        let mut i = inputs_xy(Buttons::from_bits_truncate(Buttons::ATTACK.bits() | Buttons::SMASH.bits() | Buttons::CSTICK_ON.bits()), x, y);
+        i.rstick_x = x as i8;
+        i.rstick_y = y as i8;
+        i
+    };
+    let ct = |x: i32, y: i32| {
+        let s = |v: i32| v.signum() * 60;
+        let mut i = inputs_xy(Buttons::from_bits_truncate(Buttons::ATTACK.bits() | Buttons::CSTICK_ON.bits()), s(x), s(y));
+        i.rstick_x = x as i8;
+        i.rstick_y = y as i8;
+        i
+    };
+    let cstick = |b: Buttons, lx: i32, ly: i32, rx: i32, ry: i32| {
+        let mut i = inputs_xy(Buttons::from_bits_truncate(b.bits() | Buttons::CSTICK_ON.bits()), lx, ly);
+        i.rstick_x = rx as i8;
+        i.rstick_y = ry as i8;
+        i
+    };
+    let input = match scenario {
+        KIT_GM_WALK_OPT2 => walk(f, 107, 1, 24),
+        KIT_GM_WALK_OPT3 => walk(f, 107, 2, 24),
+        KIT_GM_WALK_OPT4 => walk(f, 107, 3, 24),
+        KIT_GM_WALK_107 => walk(f, 107, 99, 24),
+        KIT_GM_WALK_OPT3_100 => walk(f, 100, 2, 24),
+        KIT_GM_WALK_JAB | KIT_GM_WALK_FTILT | KIT_GM_WALK_UTILT | KIT_GM_WALK_DTILT | KIT_GM_WALK_FSMASH | KIT_GM_WALK_USMASH
+        | KIT_GM_WALK_DSMASH => {
+            let a = WALK_ATTACK_AT;
+            if f < a {
+                walk(f, 107, 2, a)
+            } else {
+                match (scenario, f - a) {
+                    (KIT_GM_WALK_JAB, 0) => inputs(ATTACK, 0),
+                    (KIT_GM_WALK_FTILT, 0) => tilt(forward),
+                    (KIT_GM_WALK_UTILT, 0) => inputs_xy(ATTACK, 0, 50),
+                    (KIT_GM_WALK_DTILT, 0..=1) => inputs_xy(NEUTRAL, 0, -50),
+                    (KIT_GM_WALK_DTILT, 2) => inputs_xy(ATTACK, 0, -50),
+                    (KIT_GM_WALK_FSMASH, 0) => inputs_xy(smash, forward, 0),
+                    (KIT_GM_WALK_USMASH, 0) => inputs_xy(smash, 0, STICK),
+                    (KIT_GM_WALK_DSMASH, 0) => inputs_xy(smash, 0, -STICK),
+                    _ => stick(0),
+                }
+            }
+        }
+        KIT_GM_DBACK_TURN_SMASHIN_0 | KIT_GM_DBACK_TURN_FTILT_1 | KIT_GM_DBACK_TURN_FTILT_2 | KIT_GM_DBACK_TURN_FTILT_3
+        | KIT_GM_DBACK_TURN_DSMASH_1 => match (scenario, f) {
+            (_, 0..=7) => stick(back),
+            (KIT_GM_DBACK_TURN_SMASHIN_0, 8) => inputs(ATTACK, forward),
+            (_, 8) => stick(forward),
+            (KIT_GM_DBACK_TURN_FTILT_1, 9) | (KIT_GM_DBACK_TURN_FTILT_2, 10) | (KIT_GM_DBACK_TURN_FTILT_3, 11) => tilt(forward),
+            (KIT_GM_DBACK_TURN_DSMASH_1, 9) => inputs_xy(smash, 0, -STICK),
+            _ => stick(0),
+        },
+        KIT_GM_SBACK_FTILT_1 => match f {
+            0 => stick(back),
+            1 => tilt(back),
+            _ => stick(0),
+        },
+        KIT_GM_BRAKE_JAB_BACK | KIT_GM_BRAKE_DSMASH_BACK | KIT_GM_BRAKE_FSMASH_BACK | KIT_GM_BRAKE_USMASH_BACK
+        | KIT_GM_BRAKE_DTILT_BACK => match (scenario, f) {
+            (_, 0..=29) => stick(back),
+            (KIT_GM_BRAKE_JAB_BACK, 33) => inputs(ATTACK, 0),
+            (KIT_GM_BRAKE_DSMASH_BACK, 33) => inputs_xy(smash, 0, -STICK),
+            (KIT_GM_BRAKE_FSMASH_BACK, 33) => inputs_xy(smash, back, 0),
+            (KIT_GM_BRAKE_USMASH_BACK, 33) => inputs_xy(smash, 0, STICK),
+            (KIT_GM_BRAKE_DTILT_BACK, 33..=34) => inputs_xy(NEUTRAL, 0, -50),
+            (KIT_GM_BRAKE_DTILT_BACK, 35) => inputs_xy(ATTACK, 0, -50),
+            _ => stick(0),
+        },
+        KIT_GM_RUN_FTILT_BACK | KIT_GM_RUN_UTILT_BACK | KIT_GM_RUN_DTILT_BACK | KIT_GM_RUN_CROUCH_DTILT_BACK | KIT_GM_RUN_FSMASH_BACK
+        | KIT_GM_RUN_DSMASH_BACK | KIT_GM_RUN_JAB_BACK | KIT_GM_RUN_FSMASH_TURN => match (scenario, f) {
+            (_, 0..=29) => stick(back),
+            (KIT_GM_RUN_FTILT_BACK, 30) => tilt(back),
+            (KIT_GM_RUN_UTILT_BACK, 30) => inputs_xy(ATTACK, 0, 50),
+            (KIT_GM_RUN_DTILT_BACK, 30) => inputs_xy(ATTACK, 0, -50),
+            (KIT_GM_RUN_CROUCH_DTILT_BACK, 30..=31) => inputs_xy(NEUTRAL, 0, -50),
+            (KIT_GM_RUN_CROUCH_DTILT_BACK, 32) => inputs_xy(ATTACK, 0, -50),
+            (KIT_GM_RUN_FSMASH_BACK, 30) => inputs_xy(smash, back, 0),
+            (KIT_GM_RUN_DSMASH_BACK, 30) => inputs_xy(smash, 0, -STICK),
+            (KIT_GM_RUN_JAB_BACK, 30) => inputs(ATTACK, 0),
+            (KIT_GM_RUN_FSMASH_TURN, 30) => inputs_xy(smash, forward, 0),
+            _ => stick(0),
+        },
+        KIT_GM_RUN_C_DOWN | KIT_GM_RUN_C_DOWN_ATK | KIT_GM_RUN_C_BACK | KIT_GM_RUN_C_FWD | KIT_GM_RUN_C_UP | KIT_GM_RUN_FLICK_DSMASH
+        | KIT_GM_RUN_GAP1_FTILT | KIT_GM_RUN_GAP1_DTILT | KIT_GM_RUN_GAP1_DSMASH | KIT_GM_RUN_DIAG_DTILT => match (scenario, f) {
+            (_, 0..=29) => stick(back),
+            (KIT_GM_RUN_C_DOWN, 30) => cstick(NEUTRAL, back, 0, 0, -STICK),
+            (KIT_GM_RUN_C_DOWN_ATK, 30) => cstick(smash, back, 0, 0, -STICK),
+            (KIT_GM_RUN_C_BACK, 30) => cstick(NEUTRAL, back, 0, back, 0),
+            (KIT_GM_RUN_C_FWD, 30) => cstick(NEUTRAL, back, 0, forward, 0),
+            (KIT_GM_RUN_C_UP, 30) => cstick(NEUTRAL, back, 0, 0, STICK),
+            (KIT_GM_RUN_FLICK_DSMASH, 30) => inputs_xy(ATTACK, 0, -STICK),
+            (KIT_GM_RUN_GAP1_FTILT, 31) => tilt(back),
+            (KIT_GM_RUN_GAP1_DTILT, 30) => inputs_xy(NEUTRAL, 0, -50),
+            (KIT_GM_RUN_GAP1_DTILT, 31) => inputs_xy(ATTACK, 0, -50),
+            (KIT_GM_RUN_GAP1_DSMASH, 31) => inputs_xy(smash, 0, -STICK),
+            (KIT_GM_RUN_DIAG_DTILT, 30) => inputs_xy(ATTACK, 45 * back.signum(), -45),
+            _ => stick(0),
+        },
+        KIT_GM_RUN_CS_DOWN | KIT_GM_RUN_CS_BACK | KIT_GM_RUN_CS_FWD | KIT_GM_RUN_CS_UP | KIT_GM_RUN_CT_DOWN | KIT_GM_RUN_CT_BACK => {
+            match (scenario, f) {
+                (_, 0..=29) => stick(back),
+                (KIT_GM_RUN_CS_DOWN, 30) => cs(0, -STICK),
+                (KIT_GM_RUN_CS_BACK, 30) => cs(back, 0),
+                (KIT_GM_RUN_CS_FWD, 30) => cs(forward, 0),
+                (KIT_GM_RUN_CS_UP, 30) => cs(0, STICK),
+                (KIT_GM_RUN_CT_DOWN, 30) => ct(0, -STICK),
+                (KIT_GM_RUN_CT_BACK, 30) => ct(back, 0),
+                _ => stick(0),
+            }
+        }
+        KIT_GM_DASH_CS_UP_3 | KIT_GM_DASH_CS_DOWN_3 => match (scenario, f) {
+            (_, 0..=2) => stick(forward),
+            (KIT_GM_DASH_CS_UP_3, 3) => cs(0, STICK),
+            (KIT_GM_DASH_CS_DOWN_3, 3) => cs(0, -STICK),
+            _ => stick(0),
+        },
+        KIT_GM_DASH_TILTA_1 | KIT_GM_DASH_TILTA_2 | KIT_GM_DASH_TILTA_3 | KIT_GM_DASH_CT_UP_1 | KIT_GM_DASH_CT_UP_3
+        | KIT_GM_DASH_A_UP_1 => {
+            let at = match scenario {
+                KIT_GM_DASH_TILTA_1 | KIT_GM_DASH_CT_UP_1 | KIT_GM_DASH_A_UP_1 => 1,
+                KIT_GM_DASH_TILTA_2 => 2,
+                _ => 3,
+            };
+            if f < at {
+                stick(forward)
+            } else if f == at {
+                match scenario {
+                    KIT_GM_DASH_CT_UP_1 | KIT_GM_DASH_CT_UP_3 => ct(0, STICK),
+                    KIT_GM_DASH_A_UP_1 => inputs_xy(ATTACK, 0, 60),
+                    _ => tilt(forward),
+                }
+            } else {
+                stick(0)
+            }
+        }
+        KIT_GM_DBACK_CS_FWD_1 => match f {
+            0 => stick(back),
+            1 => cs(forward, 0),
+            _ => stick(0),
+        },
+        KIT_GM_WALK_CS_DOWN => {
+            if f < WALK_ATTACK_AT {
+                walk(f, 107, 2, WALK_ATTACK_AT)
+            } else if f == WALK_ATTACK_AT {
+                cs(0, -STICK)
+            } else {
+                stick(0)
+            }
+        }
+        KIT_GM_DASH_C_UP_3 | KIT_GM_DASH_C_DOWN_3 => match (scenario, f) {
+            (_, 0..=2) => stick(forward),
+            (KIT_GM_DASH_C_UP_3, 3) => cstick(NEUTRAL, forward, 0, 0, STICK),
+            (KIT_GM_DASH_C_DOWN_3, 3) => cstick(NEUTRAL, forward, 0, 0, -STICK),
+            _ => stick(0),
+        },
+        KIT_GM_DBACK_FTILT_FWD_1 | KIT_GM_DBACK_FTILT_FWD_2 | KIT_GM_DBACK_FTILT_FWD_4 | KIT_GM_DBACK_FTILT_FWD_8
+        | KIT_GM_DBACK_C_FWD_1 => {
+            let at = match scenario {
+                KIT_GM_DBACK_FTILT_FWD_1 | KIT_GM_DBACK_C_FWD_1 => 1,
+                KIT_GM_DBACK_FTILT_FWD_2 => 2,
+                KIT_GM_DBACK_FTILT_FWD_4 => 4,
+                _ => 8,
+            };
+            if f < at {
+                stick(back)
+            } else if f == at {
+                if scenario == KIT_GM_DBACK_C_FWD_1 { cstick(NEUTRAL, 0, 0, forward, 0) } else { tilt(forward) }
+            } else {
+                stick(0)
+            }
+        }
+        _ => return None,
+    };
+    Some((input, None))
+}
+
 /// A scenario's input on a script frame, with the facing it started with. None when the run is over.
 fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)> {
     let forward = STICK * lr;
@@ -763,6 +1062,7 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
             Some((if f == FTILT_FRAME { inputs(ATTACK, TILT_STICK * lr) } else { inputs(NEUTRAL, 0) }, None))
         }
         _ if KIT_GM_ITEMS.contains(&scenario) => kit_ground_move(scenario, f, forward, back),
+        _ if KIT_GM2_ITEMS.contains(&scenario) => kit_ground_move2(scenario, f, forward, back),
         _ if KIT_GROUND_ITEMS.contains(&scenario) && f >= KIT_GROUND_RUN_FRAMES => None,
         _ if KIT_SPECIAL_ITEMS.contains(&scenario) && f >= KIT_SPECIAL_RUN_FRAMES => None,
         _ if KIT_DINS_ITEMS.contains(&scenario) && f >= KIT_DINS_RUN_FRAMES => None,
@@ -2617,6 +2917,70 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
                             KIT_GM_DASH_FTILT => "gm_dash_ftilt",
                             KIT_GM_DASH_STOP_FTILT => "gm_dash_stop_ftilt",
                             KIT_GM_BRAKE_FTILT_BACK => "gm_brake_ftilt_back",
+                            KIT_GM_WALK_OPT2 => "gm_walk_opt2",
+                            KIT_GM_WALK_OPT3 => "gm_walk_opt3",
+                            KIT_GM_WALK_OPT4 => "gm_walk_opt4",
+                            KIT_GM_WALK_107 => "gm_walk_107",
+                            KIT_GM_WALK_OPT3_100 => "gm_walk_opt3_100",
+                            KIT_GM_WALK_JAB => "gm_walk_jab",
+                            KIT_GM_WALK_FTILT => "gm_walk_ftilt",
+                            KIT_GM_WALK_UTILT => "gm_walk_utilt",
+                            KIT_GM_WALK_DTILT => "gm_walk_dtilt",
+                            KIT_GM_WALK_FSMASH => "gm_walk_fsmash",
+                            KIT_GM_WALK_USMASH => "gm_walk_usmash",
+                            KIT_GM_WALK_DSMASH => "gm_walk_dsmash",
+                            KIT_GM_DBACK_TURN_SMASHIN_0 => "gm_dback_turn_a_0",
+                            KIT_GM_DBACK_TURN_FTILT_1 => "gm_dback_turn_ftilt_1",
+                            KIT_GM_DBACK_TURN_FTILT_2 => "gm_dback_turn_ftilt_2",
+                            KIT_GM_DBACK_TURN_FTILT_3 => "gm_dback_turn_ftilt_3",
+                            KIT_GM_DBACK_TURN_DSMASH_1 => "gm_dback_turn_dsmash_1",
+                            KIT_GM_SBACK_FTILT_1 => "gm_sback_ftilt_1",
+                            KIT_GM_BRAKE_JAB_BACK => "gm_brake_jab_back",
+                            KIT_GM_BRAKE_DSMASH_BACK => "gm_brake_dsmash_back",
+                            KIT_GM_BRAKE_FSMASH_BACK => "gm_brake_fsmash_back",
+                            KIT_GM_BRAKE_USMASH_BACK => "gm_brake_usmash_back",
+                            KIT_GM_BRAKE_DTILT_BACK => "gm_brake_dtilt_back",
+                            KIT_GM_RUN_FTILT_BACK => "gm_run_ftilt_back",
+                            KIT_GM_RUN_UTILT_BACK => "gm_run_utilt_back",
+                            KIT_GM_RUN_DTILT_BACK => "gm_run_dtilt_back",
+                            KIT_GM_RUN_CROUCH_DTILT_BACK => "gm_run_crouch_dtilt_back",
+                            KIT_GM_RUN_FSMASH_BACK => "gm_run_fsmash_back",
+                            KIT_GM_RUN_DSMASH_BACK => "gm_run_dsmash_back",
+                            KIT_GM_RUN_JAB_BACK => "gm_run_jab_back",
+                            KIT_GM_RUN_FSMASH_TURN => "gm_run_fsmash_turn",
+                            KIT_GM_RUN_C_DOWN => "gm_run_c_down",
+                            KIT_GM_RUN_C_DOWN_ATK => "gm_run_c_down_atk",
+                            KIT_GM_RUN_C_BACK => "gm_run_c_back",
+                            KIT_GM_RUN_C_FWD => "gm_run_c_fwd",
+                            KIT_GM_RUN_C_UP => "gm_run_c_up",
+                            KIT_GM_RUN_FLICK_DSMASH => "gm_run_flick_dsmash",
+                            KIT_GM_RUN_GAP1_FTILT => "gm_run_gap1_ftilt",
+                            KIT_GM_RUN_GAP1_DTILT => "gm_run_gap1_dtilt",
+                            KIT_GM_RUN_GAP1_DSMASH => "gm_run_gap1_dsmash",
+                            KIT_GM_RUN_DIAG_DTILT => "gm_run_diag_dtilt",
+                            KIT_GM_DASH_C_UP_3 => "gm_dash_c_up_3",
+                            KIT_GM_DASH_C_DOWN_3 => "gm_dash_c_down_3",
+                            KIT_GM_DBACK_FTILT_FWD_1 => "gm_dback_ftilt_fwd_1",
+                            KIT_GM_DBACK_FTILT_FWD_2 => "gm_dback_ftilt_fwd_2",
+                            KIT_GM_DBACK_FTILT_FWD_4 => "gm_dback_ftilt_fwd_4",
+                            KIT_GM_DBACK_FTILT_FWD_8 => "gm_dback_ftilt_fwd_8",
+                            KIT_GM_DBACK_C_FWD_1 => "gm_dback_c_fwd_1",
+                            KIT_GM_RUN_CS_DOWN => "gm_run_cs_down",
+                            KIT_GM_RUN_CS_BACK => "gm_run_cs_back",
+                            KIT_GM_RUN_CS_FWD => "gm_run_cs_fwd",
+                            KIT_GM_RUN_CS_UP => "gm_run_cs_up",
+                            KIT_GM_RUN_CT_DOWN => "gm_run_ct_down",
+                            KIT_GM_RUN_CT_BACK => "gm_run_ct_back",
+                            KIT_GM_DASH_CS_UP_3 => "gm_dash_cs_up_3",
+                            KIT_GM_DASH_CS_DOWN_3 => "gm_dash_cs_down_3",
+                            KIT_GM_DBACK_CS_FWD_1 => "gm_dback_cs_fwd_1",
+                            KIT_GM_WALK_CS_DOWN => "gm_walk_cs_down",
+                            KIT_GM_DASH_TILTA_1 => "gm_dash_tilta_1",
+                            KIT_GM_DASH_TILTA_2 => "gm_dash_tilta_2",
+                            KIT_GM_DASH_TILTA_3 => "gm_dash_tilta_3",
+                            KIT_GM_DASH_CT_UP_1 => "gm_dash_ct_up_1",
+                            KIT_GM_DASH_CT_UP_3 => "gm_dash_ct_up_3",
+                            KIT_GM_DASH_A_UP_1 => "gm_dash_a_up_1",
                             KIT_DRIFT_F => "drift_forward",
                             KIT_DRIFT_B => "drift_back",
                             KIT_RUN_JUMP_F => "run_jump_forward",

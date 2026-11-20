@@ -270,6 +270,10 @@ pub fn attack_jostle(aerial: Aerial) -> &'static [[f32; 4]] {
     }
 }
 
+/// Zelda's walk (`plan::Kit::walk`): her speed on each frame from the walk's second, the stick at 107 of 127 for 2 frames and then
+/// full (the second ground capture, PC lane, 2026-11-20; SSBU Reversing Agent .lab/partner/hurtfiles/gm_walk.py).
+pub const ZELDA_WALK: [f32; 23] = [0.2819, 0.3909, 0.481, 0.5556, 0.6174, 0.6685, 0.7108, 0.7458, 0.7748, 0.7988, 0.8186, 0.8351, 0.8487, 0.8599, 0.8729, 0.8733, 0.8833, 0.8886, 0.893, 0.8966, 0.8996, 0.9021, 0.9041];
+
 pub const ZELDA_KIT: Kit<'static> = Kit {
     sling_room: 0.0,
     run_turn_brake: 0.0,
@@ -314,6 +318,7 @@ pub const ZELDA_KIT: Kit<'static> = Kit {
     run_start: &[],
     run_hold: 0.0,
     run_lerp: 0.0,
+    walk: &ZELDA_WALK,
     // Her fighter_param dive_speed_y: 1.6 times her fall speed.
     dive_speed: 2.16,
     aerial_rise: &[],

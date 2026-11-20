@@ -85,7 +85,7 @@ fn the_partner_attacks_where_it_stands_or_dashes_there_first() {
     let plan = |g: GroundMove, path: &[(f32, f32)]| {
         let hit = *k.ground_hits_of(g).last().unwrap();
         let kit = k.kit(k.ground_attack(&hit), &ZELDA_KIT);
-        plan_ground(&kit, &k.ground_motion(g), 10.0, 0.0, 1.0, (200.0, 200.0), None, &target(path), 1)
+        plan_ground(&kit, &k.ground_motion(g), 10.0, 0.0, 1.0, (200.0, 200.0), (200.0, 200.0), None, &target(path), 1)
     };
     // In reach of his forward tilt where he stands: no dash.
     let p = plan(GroundMove::Ftilt, &hovering(28.0, 3.0)).unwrap();
@@ -103,14 +103,14 @@ fn the_partner_attacks_where_it_stands_or_dashes_there_first() {
     let hit = *k.ground_hits_of(GroundMove::Ftilt).last().unwrap();
     let kit = k.kit(k.ground_attack(&hit), &ZELDA_KIT);
     let behind = hovering(-30.0, 3.0);
-    let p = plan_ground(&kit, &k.ground_motion(GroundMove::Ftilt), 10.0, 0.0, 1.0, (200.0, 200.0), Some(1.0), &target(&behind), 1);
+    let p = plan_ground(&kit, &k.ground_motion(GroundMove::Ftilt), 10.0, 0.0, 1.0, (200.0, 200.0), (200.0, 200.0), Some(1.0), &target(&behind), 1);
     assert!(p.map_or(true, |p| p.miss.is_some() && p.plan.lr == 1.0), "{p:?}");
     // Out of the stage's room: no dash that far.
     let hit = *k.ground_hits_of(GroundMove::DashAttack).last().unwrap();
     let kit = k.kit(k.ground_attack(&hit), &ZELDA_KIT);
     let far = hovering(50.0, 4.0);
     // (Every dash that reaches runs past it: nothing to try.)
-    let p = plan_ground(&kit, &k.ground_motion(GroundMove::DashAttack), 10.0, 0.0, 1.0, (10.0, 10.0), None, &target(&far), 1);
+    let p = plan_ground(&kit, &k.ground_motion(GroundMove::DashAttack), 10.0, 0.0, 1.0, (10.0, 10.0), (10.0, 10.0), None, &target(&far), 1);
     assert!(p.map_or(true, |p| p.miss.is_some()), "{p:?}");
 }
 
@@ -122,7 +122,7 @@ fn a_ground_plan_takes_little_time() {
     let mut n = 0;
     for hit in k.ground_hits.iter().filter(|h| k.ground_planned(h.mv)) {
         let kit = k.kit(k.ground_attack(hit), &ZELDA_KIT);
-        let _ = plan_ground(&kit, &k.ground_motion(hit.mv), 10.0, 0.0, 1.0, (200.0, 200.0), None, &target(&far), 1);
+        let _ = plan_ground(&kit, &k.ground_motion(hit.mv), 10.0, 0.0, 1.0, (200.0, 200.0), (200.0, 200.0), None, &target(&far), 1);
         n += 1;
     }
     let us = t.elapsed().as_micros();
@@ -132,7 +132,7 @@ fn a_ground_plan_takes_little_time() {
     let t = std::time::Instant::now();
     for hit in k.ground_hits.iter().filter(|h| k.ground_planned(h.mv)) {
         let kit = k.kit(k.ground_attack(hit), &ZELDA_KIT);
-        let _ = plan_ground(&kit, &k.ground_motion(hit.mv), 10.0, 0.0, 1.0, (200.0, 200.0), None, &Target { lands: Some(24), ..target(&falling) }, 1);
+        let _ = plan_ground(&kit, &k.ground_motion(hit.mv), 10.0, 0.0, 1.0, (200.0, 200.0), (200.0, 200.0), None, &Target { lands: Some(24), ..target(&falling) }, 1);
     }
     println!("{n} ground hits planned in {} us against one falling, landing on offset 25", t.elapsed().as_micros());
 }
@@ -213,8 +213,53 @@ fn zeldas_up_smash_plans_in_little_time() {
     let mut found = 0;
     for hit in k.ground_hits.iter().filter(|h| h.mv == GroundMove::Usmash) {
         let kit = k.kit(k.ground_attack(hit), &ZELDA_KIT);
-        let p = plan_ground(&kit, &k.ground_motion(hit.mv), 10.0, 0.0, 1.0, (200.0, 200.0), None, &Target { lands: Some(29), ..target(&falling) }, 1);
+        let p = plan_ground(&kit, &k.ground_motion(hit.mv), 10.0, 0.0, 1.0, (200.0, 200.0), (200.0, 200.0), None, &Target { lands: Some(29), ..target(&falling) }, 1);
         found += p.map_or(0, |p| p.miss.is_none() as u32);
     }
     println!("Zelda's up smash: {found} plans in {} us", t.elapsed().as_micros());
+}
+
+/// Mario's walk from the second ground capture (2026-11-20, gm_walk_opt3: 107 of 127 for 2 frames, then full).
+const MARIO_WALK: [f32; 23] = [
+    0.2289, 0.3359, 0.4393, 0.5311, 0.4982, 0.558, 0.6122, 0.6616, 0.7064, 0.7472, 0.7843, 0.818, 0.8486, 0.86, 0.9756, 1.164, 1.2881,
+    1.3708, 1.4103, 1.3918, 1.2952, 1.1331, 1.0113,
+];
+
+#[test]
+fn a_walk_moves_as_the_capture_has_it() {
+    let k = kit_of(0);
+    let hit = *k.ground_hits_of(GroundMove::Dsmash).next().unwrap();
+    let kit = Kit { walk: &MARIO_WALK, ..k.kit(k.ground_attack(&hit), &ZELDA_KIT) };
+    // Walked 12 frames (the stick on t = 0 to 11), an attack's input on t = 12: the capture's gm_walk_dsmash, frame for frame.
+    let path = ground_walk_path(&kit, 0.0, 1.0, 12, 20);
+    let moves: Vec<f32> = path.windows(2).map(|w| w[1].x - w[0].x).collect();
+    let want = [0.0, 0.0, 0.2289, 0.3359, 0.4393, 0.5311, 0.4982, 0.558, 0.6122, 0.6616, 0.7064, 0.7472, 0.7843, 0.6823, 0.5803, 0.4783];
+    for (t, w) in want.iter().enumerate() {
+        assert!((moves[t] - w).abs() < 0.001, "t {}: {} against {w} ({moves:?})", t + 1, moves[t]);
+    }
+    assert_eq!(path[2].state, Ground::Walk);
+    assert_eq!(path[13].state, Ground::Walk);
+    assert_eq!(path[14].state, Ground::Stopped);
+    assert!(ground_starts(Ground::Walk).allows(GroundKind::DownSmash) && !ground_starts(Ground::Walk).allows(GroundKind::DashAttack));
+}
+
+#[test]
+fn a_walk_reaches_a_down_smash_that_standing_cannot() {
+    let k = kit_of(0);
+    let hit = *k.ground_hits_of(GroundMove::Dsmash).next().unwrap();
+    let with = |walk: &'static [f32]| {
+        let kit = Kit { walk, ..k.kit(k.ground_attack(&hit), &ZELDA_KIT) };
+        // Hovering low beyond the down smash's reach from standing for 24 frames, then gone: too soon for a dash to run, brake and
+        // smash (a run's brake lets the down smash out since the second ground capture).
+        let mut near = vec![(24.0, 2.0); 24];
+        near.extend(vec![(500.0, 500.0); 16]);
+        // You beyond it: the down smash sends it away from the partner, toward you.
+        let t = Target { you_x: 300.0, ..target(&near) };
+        plan_ground(&kit, &k.ground_motion(GroundMove::Dsmash), 0.0, 0.0, 1.0, (200.0, 200.0), (200.0, 200.0), None, &t, 1)
+    };
+    let without = with(&[]);
+    assert!(without.map_or(true, |p| p.miss.is_some()), "{without:?}");
+    let walked = with(&MARIO_WALK).unwrap();
+    assert_eq!(walked.miss, None, "{walked:?}");
+    assert!(walked.plan.walk && !walked.plan.dash, "{walked:?}");
 }

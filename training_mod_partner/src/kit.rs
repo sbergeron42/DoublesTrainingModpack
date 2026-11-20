@@ -610,6 +610,8 @@ pub struct FighterKit {
     pub aerial_rise: Vec<f32>,
     /// The move line's `run_start`, `run_hold` and `run_lerp` (`plan::Kit::run_start`, milestone 3).
     pub run_start: Vec<f32>,
+    /// The move line's `walk` (`plan::Kit::walk`, milestone 3).
+    pub walk: Vec<f32>,
     pub run_hold: f32,
     pub run_lerp: f32,
     /// `plan::DoubleAnim`, from the move line: `double_up`, `double_along` and `double_root` (forward; `_back` for the back one,
@@ -803,6 +805,7 @@ impl FighterKit {
             cut_rise: Vec::new(),
             aerial_rise: Vec::new(),
             run_start: Vec::new(),
+            walk: Vec::new(),
             run_hold: 0.0,
             run_lerp: 0.0,
             double_up: Default::default(),
@@ -926,6 +929,7 @@ impl FighterKit {
                     };
                     kit.aerial_rise = list("aerial_rise")?;
                     kit.run_start = list("run_start")?;
+                    kit.walk = list("walk")?;
                     kit.run_hold = number::<f32>(rest, "run_hold").unwrap_or(0.0);
                     kit.run_lerp = number::<f32>(rest, "run_lerp").unwrap_or(0.0);
                     kit.double_up = [list("double_up")?, list("double_up_back")?];
@@ -1067,7 +1071,13 @@ impl FighterKit {
     pub fn ground_motion(&self, mv: GroundMove) -> GroundMotion {
         let i = mv.index();
         let lead = if mv == GroundMove::Dtilt { DTILT_LEAD } else { 0 };
-        GroundMotion { kind: mv.kind(), moves: self.ground_moves[i].unwrap_or(false), start: self.ground_start[i], lead }
+        GroundMotion {
+            kind: mv.kind(),
+            moves: self.ground_moves[i].unwrap_or(false),
+            start: self.ground_start[i],
+            lead,
+            reverses: mv == GroundMove::Ftilt,
+        }
     }
 
     /// The planner's kit: this fighter's jumps and `attack`, its movement values and cut rise if the file has a `move` line, and the
@@ -1115,6 +1125,7 @@ impl FighterKit {
                 run_start: &self.run_start,
                 run_hold: self.run_hold,
                 run_lerp: self.run_lerp,
+                walk: if self.walk.is_empty() { rest.walk } else { &self.walk },
                 double_anim: DoubleAnim {
                     up: [&self.double_up[0], &self.double_up[1]],
                     along: [&self.double_along[0], &self.double_along[1]],

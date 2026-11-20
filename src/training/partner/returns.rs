@@ -47,7 +47,7 @@ use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
 use training_mod_partner::plan::{
-    fall_step, plan_costed, plan_ground, plan_on, plan_steps, with_double, with_fast_fall, Capsule, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
+    fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
 use training_mod_partner::kit::{generated_kit_file, ground_kit_file, kit_file, Aerial, FighterKit, GroundHit, GroundMove, Hit, AERIALS, KIT_SD};
@@ -2710,8 +2710,9 @@ pub fn detail() -> String {
 /// A ground plan for the log: start_on,dash,back,hold,press,lr,hit_on,hit_frame,margin,robust,deep.
 fn ground_plan_text(p: &GroundPlan) -> String {
     format!(
-        "{},{},{},{},{},{},{},{},{:.3},{},{}",
-        p.start_on, p.dash as u8, p.back as u8, p.hold, p.press, p.lr, p.hit_on, p.hit_frame, p.margin, p.robust as u8, p.deep as u8
+        "{},{},{},{},{},{},{},{},{:.3},{},{},{},{}",
+        p.start_on, p.dash as u8, p.back as u8, p.hold, p.press, p.lr, p.hit_on, p.hit_frame, p.margin, p.robust as u8, p.deep as u8,
+        p.walk as u8, p.turns as u8
     )
 }
 
@@ -2821,7 +2822,9 @@ unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     // How far it may go: the floor either side (its last 5-unit probe with floor), and short of the others on the ground.
     let (lo, hi) = floor_span(boma, x, y);
     let edge = |way: f32| if way > 0.0 { hi - x } else { x - lo };
-    let room = (run_room(r.partner, x, lr, status).min(edge(lr)), run_room(r.partner, x, -lr, status).min(edge(-lr)));
+    // The stage's edges bound the attack's whole path; the others on the ground only the dash before it (`plan_ground`).
+    let room = (edge(lr), edge(-lr));
+    let runs = (run_room(r.partner, x, lr, status).min(edge(lr)), run_room(r.partner, x, -lr, status).min(edge(-lr)));
     let lands = |p: &Option<GroundPlanned>| p.as_ref().filter(|p| p.miss.is_none()).map(|p| p.plan.margin);
     let mut tried: Vec<(GroundHit, Option<GroundPlanned>)> = Vec::new();
     let mut chosen: Option<(GroundHit, GroundPlanned)> = None;
@@ -2829,7 +2832,7 @@ unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         let motion = partner_kit().ground_motion(mv);
         let p = {
             let kit = Kit { attack: partner_kit().ground_attack(&hit), jostle: NO_JOSTLE, ..base_kit() };
-            plan_ground(&kit, &motion, x, y, lr, room, faces, &r.target_from(now), 1)
+            plan_ground(&kit, &motion, x, y, lr, room, runs, faces, &r.target_from(now), 1)
         };
         if lands(&p).map_or(false, |m| m >= THIN_MARGIN) {
             chosen = Some((hit, p.unwrap()));
@@ -2860,7 +2863,8 @@ unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         // Kept held, standing, to plan again as the target comes down: let go, its AI walked it off and it never stood again in
         // time (PC lane m3a, Mario vs Fox, 2026-11-19: 44 of 80 reps "busy", each after one plan out of reach).
         hold(r, boma, now, status, false, in_time);
-        r.refused = tried.first().and_then(|(_, p)| p.and_then(|p| p.miss));
+        // No plan tried at all (nothing fits the room) is out of reach too, not "busy" once its AI is let go and dashes.
+        r.refused = tried.first().and_then(|(_, p)| p.map_or(Some(Miss::OutOfReach(f32::INFINITY)), |p| p.miss));
         r.plan_miss = r.refused;
         r.ground_hit = tried.first().map(|(h, _)| *h);
         r.next_try = now + PLAN_EVERY;
@@ -2918,7 +2922,16 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     // The dash's stick: published from offset start_on (ground_path's frame 0) for `hold` frames.
     let t = on as i64 - p.start_on as i64;
     let dashing = p.dash && t >= 0 && t < p.hold as i64;
-    let stick_x = if dashing { lr * STICK } else { 0 };
+    // A walk's stick: just under the dash's for its first frames, then full (`plan::WALK_FIRST_STICK`).
+    let walking = p.walk && t >= 0 && t < p.hold as i64;
+    // A turned plan (`GroundPlan::turns`) dashes against the facing its attack has.
+    let stick_x = if dashing {
+        if p.turns { -lr * STICK } else { lr * STICK }
+    } else if walking {
+        lr * if t < WALK_FULL_ON as i64 { WALK_FIRST_STICK } else { STICK }
+    } else {
+        0
+    };
     let input = if on == press_on {
         r.attack_frame = Some(now + 1);
         match hit.mv {
