@@ -188,11 +188,21 @@ pub fn capture(app: &mut App<'static>) {
 }
 
 pub fn save() {
-    // Best effort, with a temporary file so an interrupted write preserves the old file.
+    // Best effort, with a temporary file so an interrupted write preserves the old file. The Switch's file system doesn't let a
+    // rename replace an existing file (Switch 1, 2026-11-20: the second save left hit_choice.txt.tmp beside the old choices),
+    // so the old file goes first, and a direct write is the last resort.
     let text = lock_read(&CHOSEN).to_string();
     let _ = fs::create_dir_all(ROOT);
     let temp = format!("{CHOICES}.tmp");
-    if fs::write(&temp, text).is_ok() {
-        let _ = fs::rename(temp, CHOICES);
+    if fs::write(&temp, &text).is_err() {
+        return;
+    }
+    if fs::rename(&temp, CHOICES).is_ok() {
+        return;
+    }
+    let _ = fs::remove_file(CHOICES);
+    if fs::rename(&temp, CHOICES).is_err() {
+        let _ = fs::write(CHOICES, &text);
+        let _ = fs::remove_file(&temp);
     }
 }
