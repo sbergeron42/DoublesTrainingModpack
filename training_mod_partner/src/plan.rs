@@ -271,7 +271,7 @@ fn held_margin(m: f32) -> f32 {
 
 /// The speed a hold launches the target at, world x and y, for a partner facing `lr` with the target `side` of it (-1 or 1); None
 /// for an autolink angle (365 to 368), which carries the target along with the partner.
-fn hold_launch(b: &Hitbox, h: &Hold, lr: f32, side: f32, percent: f32, weight: f32) -> Option<(f32, f32)> {
+pub fn hold_launch(b: &Hitbox, h: &Hold, lr: f32, side: f32, percent: f32, weight: f32) -> Option<(f32, f32)> {
     if (363..=368).contains(&h.angle) {
         return None;
     }
@@ -1988,6 +1988,11 @@ fn held(kit: &Kit, boxes: &Boxes, lr: f32, at: &dyn Fn(u32) -> (f32, f32), ti: u
     }
     let mut fall = 0.0f32;
     let (mut stun, mut since) = (given, k0);
+    // A persistent hitbox is one hit, not a fresh launch on every overlap.
+    // Without rehit/attack-generation metadata, only a gap in the hold window
+    // proves that another hold can hit. This deliberately undercounts a
+    // continuous rehit drag rather than inventing repeated catches.
+    let mut spent_window = true;
     for k in k0 + 1..boxes.frames.len() as u32 {
         if attack_on + k - 1 >= kit.hop.len() as u32 {
             return None; // landed first, as in attack_at
@@ -2004,15 +2009,23 @@ fn held(kit: &Kit, boxes: &Boxes, lr: f32, at: &dyn Fn(u32) -> (f32, f32), ti: u
             }
             Some((vx, vy)) => {
                 fall = (fall + target.gravity).min(FALL_FROM_HOLD_CAP);
-                (dx, dy) = (dx + vx, dy + vy - fall);
                 let v = (vx * vx + vy * vy).sqrt();
                 let slower = (v - crate::predict::LAUNCH_DECAY).max(0.0);
-                speed = Some(if v > 0.0 { (vx * slower / v, vy * slower / v) } else { (0.0, 0.0) });
+                let (vx, vy) = if v > 0.0 { (vx * slower / v, vy * slower / v) } else { (0.0, 0.0) };
+                // The logged first moving frame already has one decay applied.
+                (dx, dy) = (dx + vx, dy + vy - fall);
+                speed = Some((vx, vy));
             }
         }
         let on_frame = &boxes.frames[k as usize];
+        if !on_frame.iter().any(|b| kit.attack.unwanted_hold(b).is_some()) {
+            spent_window = false;
+        }
         let mut first: Option<(&Hitbox, f32)> = None;
         for b in on_frame.iter() {
+            if spent_window && kit.attack.unwanted_hold(b).is_some() {
+                continue;
+            }
             let (z, dz) = box_depth(kit, lr, b);
             let g = target.gap(ti, px + lr * b.forward - dx, py + b.up - dy, z, (lr * b.to.0, b.to.1, dz), b.radius, bounds);
             if g <= 0.0 && first.map_or(true, |f| b.id < f.0.id) {
@@ -2021,6 +2034,7 @@ fn held(kit: &Kit, boxes: &Boxes, lr: f32, at: &dyn Fn(u32) -> (f32, f32), ti: u
         }
         let Some((b, g)) = first else { continue };
         if let Some(h) = kit.attack.unwanted_hold(b) {
+            spent_window = true;
             let s = hold_stun(b, h, target.percent, target.weight);
             if s > left {
                 (stun, since) = (s, k);
