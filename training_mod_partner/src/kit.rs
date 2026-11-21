@@ -1019,7 +1019,7 @@ impl FighterKit {
             root_along: along,
             holds: &self.holds[hit.aerial.index()],
             chosen: if hit.split { self.chosen_of(hit.aerial, hit.sends) } else { &[] },
-            through: false,
+            through: false, then_clear: false,
         }
     }
 
@@ -1067,7 +1067,7 @@ impl FighterKit {
             } else {
                 &[]
             },
-            through: false,
+            through: false, then_clear: false,
         }
     }
 

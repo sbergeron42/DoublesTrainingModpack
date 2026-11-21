@@ -256,7 +256,7 @@ fn partner_air_jostle(motion: u64) -> &'static [[f32; 4]] {
         .map_or(&[], |(_, t)| k.jostle_table(t))
 }
 // Before a rep's move is chosen.
-const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false };
+const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false };
 const NO_HIT: Hit = Hit {
     aerial: Aerial::Fair,
     sends: Sends::Ahead,
@@ -1967,7 +1967,10 @@ fn with_choice(attack: Move<'static>, mv: HitMove) -> (Move<'static>, Vec<super:
     }
     let full = named.iter().any(|c| !c.full_early.is_empty() && c.pairs.iter().any(|p| keep.contains(p)));
     if !full {
-        return (Move { chosen: chosen_slice(keep), ..attack }, named);
+        let last = keep.iter().map(|p| p.0).max().unwrap_or(0);
+        let then_clear = attack.holds.is_empty() && attack.boxes.iter().any(|b| b.frame > last);
+        let holds = if then_clear { full_holds(mv, attack.holds, &keep) } else { attack.holds };
+        return (Move { chosen: chosen_slice(keep), holds, then_clear, ..attack }, named);
     }
     let holds = full_holds(mv, attack.holds, &early);
     (Move { chosen: chosen_slice(keep), holds, through: true, ..attack }, named)
