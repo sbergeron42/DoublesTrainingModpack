@@ -1217,8 +1217,10 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     partner_tab_submenus.push(PartnerMove::to_submenu(
         "Return Move",
         "partner_return_attacks",
-        "Return Move (Return): What the partner hits with. Auto: Zelda's late forward air facing you, late back air facing away, or a special;\nanyone else, its weakest aerial hit that sends the opponent your way. Forward/Back/Neutral/Up/Down Air: its weakest hit. Sweet Spot, Meteor: its strongest.\nZelda only (others use Auto): Din's Fire, Phantom Slash: from where she stands, facing you, for flights long enough to reach (Din's Fire: far away, high percents).\nFarore's Wind: warps to reappear beyond the opponent from you. Nayru's Love: when the opponent comes close.
-Jab, Dash Attack, Tilts, Smashes: from standing, or out of a dash (At The Hit); Auto doesn't use them yet.\nX: choose the highlighted move's hits. Start a match with a partner first.",
+        "Return Move (Return): What the partner hits with. X on a move: choose which of its hits it lands (Knee, Tipper...); none = any.
+Auto: an aerial that sends the opponent your way (Zelda: her late forward or back air). Sweet Spot, Meteor: the strongest hit.
+Jab, Dash Attack, Tilts, Smashes: standing, walking, dashing or running in (At The Hit); Auto uses aerials only.
+Zelda only: Din's Fire and Phantom Slash facing you, Farore's Wind past the opponent, Nayru's Love when it comes close.",
         ToggleSingle,
         false,
     ));
