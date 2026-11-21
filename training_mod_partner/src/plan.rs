@@ -282,6 +282,38 @@ fn hold_launch(b: &Hitbox, h: &Hold, lr: f32, side: f32, percent: f32, weight: f
     Some((speed * cos * kh.direction(lr, side), speed * sin))
 }
 
+/// Recover an ordinary, unaccelerated launch from three future horizontal steps. Target paths
+/// contain total velocity, not damage energy: horizontal decay identifies the launch direction;
+/// the vertical difference then identifies the gravity energy. Reject speed-up/ambiguous paths.
+fn hold_incoming(target: &Target, ti: usize) -> Option<((f32, f32), f32, f32)> {
+    let p = target.path.get(ti..ti + 4)?;
+    let x = [p[1].0 - p[0].0, p[2].0 - p[1].0, p[3].0 - p[2].0];
+    let decay = crate::predict::LAUNCH_DECAY;
+    let ux = (x[0] - x[1]) / decay;
+    if ux.abs() < 0.05 || ux.abs() > 1.001 || ((x[1] - x[2]) / decay - ux).abs() > 0.01 {
+        return None;
+    }
+    let speed = x[0] / ux;
+    if speed <= 0.0 { return None; }
+    let uy = (1.0 - ux * ux).max(0.0).sqrt();
+    // Both signs are possible. Use only paths whose downward gravity energy disambiguates them.
+    let dy = p[1].1 - p[0].1;
+    let fall = speed * uy - dy;
+    if fall < -0.01 || fall > FALL_FROM_HOLD_CAP || -speed * uy - dy >= 0.0 { return None; }
+    let next_fall = (speed - decay) * uy - (p[2].1 - p[1].1);
+    let capped = (next_fall - fall).abs() < 0.01;
+    Some(((ux * (speed + decay), uy * (speed + decay)),
+        if capped { fall.max(0.0) } else { (fall - target.gravity).max(0.0) },
+        if capped { fall.max(0.0) } else { FALL_FROM_HOLD_CAP }))
+}
+
+fn hold_composed(now: (f32, f32), new: (f32, f32), given: f32) -> Option<(f32, f32)> {
+    knockback::compose(now, &knockback::LaunchStart {
+        knockback: given / 0.4, angle: 0.0, vx: new.0, vy: new.1, hitstun: given.floor(),
+        tumble: false, gravity: 0.0, fall_cap: 0.0, speed_up_max: 0.0,
+    })
+}
+
 /// A hit must give at least this many frames more hitstun than the target has left, so the prediction's error can't make it
 /// fall short. Checked against the weakest wanted box on the frame: with real hurtboxes on the Switch, 31 hits with 18.41
 /// frames left all kept the target's launch and 67 with 6.41 to 17.41 left all replaced it. That's the 17.94 frames boxes 1
@@ -350,6 +382,9 @@ pub struct Move<'a> {
     /// of a separate-hit multi-hit (Captain Falcon's neutral air: the 4% kick, then the 6% hit), chosen in the hit-choice menu,
     /// where the 6% alone would land more easily (the user, 2026-11-20: "When I select Full Nair it only does the finished nair").
     pub through: bool,
+    /// Require later hit windows to miss after the chosen hit. Its launch metadata must be in `holds`
+    /// (wanted boxes there are not treated as unwanted holds). Off for ordinary move selection.
+    pub then_clear: bool,
 }
 
 /// A box that holds the target (`Move::holds`), by its frame and id, with what its launch needs besides the box: its fixed
@@ -1903,7 +1938,7 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
             if let Some(h) = kit.attack.unwanted_hold(b) {
                 let stun_left = if target.stun.is_empty() { 0.0 } else { target.stun.get(ti).copied().unwrap_or(0.0) };
                 let given = hold_stun(b, h, target.percent, target.weight);
-                if given > stun_left + STUN_MARGIN {
+                if hold_launch(b, h, lr, 1.0, target.percent, target.weight).is_some() || given > stun_left + STUN_MARGIN {
                     // It catches the target: the last hit has to reach it where the holds take it.
                     let (offset_on, k_on) = (offset, k);
                     let pos = |k: u32| {
@@ -1944,6 +1979,12 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
                 (Hit::WrongHitbox, -unwanted_gap)
             } else if ahead <= 0.0 || keeps_launch {
                 (Hit::WrongWay, ahead.min(0.0))
+            } else if kit.attack.then_clear && !kit.attack.holds.iter().find(|h| h.frame == b.frame && h.id == b.id).map_or(false, |h| {
+                let pos = |k: u32| { let (x, y) = at(attack_on + k - 1); (x + shift_on(k), y) };
+                held(kit, boxes, lr, &pos, ti, attack_on, k, (b, h), hold_stun(b, h, target.percent, target.weight), target, bounds)
+                    .map_or(false, |(_, _, kind)| kind == Hit::Good)
+            }) {
+                (Hit::WrongHitbox, 0.0)
             } else if kit.attack.through && !passed_hold {
                 // A "Full" hit met without its first hit: not the move asked for.
                 (Hit::WrongHitbox, 0.0)
@@ -1958,7 +1999,9 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
 }
 
 /// After a hold caught the target on attack frame `k0` (`attack_at`), with the target on frame `ti` of its path and `given` frames
-/// of hitstun: the boxes after meet it where the holds take it. Each hold that meets it launches it anew (`hold_launch`: its speed
+/// of hitstun: the boxes after meet it where the holds take it. Ordinary launches use the speed-based
+/// composition rule, not remaining hitstun. A spent active window cannot hit again until a blank frame.
+/// With then_clear, the caught box is the chosen hit and every subsequent window must miss. Each hold that meets it launches it anew (`hold_launch`: its speed
 /// losing `predict::LAUNCH_DECAY` a frame, and falling from rest by its `Target::gravity`), and an autolink hold pulls its middle
 /// to the box's middle, then carries it along with the partner (held where it was caught instead, test batch mh3, 2026-11-19:
 /// Falco's, Banjo's and Piranha Plant's neutral airs dropped the target more than without the hold model); hitlag freezes both, so frames are counted in the attack's own. A hold gives its hitstun anew if that's more
@@ -1984,13 +2027,29 @@ fn held(kit: &Kit, boxes: &Boxes, lr: f32, at: &dyn Fn(u32) -> (f32, f32), ti: u
     };
     let mut speed = launch(caught.0, caught.1, k0, 0.0);
     if speed.is_none() {
+        if kit.attack.then_clear { return None; }
         (dx, dy) = pull(caught.0, k0);
     }
     let mut fall = 0.0f32;
+    let mut fall_cap = FALL_FROM_HOLD_CAP;
     let (mut stun, mut since) = (given, k0);
+    if let Some(new) = speed {
+        if target.stun.get(ti).copied().unwrap_or(0.0) > 0.0 {
+            let (incoming, old_fall, old_cap) = hold_incoming(target, ti)?;
+            if let Some(composed) = hold_composed(incoming, new, given) {
+                speed = Some(composed);
+                fall = old_fall;
+                fall_cap = old_cap;
+                stun = target.stun[ti];
+            }
+        }
+    }
+    let mut spent_window = true;
+    let mut percent = target.percent + caught.0.damage;
+    let mut clearance = f32::MAX;
     for k in k0 + 1..boxes.frames.len() as u32 {
         if attack_on + k - 1 >= kit.hop.len() as u32 {
-            return None; // landed first, as in attack_at
+            return if kit.attack.then_clear { Some((k - k0, clearance, Hit::Good)) } else { None }; // attack ends on landing
         }
         let left = stun - (k - since) as f32;
         if left <= 0.0 {
@@ -2003,29 +2062,41 @@ fn held(kit: &Kit, boxes: &Boxes, lr: f32, at: &dyn Fn(u32) -> (f32, f32), ti: u
                 (dx, dy) = (dx + px - qx, dy + py - qy);
             }
             Some((vx, vy)) => {
-                fall = (fall + target.gravity).min(FALL_FROM_HOLD_CAP);
-                (dx, dy) = (dx + vx, dy + vy - fall);
+                fall = (fall + target.gravity).min(fall_cap);
                 let v = (vx * vx + vy * vy).sqrt();
                 let slower = (v - crate::predict::LAUNCH_DECAY).max(0.0);
-                speed = Some(if v > 0.0 { (vx * slower / v, vy * slower / v) } else { (0.0, 0.0) });
+                let next = if v > 0.0 { (vx * slower / v, vy * slower / v) } else { (0.0, 0.0) };
+                speed = Some(next);
+                (dx, dy) = (dx + next.0, dy + next.1 - fall);
             }
         }
         let on_frame = &boxes.frames[k as usize];
+        if on_frame.is_empty() { spent_window = false; }
         let mut first: Option<(&Hitbox, f32)> = None;
         for b in on_frame.iter() {
+            if spent_window && (if kit.attack.then_clear { kit.attack.wants(b) } else { kit.attack.unwanted_hold(b).is_some() }) { continue; }
             let (z, dz) = box_depth(kit, lr, b);
             let g = target.gap(ti, px + lr * b.forward - dx, py + b.up - dy, z, (lr * b.to.0, b.to.1, dz), b.radius, bounds);
+            clearance = clearance.min(g);
             if g <= 0.0 && first.map_or(true, |f| b.id < f.0.id) {
                 first = Some((b, g));
             }
         }
         let Some((b, g)) = first else { continue };
+        if kit.attack.then_clear { return Some((k - k0, g, Hit::WrongHitbox)); }
         if let Some(h) = kit.attack.unwanted_hold(b) {
-            let s = hold_stun(b, h, target.percent, target.weight);
-            if s > left {
+            spent_window = true;
+            let s = hold_stun(b, h, percent, target.weight);
+            let new = hold_launch(b, h, lr, (tx0 + dx - px).signum(), percent, target.weight);
+            percent += b.damage;
+            if let (Some(old), Some(new)) = (speed, new) {
+                if let Some(composed) = hold_composed(old, new, s) { speed = Some(composed); continue; }
+            }
+            if new.is_some() || s > left {
                 (stun, since) = (s, k);
-                speed = launch(b, h, k, dx);
+                speed = new;
                 fall = 0.0;
+                fall_cap = FALL_FROM_HOLD_CAP;
                 if speed.is_none() {
                     (dx, dy) = pull(b, k);
                 }
@@ -2038,8 +2109,8 @@ fn held(kit: &Kit, boxes: &Boxes, lr: f32, at: &dyn Fn(u32) -> (f32, f32), ti: u
         let weakest = on_frame
             .iter()
             .filter(|w| kit.attack.wants(w))
-            .map(|w| hitstun(w, target.percent, target.weight))
-            .fold(hitstun(b, target.percent, target.weight), f32::min);
+            .map(|w| hitstun(w, percent, target.weight))
+            .fold(hitstun(b, percent, target.weight), f32::min);
         if weakest < left + STUN_MARGIN {
             return Some((k - k0, 0.0, Hit::WrongWay));
         }
@@ -2052,7 +2123,7 @@ fn held(kit: &Kit, boxes: &Boxes, lr: f32, at: &dyn Fn(u32) -> (f32, f32), ti: u
         }
         return Some((k - k0, (-g).min(side), Hit::Good));
     }
-    None
+    if kit.attack.then_clear { Some((0, clearance, Hit::Good)) } else { None }
 }
 
 /// The fastest a held target falls between holds: a fall speed of its own would cap it lower, but the holds come too close
@@ -3288,7 +3359,7 @@ mod tests {
     ];
 
     fn around(sends: Sends) -> Kit<'static> {
-        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false };
+        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false };
         Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) }
     }
 
@@ -3326,7 +3397,7 @@ mod tests {
             Hitbox { frame: 6, id: 1, forward: 0.0, up: 8.0, radius: 30.0, damage: 2.5, kbg: 10.0, bkb: 30.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             Hitbox { frame: 9, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
-        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false };
+        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) };
         let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let t = Target { you_x: -100.0, ..at(&target, None) };
@@ -3343,7 +3414,7 @@ mod tests {
             Hitbox { frame: last, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ]));
         const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 0.0, angle: 367, lr: Lr::Position }];
-        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through: false };
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through: false, then_clear: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let target: &'static [(f32, f32)] = Box::leak(vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80].into_boxed_slice());
         let stun: &'static [f32] = Box::leak(vec![stun; 80].into_boxed_slice());
@@ -3379,11 +3450,59 @@ mod tests {
             Hitbox { frame: 9, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ]));
         const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 0.0, angle: 367, lr: Lr::Position }];
-        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through };
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through, then_clear: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let target: &'static [(f32, f32)] = Box::leak(vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80].into_boxed_slice());
         let t = Target { you_x: -100.0, ..at(target, None) };
         plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &t, 1).unwrap()
+    }
+
+    #[test]
+    fn chosen_early_hit_requires_later_window_to_clear() {
+        let first = Hitbox { frame: 1, id: 0, forward: 0.0, up: 0.0, radius: 2.0,
+            damage: 4.0, kbg: 25.0, bkb: 50.0, to: (0.0, 0.0), depth: (0.0, 0.0) };
+        let h = Hold { frame: 1, id: 0, fkb: 0.0, angle: 74, lr: Lr::Forward };
+        let run = |later_x: f32, clear: bool| {
+            let bs = [first, Hitbox { frame: 2, ..first }, Hitbox { frame: 7, forward: later_x, radius: 20.0, damage: 6.0, ..first }];
+            let hs = [h];
+            let attack = Move { boxes: &bs, wanted_from: 0.0, wanted_below: 5.0, sends: Sends::Up,
+                root_up: &[], root_along: &[], holds: &hs, chosen: &[], through: false, then_clear: clear };
+            let kit = Kit { attack, ..kit() };
+            let path = [(0.0, 0.0); 40];
+            let t = at(&path, None);
+            let boxes = Boxes::new(&kit);
+            attack_at(&kit, &boxes, 1.0, 0, 0, 1, &t, &[], &[], |_| (0.0, 0.0)).hit.unwrap().3
+        };
+        assert!(run(0.0, false) == Hit::Good);
+        assert!(run(0.0, true) == Hit::WrongHitbox);
+        assert!(run(100.0, true) == Hit::Good);
+    }
+
+    #[test]
+    fn hold_incoming_recovers_logged_launch_and_capped_gravity() {
+        // fnB/13 PT samples at hit 1 and the next three predicted frames.
+        let path = [(67.72692, 19.170532), (69.60941, 19.03819), (71.45251, 18.873463), (73.2562, 18.676346)];
+        let target = Target { gravity: 0.098, ..at(&path, None) };
+        let (speed, fall, cap) = hold_incoming(&target, 0).unwrap();
+        assert!((speed.0 - 1.9219).abs() < 0.002 && (speed.1 - 1.5800).abs() < 0.002);
+        assert!((fall - 1.68).abs() < 0.002 && (cap - 1.68).abs() < 0.002);
+        assert!(hold_incoming(&target, 1).is_none());
+        let ambiguous = [(0.0, 0.0); 4];
+        assert!(hold_incoming(&at(&ambiguous, None), 0).is_none());
+    }
+
+    #[test]
+    fn falcon_launch_composes_by_speed_even_when_given_exceeds_stun_left() {
+        // fnB rep 13: the frame preceding contact, decayed once. Old stun was 24.323,
+        // below given 26.94, but the game retains it and turns the launch.
+        let before = (1.9613f32, 1.6124f32);
+        let v = before.0.hypot(before.1);
+        let now = (before.0 * (v - 0.051) / v, before.1 * (v - 0.051) / v);
+        let kb = ((121.97 / 10.0 + 121.97 * 4.0 * 1.015 / 20.0) * 1.4 + 18.0) * 0.25 + 50.0;
+        let a = 74f32.to_radians();
+        let out = hold_composed(now, (-kb * 0.03 * a.cos(), kb * 0.03 * a.sin()), kb * 0.4).unwrap();
+        assert!((out.0 - 1.0482).abs() < 0.0002 && (out.1 - 2.2565).abs() < 0.0002);
+        assert!(hold_composed((1.3, 1.3), (-0.4844, 1.6895), 23.4359).is_none());
     }
 
     #[test]
@@ -3427,7 +3546,7 @@ mod tests {
                 Hitbox { frame: 12, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             ]));
             let holds: &'static [Hold] = Box::leak(Box::new([Hold { frame: 6, id: 1, fkb, angle, lr: Lr::Position }]));
-            let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds, chosen: &[], through: false };
+            let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds, chosen: &[], through: false, then_clear: false };
             let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
             let target = vec![(-4.0, ZELDA_FULL_HOP[12] - 6.0); 80];
             plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&target, None), 1).unwrap()
@@ -3447,7 +3566,7 @@ mod tests {
             Hitbox { frame: 9, id: 0, forward: 10.0, up: 8.0, radius: 3.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ]));
         const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 30.0, angle: 367, lr: Lr::Forward }];
-        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through: false };
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through: false, then_clear: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&target, None), 1).unwrap();
@@ -3479,7 +3598,7 @@ mod tests {
             Hitbox { frame: 6, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             Hitbox { frame: 7, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
-        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false };
+        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let low = vec![(0.0, -22.5); 120];
         let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&low, None), 1).unwrap();
