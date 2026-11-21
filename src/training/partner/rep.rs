@@ -133,6 +133,11 @@ pub fn set_tag(tag: u32) {
     TAG.store(tag, Relaxed);
 }
 
+/// This rep's tag (`set_tag`).
+pub fn tag() -> u32 {
+    TAG.load(Relaxed)
+}
+
 /// Partner test batches (the recomp lane's one boot, many pairs, 2026-11-18): a new match's rep state as a fresh boot has
 /// it. Finished reps still queued for the writer thread stay queued (they are the last pair's).
 #[cfg(feature = "partner_test")]

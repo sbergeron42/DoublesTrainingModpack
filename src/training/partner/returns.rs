@@ -433,6 +433,10 @@ struct Rep {
     attack_seen: Option<u32>,
     first_input: Option<u32>,
     replans: u32,
+    /// Plans again in the air that missed and were left out (the plan under way kept).
+    replans_missed: u32,
+    /// A forced plan (`forced_plan`, test builds): no planning again in the air.
+    forced_plan: bool,
     hit: Option<(u32, f32)>,
     stopped_since_hit: bool,
     sent_x: Option<f32>,
@@ -597,6 +601,8 @@ impl Rep {
             attack_seen: None,
             first_input: None,
             replans: 0,
+            replans_missed: 0,
+            forced_plan: false,
             hit: None,
             stopped_since_hit: false,
             sent_x: None,
@@ -1548,6 +1554,19 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             }
         }
     }
+    // A forced plan (test builds, 2026-11-21: "test the 65% Tipman with a forced plan"): `partner/force_plans.txt` lines
+    // `<rep tag> <turned 0|1> jump_on,run,short,double_on,fast_fall_on,stick,attack_on`, played as planned whatever the planner says,
+    // with no planning again in the air.
+    #[cfg(feature = "partner_test")]
+    if let Some((turns, fp)) = forced_plan(rep::tag()) {
+        if let Some((hit, _)) = usable.iter().flatten().find(|(_, t)| *t == turns) {
+            r.set_hit(*hit);
+            planned = Some(Planned { plan: fp, miss: None });
+            turn = if turns { turn_frames } else { 0 };
+            facing = if turns { -lr } else { lr };
+            r.forced_plan = true;
+        }
+    }
     #[cfg(feature = "partner_test")]
     rep::note(match &planned {
         Some(p) => format!(
@@ -1824,6 +1843,29 @@ unsafe fn can_start(boma: &mut BattleObjectModuleAccessor, status: i32, vy: f32,
     let change = vy - vy_was;
     let falling = (change + gravity).abs() < FREE_FALL_TOLERANCE || (vy <= -cap + FREE_FALL_TOLERANCE && change.abs() < FREE_FALL_TOLERANCE);
     (free && can_attack && falling).then_some(Start::Air)
+}
+
+/// The forced plan for a rep tag, if `partner/force_plans.txt` has one (test builds): whether it turns, and the plan.
+#[cfg(feature = "partner_test")]
+fn forced_plan(tag: u32) -> Option<(bool, Plan)> {
+    static PLANS: Lazy<Vec<(u32, bool, Plan)>> = Lazy::new(|| {
+        let text = std::fs::read_to_string("sd:/ultimate/TrainingModpack/partner/force_plans.txt").unwrap_or_default();
+        text.lines()
+            .filter_map(|l| {
+                let w: Vec<&str> = l.split_whitespace().collect();
+                let v: Vec<i32> = w.get(2)?.split(',').filter_map(|x| x.parse().ok()).collect();
+                if v.len() < 7 {
+                    return None;
+                }
+                let plan = Plan {
+                    jump_on: v[0] as u32, run: v[1] as u32, short: v[2] != 0, double_on: v[3] as u32, fast_fall_on: v[4] as u32,
+                    stick: v[5] as i8, attack_on: v[6] as u32, hit_on: 0, hit_frame: 0, margin: 0.0, robust: false, deep: false, sling: 0,
+                };
+                Some((w.first()?.parse().ok()?, *w.get(1)? == "1", plan))
+            })
+            .collect()
+    });
+    PLANS.iter().find(|p| p.0 == tag).map(|p| (p.1, p.2))
 }
 
 /// How many frames of stick turn it around from here, or 0 if it can't. From standing or a walk, two: the turn shows, with its new
@@ -2550,7 +2592,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     // be the double jump's, which sets the speed across, and a plan from the air doesn't know of one already pressed.
     let double_pending = r.double_on > 0 && airborne + 1 == r.double_on as i64;
     // Jumped before the DI showed: the plan holds until it does.
-    if airborne >= 1 && !r.blind && !double_pending && r.launch_final.is_some() {
+    if airborne >= 1 && !r.blind && !double_pending && r.launch_final.is_some() && !r.forced_plan {
         // Plan again from where the partner really is, against the same predicted flight. On the frame its double jump shows, it
         // moved with its old speed across, and the double jump has just set the new one: that's what the next frame moves with.
         let start = Instant::now();
@@ -2572,11 +2614,16 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             let kit = r.kit();
             plan_costed(&kit, partner, lr, &r.target_from(now), 1, &mut cost)
         };
-        if let Some(p) = replanned {
+        // Only a plan that still lands replaces the one under way. A miss's closest try (often a double jump away) took over before,
+        // and threw away a plan still on course: box, 2026-11-21, the Tipman A/B, every return in the air that missed (reps 1010,
+        // 1012, 1013, 1029 of hc8) had last planned a miss, Captain Falcon double jumping out of reach in two of them; every hit, none.
+        if let Some(p) = replanned.filter(|p| p.miss.is_none() || r.plan.is_none()) {
             r.plan = Some(p.plan);
             r.plan_miss = p.miss;
             r.plan_frame = now;
             r.replans += 1;
+        } else if replanned.is_some() {
+            r.replans_missed += 1;
         }
         let took = us_since(start);
         if took > r.replan_us {
@@ -2765,7 +2812,7 @@ pub fn detail() -> String {
         "mode=return planning={} start_x={:.3} stim={} react={} began={} move_start={} first_hitbox={} contact={} gate={} launch_final={} lands={} \
          first_input={} jump={} attack={} attack_seen={} jump_on={} run={} sling={} run_hold={} short={} double_on={} fast_fall_on={} jumps={} short_done={} double_done={} ff_done={} \
          stick={} attack_on={} hit_on={} hit_frame={} margin={:.3} robust={} deep={} miss={} \
-         last_miss={} last_stick={} last_attack_on={} replans={} blind={} hit={} dealt={:.2} sent_x={:.4} sent_y={:.4} hit_sent={:.4},{:.4} p1_x={:.3} \
+         last_miss={} last_stick={} last_attack_on={} replans={} replans_missed={} forced={} blind={} hit={} dealt={:.2} sent_x={:.4} sent_y={:.4} hit_sent={:.4},{:.4} p1_x={:.3} \
          target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} motion={:#x} shapes={}/{} shapes_from={} hit_shape={} \
          remembered={} predict_us={} plan_us={} replan_us={} cost_us={} cost_setup={} cost_outside={} cost_arcs={} cost_trials={} cost_skipped={} cost_checks={} \
          recost_us={} recost_arcs={} recost_trials={} recost_skipped={} recost_checks={} plan_tick={} replan_tick={} watch={} target_entry={} taken={} busy={} why={} decided_status={} \
@@ -2821,6 +2868,8 @@ pub fn detail() -> String {
         r.plan.map_or(0, |p| p.stick),
         r.plan.map_or(-1, |p| p.attack_on as i64),
         r.replans,
+        r.replans_missed,
+        r.forced_plan as u8,
         r.blind as i32,
         opt(r.hit.map(|h| h.0)),
         r.hit.map_or(0.0, |h| h.1),
