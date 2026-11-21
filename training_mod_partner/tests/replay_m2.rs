@@ -27,7 +27,7 @@ const FRAME_ARCS: u32 = 800;
 const ZELDA_KIND: i32 = 17;
 const NO_JOSTLE: Jostle<'static> = Jostle { jump: &[], fall: &[], double: &[], attack: &[], jump_from: 0.0, speed_now: 0.0, way_now: 0.0, double_on: 0 };
 const NO_MOVE: Move<'static> =
-    Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
+    Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false };
 
 fn kv(line: &str) -> BTreeMap<&str, &str> {
     line.split_whitespace().filter_map(|w| w.split_once('=')).collect()

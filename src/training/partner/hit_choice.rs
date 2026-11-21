@@ -58,6 +58,11 @@ pub struct Chosen {
     /// Its windows' first and last attack frames. Empty for a hit through holds or a "Full" one, whose last hit's frame moves
     /// with the hitlag before it: told by its damage alone.
     pub windows: Vec<(u32, u32)>,
+    /// Its boxes, sorted (frame, id).
+    pub pairs: Vec<(u32, u32)>,
+    /// A "Full" hit's boxes before its last window (Captain Falcon's neutral air: the 4% kick): the planner plans through them as
+    /// holds (`returns.rs` `with_choice`), and it lands only if one of them met the target first. Empty for the rest.
+    pub full_early: Vec<(u32, u32)>,
 }
 
 /// The menu's choice for a move, for the planner (`returns.rs` `with_choice`): the chosen hits' boxes, sorted (frame, id) as
@@ -78,14 +83,20 @@ pub fn chosen_boxes(kind: i32, mv: HitMove) -> Option<(Vec<(u32, u32)>, Vec<Chos
     }
     let chosen = named
         .iter()
-        .map(|h| Chosen {
-            name: h.name.clone(),
-            damage: (if h.how == How::Full { 0.0 } else { h.damage.0 }, h.damage.1),
-            windows: if h.how == How::Alone {
-                hits.windows.iter().filter(|w| w.mv == h.mv && h.windows.contains(&w.index)).map(|w| (w.from, w.to)).collect()
-            } else {
-                Vec::new()
-            },
+        .map(|h| {
+            let pairs = h.chosen(&hits);
+            let last = hits.windows.iter().filter(|w| w.mv == h.mv && h.windows.contains(&w.index)).map(|w| w.from).max().unwrap_or(0);
+            Chosen {
+                name: h.name.clone(),
+                damage: (if h.how == How::Full { 0.0 } else { h.damage.0 }, h.damage.1),
+                windows: if h.how == How::Alone {
+                    hits.windows.iter().filter(|w| w.mv == h.mv && h.windows.contains(&w.index)).map(|w| (w.from, w.to)).collect()
+                } else {
+                    Vec::new()
+                },
+                full_early: if h.how == How::Full { pairs.iter().copied().filter(|&(f, _)| f < last).collect() } else { Vec::new() },
+                pairs,
+            }
         })
         .collect();
     Some((pairs, chosen))

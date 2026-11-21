@@ -47,7 +47,7 @@ use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
 use training_mod_partner::plan::{
-    fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
+    fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, Hold, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
 use training_mod_partner::kit::{generated_kit_file, ground_kit_file, kit_file, Aerial, FighterKit, GroundHit, GroundMove, Hit, AERIALS, FRESH_DAMAGE, KIT_SD, SHORT_HOP_DAMAGE};
@@ -256,7 +256,7 @@ fn partner_air_jostle(motion: u64) -> &'static [[f32; 4]] {
         .map_or(&[], |(_, t)| k.jostle_table(t))
 }
 // Before a rep's move is chosen.
-const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
+const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false };
 const NO_HIT: Hit = Hit {
     aerial: Aerial::Fair,
     sends: Sends::Ahead,
@@ -1174,7 +1174,7 @@ fn outcome(r: &mut Rep) -> (&'static str, String) {
     let sent_y = r.hit_sent.map(|(_, y)| y).or(r.sent_y);
     let wrong_way_sent = r.chosen.split && sent_y.map_or(false, |sy| (sy < 0.0) != (r.chosen.sends == Sends::Down));
     let (result, message) = if let Some((frame, dealt)) = r.hit {
-        let named = chosen_landed(&r.choice, dealt, true, hit_attack_frame(r, frame));
+        let named = chosen_landed(&r.choice, dealt, true, hit_attack_frame(r, frame), r.multi_hits);
         let off = if r.choice.is_empty() { dealt < r.attack.wanted_from || dealt >= r.attack.wanted_below } else { named.is_none() };
         if off || wrong_way_sent {
             ("wrong_hitbox", format!("Wrong hitbox: {}", other_boxes(&r.chosen)))
@@ -1895,8 +1895,10 @@ fn any_of(aerial: Aerial, away: bool) -> [Option<(Hit, bool)>; CHOICES] {
         })
         .collect();
     found.sort_by_key(|&(_, turn, toward, first)| (!toward, turn, first));
+    let own: Vec<Hit> = found.iter().map(|f| f.0).collect();
+    let extra = chosen_extra(aerial, away, &own);
     let mut out = [None; CHOICES];
-    for (slot, (hit, turn, _, _)) in out.iter_mut().zip(found) {
+    for (slot, (hit, turn)) in out.iter_mut().zip(found.into_iter().map(|(h, t, _, _)| (h, t)).chain(extra)) {
         *slot = Some((hit, turn));
     }
     out
@@ -1943,26 +1945,90 @@ fn with_choice(attack: Move<'static>, mv: HitMove) -> (Move<'static>, Vec<super:
     let Some((pairs, named)) = super::hit_choice::chosen_boxes(PARTNER_KIND.load(Relaxed), mv) else {
         return (attack, Vec::new());
     };
-    let mut keep: Vec<(u32, u32)> =
-        attack.boxes.iter().filter(|b| attack.wants(b) && pairs.binary_search(&(b.frame, b.id)).is_ok()).map(|b| (b.frame, b.id)).collect();
+    // A "Full" hit's first hit is planned through, as holds (`plan::Move::through`): not a box the plan wants.
+    let early: Vec<(u32, u32)> = named.iter().flat_map(|c| c.full_early.iter().copied()).collect();
+    let mut keep: Vec<(u32, u32)> = attack
+        .boxes
+        .iter()
+        .filter(|b| attack.wants(b) && pairs.binary_search(&(b.frame, b.id)).is_ok() && !early.contains(&(b.frame, b.id)))
+        .map(|b| (b.frame, b.id))
+        .collect();
     keep.sort_unstable();
     keep.dedup();
     if keep.is_empty() {
         return (Move { wanted_from: f32::MAX, wanted_below: f32::MAX, chosen: &[], ..attack }, named);
     }
-    (Move { chosen: chosen_slice(keep), ..attack }, named)
+    let full = named.iter().any(|c| !c.full_early.is_empty() && c.pairs.iter().any(|p| keep.contains(p)));
+    if !full {
+        return (Move { chosen: chosen_slice(keep), ..attack }, named);
+    }
+    let holds = full_holds(mv, attack.holds, &early);
+    (Move { chosen: chosen_slice(keep), holds, through: true, ..attack }, named)
+}
+
+/// The holds of a move planned through a "Full" hit's first hit (`with_choice`): its own holds, and the first hit's boxes as
+/// holds too, each with what its launch needs (the kit's box data). Kept as `chosen_slice` keeps the chosen boxes.
+fn full_holds(mv: HitMove, own: &'static [Hold], early: &[(u32, u32)]) -> &'static [Hold] {
+    let HitMove::Air(aerial) = mv else { return own };
+    let mut holds: Vec<Hold> = own.to_vec();
+    for b in partner_kit().boxes.iter().filter(|b| b.aerial == aerial && b.in_air()) {
+        let (frame, id) = (b.hitbox.frame, b.hitbox.id);
+        if early.contains(&(frame, id)) && !holds.iter().any(|h| h.frame == frame && h.id == id) {
+            holds.push(Hold { frame, id, fkb: b.fkb, angle: b.angle, lr: b.lr() });
+        }
+    }
+    holds.sort_by_key(|h| (h.frame, h.id));
+    let mut all = FULL_HOLDS.lock().unwrap();
+    if let Some(&s) = all.iter().find(|s| s.len() == holds.len() && s.iter().zip(&holds).all(|(a, b)| a.frame == b.frame && a.id == b.id)) {
+        return s;
+    }
+    let s: &'static [Hold] = Box::leak(holds.into_boxed_slice());
+    all.push(s);
+    s
+}
+
+static FULL_HOLDS: Lazy<Mutex<Vec<&'static [Hold]>>> = Lazy::new(|| Mutex::new(Vec::new()));
+
+/// Options for chosen hits that none of the move's own options holds (`with_choice` leaves each of those wanting nothing): a
+/// separate early hit (Captain Falcon's neutral air Hit 1, the 4% kick that sends up; the user, 2026-11-20: the build "didn't know
+/// that Nair 1 existed"). Each plans its own boxes, any damage, sending the way its first box does; the planner then times the
+/// jump and the attack so it meets the target (and any later hit no longer matters).
+fn chosen_extra(aerial: Aerial, away: bool, options: &[Hit]) -> Vec<(Hit, bool)> {
+    let Some((_, named)) = super::hit_choice::chosen_boxes(PARTNER_KIND.load(Relaxed), HitMove::Air(aerial)) else { return Vec::new() };
+    let kit = partner_kit();
+    let held = |pairs: &[(u32, u32)]| {
+        options.iter().any(|h| {
+            let a = with_choice(kit.attack(h), HitMove::Air(aerial)).0;
+            kit.air_boxes(aerial).iter().any(|b| a.wants(b) && pairs.contains(&(b.frame, b.id)))
+        })
+    };
+    named
+        .iter()
+        .filter(|c| c.full_early.is_empty() && !held(&c.pairs))
+        .map(|c| {
+            let sends = kit
+                .boxes
+                .iter()
+                .find(|b| b.aerial == aerial && b.in_air() && c.pairs.contains(&(b.hitbox.frame, b.hitbox.id)))
+                .and_then(|b| b.sends())
+                .unwrap_or(Sends::Ahead);
+            let hit = Hit { aerial, sends, tier: 0, tiers: 1, damage: c.damage, wanted_from: 0.0, wanted_below: f32::MAX, dealt_clear: false, split: false };
+            (hit, turns(hit, away))
+        })
+        .collect()
 }
 
 /// The chosen hit that landed, if any: its damage (dealt fresh, `kit::FRESH_DAMAGE`, as Training deals every hit, and for an
 /// aerial from a short hop too, `kit::SHORT_HOP_DAMAGE`), on an attack frame `k` of its windows, give or take one. Damage alone
 /// can't tell some: Captain Falcon's up air has a 9% box in its clean window (the knee) and its late one (the Tipman's leg). On
 /// the box (2026-11-20, test hc), 3 of 6 "Tipman" reps dealt the clean leg's 10% from a short hop (8.93), on attack frame 7.
-fn chosen_landed(choice: &[super::hit_choice::Chosen], dealt: f32, air: bool, k: Option<u32>) -> Option<String> {
+fn chosen_landed(choice: &[super::hit_choice::Chosen], dealt: f32, air: bool, k: Option<u32>, holds_landed: u32) -> Option<String> {
     let factors: &[f32] = if air { &[FRESH_DAMAGE, SHORT_HOP_DAMAGE * FRESH_DAMAGE] } else { &[FRESH_DAMAGE] };
     choice
         .iter()
         .find(|c| {
-            factors.iter().any(|f| dealt / f >= c.damage.0 - 0.03 && dealt / f <= c.damage.1 + 0.03)
+            (c.full_early.is_empty() || holds_landed > 0)
+                && factors.iter().any(|f| dealt / f >= c.damage.0 - 0.03 && dealt / f <= c.damage.1 + 0.03)
                 && (c.windows.is_empty() || k.map_or(true, |k| c.windows.iter().any(|&(a, b)| k + 1 >= a && k <= b + 1)))
         })
         .map(|c| c.name.clone())
@@ -3078,7 +3144,7 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
         } else if (if r.choice.is_empty() {
             dealt / FRESH_DAMAGE < r.attack.wanted_from || dealt / FRESH_DAMAGE >= r.attack.wanted_below
         } else {
-            chosen_landed(&r.choice, dealt, false, r.hit.and_then(|(frame, _)| hit_attack_frame(r, frame))).is_none()
+            chosen_landed(&r.choice, dealt, false, r.hit.and_then(|(frame, _)| hit_attack_frame(r, frame)), r.multi_hits).is_none()
         }) || wrong_way_sent
         {
             ("wrong_hitbox", format!("Wrong hitbox: another box of the {}", hit.mv.name()))

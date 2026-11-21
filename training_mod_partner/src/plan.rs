@@ -346,6 +346,10 @@ pub struct Move<'a> {
     /// foot, 14% at 361 on his leg), so the range can't tell them apart (`kit::Hit::split`). The hit-choice plan's choice of boxes
     /// (SSBU Reversing Agent docs/PARTNER_HIT_CHOICE.md, "The planner").
     pub chosen: &'a [(u32, u32)],
+    /// Its wanted hit counts only after one of its holds met the target (`attack_at`'s `passed_hold`, or `held`): a "Full" hit
+    /// of a separate-hit multi-hit (Captain Falcon's neutral air: the 4% kick, then the 6% hit), chosen in the hit-choice menu,
+    /// where the 6% alone would land more easily (the user, 2026-11-20: "When I select Full Nair it only does the finished nair").
+    pub through: bool,
 }
 
 /// A box that holds the target (`Move::holds`), by its frame and id, with what its launch needs besides the box: its fixed
@@ -1940,6 +1944,9 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
                 (Hit::WrongHitbox, -unwanted_gap)
             } else if ahead <= 0.0 || keeps_launch {
                 (Hit::WrongWay, ahead.min(0.0))
+            } else if kit.attack.through && !passed_hold {
+                // A "Full" hit met without its first hit: not the move asked for.
+                (Hit::WrongHitbox, 0.0)
             } else {
                 let m = (-g).min(ahead).min(unwanted_gap).min(early_unwanted);
                 (Hit::Good, if passed_hold { held_margin(m) } else { m })
@@ -2171,12 +2178,15 @@ pub fn plan_step(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest
     plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, Some(&[step]), cost)
 }
 
-/// The steps every plan tries first: jumping from where it is, a run first, a slingshot.
-pub const PLAIN_STEPS: [Step; 4] = [Step::Full, Step::Short, Step::Run, Step::Sling];
-/// The steps tried only where those don't reach well: fast falls and double jumps. Auto tries its moves through `PLAIN_STEPS` first,
-/// and these only if none of them reached well: on the box (2026-11-16) Captain Falcon's moves that couldn't reach Cloud DI'd out
-/// each went through every step before his back air reached from a plain short hop, 16 ms (SSBU Reversing Agent docs/PARTNER_DI.md).
-pub const EXTRA_STEPS: [Step; 4] = [Step::FastFull, Step::FastShort, Step::DoubleShort, Step::Double];
+/// The steps every plan tries first: jumping from where it is, with or without a fast fall, a run first, a slingshot. A fast fall
+/// is tried even after a plain jump reached well (`plan_with`), and wins where it hits sooner as well (`rank`): a player fast
+/// falls into an aerial that a plain fall would only reach later (the user, 2026-11-20: "CPUs dont know how to [fast fall]"; before,
+/// fast falls were among `EXTRA_STEPS`, planned only where no plain jump reached well, so the partner almost never fast fell).
+pub const PLAIN_STEPS: [Step; 6] = [Step::Full, Step::Short, Step::Run, Step::FastFull, Step::FastShort, Step::Sling];
+/// The steps tried only where those don't reach well: double jumps. Auto tries its moves through `PLAIN_STEPS` first, and these
+/// only if none of them reached well: on the box (2026-11-16) Captain Falcon's moves that couldn't reach Cloud DI'd out each went
+/// through every step before his back air reached from a plain short hop, 16 ms (SSBU Reversing Agent docs/PARTNER_DI.md).
+pub const EXTRA_STEPS: [Step; 2] = [Step::DoubleShort, Step::Double];
 
 /// `plan` with only these of its steps (`steps` in their order), adding where its time went to `cost`.
 pub fn plan_steps(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, only: &[Step], cost: &mut Cost) -> Option<Planned> {
@@ -2247,7 +2257,9 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
     for (i, &step) in list.iter().enumerate() {
     // A later step is only tried while nothing before it reaches, or only thinly (`THIN_MARGIN`): for a thin plan, only while the
     // search has made fewer than `THIN_ARCS` arcs.
-    if i > 0 && best.map_or(false, |(b, _)| b.margin >= THIN_MARGIN || arcs_here >= THIN_ARCS) {
+    // A fast fall is tried all the same: it can hit sooner than the plain jump that reached (`PLAIN_STEPS`).
+    let fast = matches!(step, Step::FastFull | Step::FastShort);
+    if i > 0 && !fast && best.map_or(false, |(b, _)| b.margin >= THIN_MARGIN || arcs_here >= THIN_ARCS) {
         break;
     }
     let pass_started = std::time::Instant::now();
@@ -3272,7 +3284,7 @@ mod tests {
     ];
 
     fn around(sends: Sends) -> Kit<'static> {
-        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
+        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false };
         Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) }
     }
 
@@ -3310,7 +3322,7 @@ mod tests {
             Hitbox { frame: 6, id: 1, forward: 0.0, up: 8.0, radius: 30.0, damage: 2.5, kbg: 10.0, bkb: 30.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             Hitbox { frame: 9, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
-        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
+        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) };
         let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let t = Target { you_x: -100.0, ..at(&target, None) };
@@ -3327,7 +3339,7 @@ mod tests {
             Hitbox { frame: last, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ]));
         const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 0.0, angle: 367, lr: Lr::Position }];
-        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[] };
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let target: &'static [(f32, f32)] = Box::leak(vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80].into_boxed_slice());
         let stun: &'static [f32] = Box::leak(vec![stun; 80].into_boxed_slice());
@@ -3353,6 +3365,31 @@ mod tests {
         assert!(p.plan.margin <= HELD_MARGIN, "{p:?}");
         // 13.5 left: too near the hold's own to say which.
         assert!(matches!(held_plan(9, 13.5).miss, Some(Miss::WrongHitbox)));
+    }
+
+    /// `held_plan`'s move with its hold `hold_forward` ahead of her at radius `hold_radius`, as a "Full" hit (`Move::through`) or
+    /// not, against a target hanging 6 behind her with no hitstun left.
+    fn through_plan(hold_forward: f32, hold_radius: f32, through: bool) -> Planned {
+        let boxes: &'static [Hitbox] = Box::leak(Box::new([
+            Hitbox { frame: 6, id: 1, forward: hold_forward, up: 8.0, radius: hold_radius, damage: 2.5, kbg: 10.0, bkb: 30.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
+            Hitbox { frame: 9, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
+        ]));
+        const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 0.0, angle: 367, lr: Lr::Position }];
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through };
+        let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
+        let target: &'static [(f32, f32)] = Box::leak(vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80].into_boxed_slice());
+        let t = Target { you_x: -100.0, ..at(target, None) };
+        plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &t, 1).unwrap()
+    }
+
+    #[test]
+    fn a_full_hit_lands_only_through_its_first_hit() {
+        // The first hit far out of reach: the last hit alone meets the target. Fine for the move, not for its "Full" hit.
+        assert!(through_plan(40.0, 3.0, false).miss.is_none());
+        assert!(matches!(through_plan(40.0, 3.0, true).miss, Some(Miss::WrongHitbox)), "{:?}", through_plan(40.0, 3.0, true));
+        // The first hit over the target: planned through it, as a "Full" hit as well.
+        let p = through_plan(-4.0, 30.0, true);
+        assert!(p.miss.is_none() && p.plan.hit_frame == 9, "{p:?}");
     }
 
     #[test]
@@ -3386,7 +3423,7 @@ mod tests {
                 Hitbox { frame: 12, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             ]));
             let holds: &'static [Hold] = Box::leak(Box::new([Hold { frame: 6, id: 1, fkb, angle, lr: Lr::Position }]));
-            let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds, chosen: &[] };
+            let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds, chosen: &[], through: false };
             let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
             let target = vec![(-4.0, ZELDA_FULL_HOP[12] - 6.0); 80];
             plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&target, None), 1).unwrap()
@@ -3406,7 +3443,7 @@ mod tests {
             Hitbox { frame: 9, id: 0, forward: 10.0, up: 8.0, radius: 3.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ]));
         const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 30.0, angle: 367, lr: Lr::Forward }];
-        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[] };
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&target, None), 1).unwrap();
@@ -3438,7 +3475,7 @@ mod tests {
             Hitbox { frame: 6, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             Hitbox { frame: 7, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
-        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[], chosen: &[] };
+        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let low = vec![(0.0, -22.5); 120];
         let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&low, None), 1).unwrap();
