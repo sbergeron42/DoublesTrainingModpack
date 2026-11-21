@@ -2593,6 +2593,71 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
     Some(Planned { plan, miss: Some(miss) })
 }
 
+/// A ground plan's predicted path, for the offline replay to set against a log: per airborne frame from 1, (its offset from the
+/// planning frame, the partner's x and y as the attack frames see them, the push's shift between the fighters). As `plan_with`
+/// builds the arc and the push (not for a slingshot).
+#[doc(hidden)]
+pub fn trace(kit: &Kit, partner: Partner, lr: f32, target: &Target, p: &Plan) -> Vec<(u32, f32, f32, f32)> {
+    let Partner::Moving { x, y, vx, turning, .. } = partner else { return Vec::new() };
+    let path_offset = p.jump_on + kit.jump_squat + 1;
+    let hold = p.sling == 0 && p.run > 0 && p.stick as f32 == lr;
+    let (arc_x, arc_vx) = if p.run > 0 { run_takeoff(kit, x, lr, p.run, turning, hold) } else { takeoff(kit, x, vx, p.jump_on, turning) };
+    let (before, stick_from) = if hold { (p.stick, 1) } else { (0, STICK_FROM) };
+    let base = if p.short { kit.short_hop } else { kit.hop };
+    let mut doubled = Vec::new();
+    let double_back = p.double_on > 0 && (if p.double_on >= stick_from { p.stick } else { before }) as f32 * lr < 0.0;
+    if p.double_on > 0 {
+        with_double(kit, base, p.double_on, double_back, &mut doubled);
+    }
+    let jumped: &[f32] = if p.double_on > 0 { &doubled } else { base };
+    let mut heights = Vec::new();
+    if p.fast_fall_on > 0 {
+        with_fast_fall(kit, jumped, p.fast_fall_on, &mut heights);
+    }
+    let first_attack = if p.double_on > 0 { p.double_on + 1 } else if p.short { kit.short_first_attack } else { kit.first_attack };
+    let vk = Kit {
+        hop: if p.fast_fall_on > 0 { &heights } else { jumped },
+        cut_rise: if p.short || p.double_on > 0 || p.fast_fall_on > 0 { &[] } else { kit.cut_rise },
+        first_attack,
+        jostle: Jostle { double_on: p.double_on, ..kit.jostle },
+        double_shown: if p.double_on > 0 { p.double_on } else { kit.double_shown },
+        double_back: if p.double_on > 0 { double_back } else { kit.double_back },
+        ..*kit
+    };
+    let kit = &vk;
+    let mut path = Vec::new();
+    arc(kit, arc_x, arc_vx, 1, y, before, p.stick, stick_from, p.double_on, &mut path);
+    add_double_along(kit, lr, 1, &mut path);
+    let mut push = Vec::new();
+    push_before(kit, lr, &path, 1, path_offset, p.double_on, target, &mut push);
+    let boxes = Boxes::new(kit);
+    let hop = boxes.hop(kit, p.attack_on);
+    let rise = aerial_rise(kit, p.attack_on);
+    let at = |n: u32| {
+        let (x, y) = path[(n - 1) as usize];
+        if n >= p.attack_on { (x, y - kit.hop[n as usize - 1] + hop[n as usize - 1] + rise) } else { (x, y) }
+    };
+    let mut out = Vec::new();
+    let mut under = push.get((p.attack_on.max(1) - 1) as usize).copied();
+    for n in 1..=path.len() as u32 {
+        let (px, py) = at(n);
+        let offset = path_offset + n - 1;
+        let shift = if n < p.attack_on {
+            push.get((n - 1) as usize).map_or(0.0, |q| q.shift())
+        } else {
+            let k = n - p.attack_on + 1;
+            let q = under.unwrap_or_default();
+            let b = if k == 1 { kit.jostle.air(n, kit.jostle.double_on) } else { kit.jostle.attack_box(k) };
+            if kit.jostle.on() && !target.jostle.is_empty() {
+                under = Some(q.step(b, px, py, lr, target, offset as usize - 1));
+            }
+            q.shift()
+        };
+        out.push((offset, px, py, shift));
+    }
+    out
+}
+
 /// A fighter's vertical speed on the next frame of free fall. At or past the cap it's fast falling, or at its fall speed, and
 /// keeps that speed.
 pub fn fall_step(vy: f32, gravity: f32, fall_cap: f32) -> f32 {

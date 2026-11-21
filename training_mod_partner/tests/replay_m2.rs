@@ -357,6 +357,20 @@ fn replay(pi: &str, fk: &'static FighterKit, f: &Flight, mut choice: Option<&mut
     if std::env::var("DETAIL").ok().and_then(|d| d.parse::<u32>().ok()) == Some(now) {
         for (i, p) in so_far.iter().enumerate() {
             println!("  option {i} ({}, turned {}): {:?}", m["opts"].split(';').nth(i).unwrap_or("?"), options[i].1, p);
+            // `TRACE=1`: its path, the push's shift and the target's predicted spot, per frame (offset from the planning frame).
+            if let (Some(pl), true) = (p, std::env::var("TRACE").is_ok()) {
+                let (hit, turns) = options[i];
+                let turn_here = if turns { turn } else { 0 };
+                let facing_here = if turns { -lr } else { lr };
+                let from = Partner::Moving { x, y, vx, turning: turn_here > 0, run_room: if turns { room_back } else { room } };
+                let jostle = Jostle { attack: fk.jostle_table(hit.aerial.name()), speed_now, way_now, ..partner_jostle };
+                let kit = Kit { allow, attack: attacks[i].0, jostle, ..base };
+                for (off, px, py, sh) in training_mod_partner::plan::trace(&kit, from, facing_here, &target, &pl.plan) {
+                    let (tx, ty) = target.path.get(off as usize - 1).copied().unwrap_or((f32::NAN, f32::NAN));
+                    let tj = target.jostle.get(off as usize - 1).copied().flatten();
+                    println!("    f={} partner {px:.2},{py:.2} shift {sh:.2} -> {:.2} target {tx:.2},{ty:.2} tbox {tj:?} on {}", now + off, px + sh, kit.jostle.jump.len() > 0 && kit.jostle.attack.len() > 0);
+                }
+            }
         }
     }
     if choice_mode && chosen.is_none() {
