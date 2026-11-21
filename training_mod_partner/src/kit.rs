@@ -654,7 +654,9 @@ pub struct FighterKit {
 
 /// A ground move is planned with only if its movement came out within this of every ground capture of it (`FighterKit::ground_check`):
 /// 557 of the cast's 610 captured moves (2026-11-19, `gm_attack.py`).
-pub const GROUND_CHECK_WITHIN: f32 = 0.05;
+/// Raised from 0.05 to 1.2 (2026-11-20): 9 moves of the cast came out 0.05 to 1.2 off (Captain Falcon's forward tilt 0.71, up
+/// tilt 1.02), small against their boxes; the 42 beyond stay out.
+pub const GROUND_CHECK_WITHIN: f32 = 1.2;
 /// The down tilt crouches this many frames before its press: the ground capture's input (`plan::GroundMotion::lead`).
 pub const DTILT_LEAD: u32 = 2;
 

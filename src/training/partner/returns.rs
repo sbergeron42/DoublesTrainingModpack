@@ -2879,6 +2879,29 @@ fn ground_options(mv: GroundMove, toward: f32) -> Vec<(GroundHit, Option<f32>)> 
     found.into_iter().map(|(h, f, _, _)| (h, f)).collect()
 }
 
+/// Why a ground move makes no plan at all, for the drill's message (the user, 2026-11-20, on MORTALITY: Captain Falcon's jab and
+/// forward tilt said "that move isn't in its kit": they are, the planner leaves them out).
+fn ground_no_move(mv: GroundMove) -> String {
+    let kit = partner_kit();
+    let i = mv.index();
+    if mv == GroundMove::Jab {
+        return "No return: the jab isn't planned yet (its first hit only links)".to_string();
+    }
+    if let Some((_, why)) = kit.ground_skipped.iter().find(|(g, _)| *g == mv) {
+        return format!("No return: its {} can't be planned yet ({why})", mv.name());
+    }
+    if kit.ground_air_boxes(mv).is_empty() {
+        return format!("No return: its {} can't hit an opponent in the air", mv.name());
+    }
+    match (kit.ground_moves[i], kit.ground_check[i]) {
+        (None, _) | (_, None) => format!("No return: its {} has no movement data yet", mv.name()),
+        (_, Some(e)) if e > training_mod_partner::kit::GROUND_CHECK_WITHIN => {
+            format!("No return: its {}'s movement isn't modelled closely enough yet ({e:.1} off)", mv.name())
+        }
+        _ => format!("No return: none of the chosen hits of its {} can be planned", mv.name()),
+    }
+}
+
 /// `with_tiers_above` for a ground move.
 fn ground_with_tiers_above(hit: GroundHit) -> GroundHit {
     let mut tiers: Vec<GroundHit> = partner_kit().ground_hits_of(hit.mv).copied().filter(|h| h.sends == hit.sends).collect();
@@ -2905,7 +2928,7 @@ unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     let toward = if r.p1_x >= x { 1.0 } else { -1.0 };
     let options = ground_options(mv, toward);
     if options.is_empty() {
-        return Watched::Over("no_move", "No return: that move isn't in its kit".to_string());
+        return Watched::Over("no_move", ground_no_move(mv));
     }
     let Some(launched) = r.launch_final else {
         let waited = now.wrapping_sub(contact);
