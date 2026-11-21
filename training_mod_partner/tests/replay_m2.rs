@@ -7,6 +7,10 @@
 //!     REPLAY_LOGS=<partner_reps.log>[,...] KIT_DIR=<SD partner/kit> HURT_DIR=<SD partner/hurt> \
 //!         cargo test --release --test replay_m2 -- --ignored --nocapture
 //!
+//! With a hit choice (2026-11-21): `HITS_DIR=<SD partner/hits>` and `CHOICE_FILE=<SD partner/hit_choice.txt>` plan each option
+//! with the menu's chosen boxes as the mod does (`returns.rs` `with_choice`), every option planned and the best margin taken
+//! (`choice_mode`); `FAST_FALL=yes|no` for the Fast Fall row (Auto by default; not logged).
+//!
 //! (Windows paths, `C:/...`: from Git Bash, `cygpath -m`.) Checked 2026-11-19 on homelab3's run of the logging build 10582581 (5
 //! pairs, 300 reps: Kirby, Ness, Falco, Pit and Marth): all 316 planning frames replayed the same as logged, in 0.5 s.
 //!
@@ -15,10 +19,13 @@
 //! re-plan after the jump, hurtboxes not from a file).
 use std::collections::BTreeMap;
 
+use training_mod_partner::hit_choice::HitChoices;
+use training_mod_partner::hits::{HitMove, Hits, How};
 use training_mod_partner::hurtdata::FighterHurt;
 use training_mod_partner::kit::{generated_kit_file, Aerial, FighterKit, Hit};
 use training_mod_partner::plan::{
-    plan_steps, Capsule, Cost, Jostle, Jumps, Kit, Move, Partner, Planned, Sends, Target, DEFAULT_HURT, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN,
+    plan_steps, Capsule, Cost, FastFall, Hold, Jostle, Jumps, Kit, Move, Partner, Planned, Sends, Target, DEFAULT_HURT, EXTRA_STEPS, PLAIN_STEPS,
+    THIN_MARGIN,
 };
 use training_mod_partner::zelda::ZELDA_KIT;
 
@@ -157,10 +164,91 @@ fn kit_for(kind: i32, kit_dir: &str, kits: &mut BTreeMap<i32, Option<&'static Fi
     })
 }
 
+/// The menu's hit choices and the fighters' hits files (`HITS_DIR`, `CHOICE_FILE`).
+struct Choice {
+    dir: String,
+    choices: HitChoices,
+    hits: BTreeMap<i32, &'static Hits>,
+}
+
+impl Choice {
+    fn hits(&mut self, kind: i32) -> &'static Hits {
+        let dir = self.dir.clone();
+        *self.hits.entry(kind).or_insert_with(|| {
+            let mut hits = Hits::default();
+            for ext in ["hits", "ghits"] {
+                if let Ok(text) = std::fs::read_to_string(format!("{dir}/{kind}.{ext}")) {
+                    if let Ok(part) = Hits::parse(&text) {
+                        hits.windows.extend(part.windows);
+                        hits.hits.extend(part.hits);
+                        hits.unreachable.extend(part.unreachable);
+                    }
+                }
+            }
+            Box::leak(Box::new(hits))
+        })
+    }
+}
+
+/// `returns.rs` `with_choice` (and `full_holds`), for the replay: the option's move with the chosen boxes; `None` for Auto.
+fn with_choice(fk: &'static FighterKit, attack: Move<'static>, aerial: Aerial, kind: i32, choice: &mut Choice) -> Option<Move<'static>> {
+    let mv = HitMove::Air(aerial);
+    let hits = choice.hits(kind);
+    let named = choice.choices.resolve(kind, mv, hits);
+    if named.is_empty() {
+        return None;
+    }
+    let mut pairs: Vec<(u32, u32)> = named.iter().flat_map(|h| h.chosen(hits)).collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    if pairs.is_empty() {
+        return None;
+    }
+    let early: Vec<(u32, u32)> = named
+        .iter()
+        .filter(|h| h.how == How::Full)
+        .flat_map(|h| {
+            let last = hits.windows.iter().filter(|w| w.mv == h.mv && h.windows.contains(&w.index)).map(|w| w.from).max().unwrap_or(0);
+            h.chosen(hits).into_iter().filter(move |&(f, _)| f < last)
+        })
+        .collect();
+    let mut keep: Vec<(u32, u32)> = attack
+        .boxes
+        .iter()
+        .filter(|b| attack.wants(b) && pairs.binary_search(&(b.frame, b.id)).is_ok() && !early.contains(&(b.frame, b.id)))
+        .map(|b| (b.frame, b.id))
+        .collect();
+    keep.sort_unstable();
+    keep.dedup();
+    if keep.is_empty() {
+        return Some(Move { wanted_from: f32::MAX, wanted_below: f32::MAX, chosen: &[], ..attack });
+    }
+    let holds_with = |own: &'static [Hold], extra: &[(u32, u32)]| -> &'static [Hold] {
+        let mut holds: Vec<Hold> = own.to_vec();
+        for b in fk.boxes.iter().filter(|b| b.aerial == aerial && b.in_air()) {
+            let (frame, id) = (b.hitbox.frame, b.hitbox.id);
+            if extra.contains(&(frame, id)) && !holds.iter().any(|h| h.frame == frame && h.id == id) {
+                holds.push(Hold { frame, id, fkb: b.fkb, angle: b.angle, lr: b.lr() });
+            }
+        }
+        holds.sort_by_key(|h| (h.frame, h.id));
+        Box::leak(holds.into_boxed_slice())
+    };
+    let full = !early.is_empty();
+    let chosen: &'static [(u32, u32)] = Box::leak(keep.clone().into_boxed_slice());
+    if !full {
+        let last = keep.iter().map(|p| p.0).max().unwrap_or(0);
+        let then_clear = attack.holds.is_empty() && attack.boxes.iter().any(|b| b.frame > last);
+        let holds = if then_clear { holds_with(attack.holds, &keep) } else { attack.holds };
+        return Some(Move { chosen, holds, then_clear, ..attack });
+    }
+    Some(Move { chosen, holds: holds_with(attack.holds, &early), through: true, ..attack })
+}
+
 /// The planning frame again, as `returns.rs` runs it: each option in turn with the plain jumps, then the extra ones, until one
 /// lands with `THIN_MARGIN`; else the first that lands at all, else the first option's answer. The chosen option (index), turn,
 /// and plan.
-fn replay(pi: &str, fk: &'static FighterKit, f: &Flight) -> Option<(usize, u32, Option<Planned>)> {
+fn replay(pi: &str, fk: &'static FighterKit, f: &Flight, mut choice: Option<&mut Choice>, ff_row: &str) -> Option<(usize, u32, Option<Planned>)> {
     let m = kv(pi);
     let (now, lf): (u32, u32) = (num(&m, "f"), num(&m, "lf"));
     let (x, y, vx, lr): (f32, f32, f32, f32) = (num(&m, "x"), num(&m, "y"), num(&m, "vx"), num(&m, "lr"));
@@ -177,7 +265,8 @@ fn replay(pi: &str, fk: &'static FighterKit, f: &Flight) -> Option<(usize, u32, 
             let aerial = Aerial::parse(p[0]).unwrap();
             let way = sends(p[1]);
             let (wf, wb): (f32, f32) = (p[2].parse().unwrap(), p[3].parse().unwrap());
-            let base = fk.hits_of(aerial).copied().find(|h| h.sends == way).unwrap();
+            // A chosen hit's own option (`returns.rs` `chosen_extra`) may send a way none of the kit's hits does.
+            let base = fk.hits_of(aerial).copied().find(|h| h.sends == way).unwrap_or_else(|| Hit { sends: way, ..*fk.hits_of(aerial).next().unwrap() });
             (Hit { wanted_from: wf, wanted_below: wb, ..base }, p[4] == "1")
         })
         .collect();
@@ -205,11 +294,32 @@ fn replay(pi: &str, fk: &'static FighterKit, f: &Flight) -> Option<(usize, u32, 
         ..NO_JOSTLE
     };
     let lands = |p: &Option<Planned>| p.as_ref().filter(|p| p.miss.is_none()).map(|p| p.plan.margin);
+    let kind: i32 = num(&m, "pk");
+    // Each option's move, with the menu's choice where there is one.
+    let attacks: Vec<(Move<'static>, bool)> = options
+        .iter()
+        .map(|(hit, _)| {
+            let attack = fk.attack(hit);
+            match choice.as_deref_mut().and_then(|c| with_choice(fk, attack, hit.aerial, kind, c)) {
+                Some(a) => (a, true),
+                None => (attack, false),
+            }
+        })
+        .collect();
+    let choice_mode = attacks.iter().any(|(_, c)| *c);
+    let ff_auto = if ff_row == "no" { FastFall::Never } else { FastFall::Auto };
+    let passes: Vec<(&[_], FastFall)> = if ff_row == "yes" {
+        vec![(&PLAIN_STEPS[..], FastFall::Only), (&PLAIN_STEPS[..], FastFall::Never), (&EXTRA_STEPS[..], FastFall::Never)]
+    } else {
+        vec![(&PLAIN_STEPS[..], ff_auto), (&EXTRA_STEPS[..], ff_auto)]
+    };
+    let last_pass = passes.len() - 1;
     let mut cost = Cost::default();
     let mut so_far: Vec<Option<Planned>> = vec![None; options.len()];
     let mut chosen: Option<(usize, Planned)> = None;
     let mut first_try: Option<(usize, Option<Planned>)> = None;
-    'passes: for (pass_i, pass) in [&PLAIN_STEPS[..], &EXTRA_STEPS[..]].into_iter().enumerate() {
+    'passes: for (pass_n, (pass, ff_mode)) in passes.into_iter().enumerate() {
+        let pass_i = if pass_n == last_pass { 1 } else { 0 };
         if pass_i == 1 && extra_none {
             break;
         }
@@ -220,9 +330,9 @@ fn replay(pi: &str, fk: &'static FighterKit, f: &Flight) -> Option<(usize, u32, 
             let turn_here = if turns { turn } else { 0 };
             let facing_here = if turns { -lr } else { lr };
             let from = Partner::Moving { x, y, vx, turning: turn_here > 0, run_room: if turns { room_back } else { room } };
-            let attack = fk.attack(&hit);
+            let attack = attacks[i].0;
             let jostle = Jostle { attack: fk.jostle_table(hit.aerial.name()), speed_now, way_now, ..partner_jostle };
-            let kit = Kit { allow, attack, jostle, ..base };
+            let kit = Kit { allow, attack, jostle, fast_fall: ff_mode, ..base };
             let p = plan_steps(&kit, from, facing_here, &target, turn_here + 1, pass, &mut cost);
             let best = match (lands(&so_far[i]), lands(&p)) {
                 (Some(a), Some(b)) if a >= b => so_far[i],
@@ -231,12 +341,30 @@ fn replay(pi: &str, fk: &'static FighterKit, f: &Flight) -> Option<(usize, u32, 
                 _ => p,
             };
             so_far[i] = best;
-            if lands(&best).map_or(false, |m| m >= THIN_MARGIN) {
+            if !choice_mode && lands(&best).map_or(false, |m| m >= THIN_MARGIN) {
                 chosen = Some((i, best.unwrap()));
                 break 'passes;
             }
             if first_try.is_none() {
                 first_try = Some((i, best));
+            }
+        }
+        if choice_mode && so_far.iter().any(|p| lands(p).map_or(false, |m| m >= THIN_MARGIN)) {
+            break 'passes;
+        }
+    }
+    // `DETAIL=<frame>`: each option's best plan on that planning frame.
+    if std::env::var("DETAIL").ok().and_then(|d| d.parse::<u32>().ok()) == Some(now) {
+        for (i, p) in so_far.iter().enumerate() {
+            println!("  option {i} ({}, turned {}): {:?}", m["opts"].split(';').nth(i).unwrap_or("?"), options[i].1, p);
+        }
+    }
+    if choice_mode && chosen.is_none() {
+        let mut best_m = f32::MIN;
+        for (i, p) in so_far.iter().enumerate() {
+            if let Some(m) = lands(p).filter(|&m| m >= THIN_MARGIN && m > best_m) {
+                best_m = m;
+                chosen = Some((i, p.unwrap()));
             }
         }
     }
@@ -271,6 +399,11 @@ fn replay_logged_planning_frames() {
     let logs = std::env::var("REPLAY_LOGS").expect("REPLAY_LOGS");
     let kit_dir = std::env::var("KIT_DIR").unwrap_or_default();
     let hurt_dir = std::env::var("HURT_DIR").unwrap_or_default();
+    let mut choice = match (std::env::var("HITS_DIR"), std::env::var("CHOICE_FILE")) {
+        (Ok(dir), Ok(file)) => Some(Choice { dir, choices: HitChoices::parse(&std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{file}: {e}"))), hits: BTreeMap::new() }),
+        _ => None,
+    };
+    let ff_row = std::env::var("FAST_FALL").unwrap_or_default();
     let (mut kits, mut files) = (BTreeMap::new(), BTreeMap::new());
     let mut skipped: BTreeMap<&str, u32> = BTreeMap::new();
     let (mut frames, mut same, mut shown) = (0, 0, 0);
@@ -309,7 +442,7 @@ fn replay_logged_planning_frames() {
                     *skipped.entry("no kit").or_default() += 1;
                     continue;
                 };
-                let r = replay(pi, fk, &flight);
+                let r = replay(pi, fk, &flight, choice.as_mut(), &ff_row);
                 let mine = po(num(&m, "f"), m["opts"], &r);
                 let theirs = logged.split(" arcs=").next().unwrap();
                 frames += 1;

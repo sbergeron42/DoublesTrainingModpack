@@ -46,7 +46,7 @@ use once_cell::sync::Lazy;
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
-use training_mod_partner::plan::{
+use training_mod_partner::plan::{FastFall, 
     fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, Hold, Step, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
@@ -665,6 +665,8 @@ impl Rep {
     /// those short, after a double jump the attack comes after it, and once fast falling there's no other fast fall to plan.
     fn kit(&self) -> Kit<'_> {
         let (allow, attack, base) = (self.jumps, self.attack, base_kit());
+        let fast_fall = if read_with(&MENU, |m| m.partner_ff_use) == PartnerFastFall::NO { FastFall::Never } else { FastFall::Auto };
+        let base = Kit { fast_fall, ..base };
         let jostle = self.jostle_kit();
         if self.short || self.double_on > 0 || self.fast_fall_on > 0 {
             let first_attack = if self.from_air { 1 } else if self.short { base.short_first_attack } else { base.first_attack };
@@ -1435,12 +1437,16 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     // The second pass: not again once a whole one found nothing at all this rep (the planning is tried again each frame until a plan
     // lands), and no new move once this frame has made `FRAME_ARCS` arcs.
     let mut extra_whole = false;
-    // Fast Fall = Always (the user, 2026-11-20, "add always fast fall as a style option"): a pass with only the fast falls first.
-    const FAST_ONLY: [Step; 2] = [Step::FastFull, Step::FastShort];
-    let always_ff = read_with(&MENU, |m| m.partner_fast_fall) == PartnerFastFall::ALWAYS;
-    let passes: Vec<&[Step]> = if always_ff { vec![&FAST_ONLY[..], &PLAIN_STEPS[..], &EXTRA_STEPS[..]] } else { vec![&PLAIN_STEPS[..], &EXTRA_STEPS[..]] };
+    // Fast Fall = Yes (the user, 2026-11-20, "add always fast fall as a style option"; its own row since 2026-11-21): a pass with
+    // only fast falls first (with every jump Return Jump allows), then one without where none landed well. No: never (`Rep::kit`).
+    let ff_yes = read_with(&MENU, |m| m.partner_ff_use) == PartnerFastFall::YES;
+    let passes: Vec<(&[Step], FastFall)> = if ff_yes {
+        vec![(&PLAIN_STEPS[..], FastFall::Only), (&PLAIN_STEPS[..], FastFall::Never), (&EXTRA_STEPS[..], FastFall::Never)]
+    } else {
+        vec![(&PLAIN_STEPS[..], r.kit().fast_fall), (&EXTRA_STEPS[..], r.kit().fast_fall)]
+    };
     let last_pass = passes.len() - 1;
-    'passes: for (pass_n, pass) in passes.into_iter().enumerate() {
+    'passes: for (pass_n, (pass, ff_mode)) in passes.into_iter().enumerate() {
     // The double jumps' pass (`EXTRA_STEPS`) is the last.
     let pass_i = if pass_n == last_pass { 1 } else { 0 };
     if pass_i == 1 && r.extra_found_none {
@@ -1474,12 +1480,13 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             };
             // Past this frame's arc budget, the rest of its moves leave out the double jumps (the costliest steps, in the first pass
             // since 2026-11-20).
-            const NO_DOUBLES: [Step; 6] = [Step::Full, Step::Short, Step::Run, Step::FastFull, Step::FastShort, Step::Sling];
+            const NO_DOUBLES: [Step; 4] = [Step::Full, Step::Short, Step::Run, Step::Sling];
             let steps_here: &[Step] = if cost.arcs.iter().sum::<u32>() >= FRAME_ARCS && pass.contains(&Step::Double) {
                 &NO_DOUBLES
             } else {
                 pass
             };
+            let kit = Kit { fast_fall: ff_mode, ..kit };
             plan_steps(&kit, from, facing_here, &r.target_from(now), turn_here + 1, steps_here, &mut cost)
         };
         // This move's best of both passes.

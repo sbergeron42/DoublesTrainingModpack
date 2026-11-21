@@ -119,8 +119,9 @@ pub struct TrainingModpackMenu {
     // the neutral, up and down airs were added, from partner_moves when Zelda's specials were, and from partner_return_moves when the
     // ground attacks were (milestone 3): a saved row of the old length would fail to load and take the whole file with it.
     pub partner_return_attacks: PartnerMove,
-    // Added 2026-11-20 under its own key: a settings file without it loads with Auto (serde(default)).
-    pub partner_fast_fall: PartnerFastFall,
+    // Added 2026-11-20 as partner_fast_fall (Auto/Always); Auto/Yes/No under its own key since 2026-11-21: a settings file
+    // without it loads with Auto (serde(default)).
+    pub partner_ff_use: PartnerFastFall,
     #[serde(default)]
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
 }
@@ -265,7 +266,7 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_reaction: Delay::D15,
     partner_jump: PartnerJump::AUTO,
     partner_return_attacks: PartnerMove::AUTO,
-    partner_fast_fall: PartnerFastFall::AUTO,
+    partner_ff_use: PartnerFastFall::AUTO,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
 };
 
@@ -1210,18 +1211,17 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         ToggleMultiple,
         false,
     ));
-    partner_tab_submenus.push(PartnerFastFall::to_submenu(
-        "Fast Fall",
-        "partner_fast_fall",
-        "Fast Fall (Return): Auto: the partner fast falls when that reaches the hit sooner. Always: it fast falls on every return
-that can land that way, and jumps without one only when none can.",
-        ToggleSingle,
-        false,
-    ));
     partner_tab_submenus.push(PartnerJump::to_submenu(
         "Return Jump",
         "partner_jump",
         "Return Jump (Return): How the partner jumps for the return. Auto: a full hop, or if none reaches, a short hop, a run first,\nor a double jump. Full Hop, Short Hop, Double Jump: only that, even when it can't reach.",
+        ToggleSingle,
+        false,
+    ));
+    partner_tab_submenus.push(PartnerFastFall::to_submenu(
+        "Fast Fall",
+        "partner_ff_use",
+        "Fast Fall (Return): Whether the partner fast falls, with whichever jump Return Jump allows.\nAuto: when that reaches the hit sooner or surer. Yes: whenever its jump can fast fall, and without one only\nwhen no fast fall reaches. No: never.",
         ToggleSingle,
         false,
     ));

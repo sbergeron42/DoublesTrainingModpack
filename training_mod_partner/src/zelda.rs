@@ -321,6 +321,7 @@ pub const ZELDA_KIT: Kit<'static> = Kit {
     walk: &ZELDA_WALK,
     // Her fighter_param dive_speed_y: 1.6 times her fall speed.
     dive_speed: 2.16,
+    fast_fall: crate::plan::FastFall::Auto,
     aerial_rise: &[],
     // Her double jump is her params' (no animation moves it, no AIR_TRANS).
     double_anim: NO_DOUBLE_ANIM,

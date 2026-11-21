@@ -1126,6 +1126,7 @@ impl FighterKit {
                 turn_dash_lag: m.ground.turn_dash_lag.unwrap_or(rest.turn_dash_lag),
                 // A move line without it: no fast fall, rather than `rest`'s.
                 dive_speed: m.dive_speed.unwrap_or(0.0),
+                fast_fall: crate::plan::FastFall::Auto,
                 aerial_rise: &self.aerial_rise,
                 run_start: &self.run_start,
                 run_hold: self.run_hold,

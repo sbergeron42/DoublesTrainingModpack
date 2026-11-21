@@ -883,10 +883,13 @@ byteflags! {
 
 impl_submenutrait!(PartnerJump);
 
+// Auto / Yes / No since 2026-11-21 (the user: "a fast fall toggle of something like (Use fast fall when available Y/N/Auto)"),
+// under a new key (`partner_ff_use`): the old two-option row's saved list would not load at three.
 byteflags! {
     pub struct PartnerFastFall {
         pub AUTO = "Auto",
-        pub ALWAYS = "Always",
+        pub YES = "Yes",
+        pub NO = "No",
     }
 }
 
