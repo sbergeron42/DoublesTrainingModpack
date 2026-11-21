@@ -11,8 +11,6 @@ pub struct Tab<'a> {
 }
 
 impl<'a> Tab<'a> {
-    /// These tabs have their own persistence outside menu JSON.
-    pub fn is_runtime(&self) -> bool { self.id.starts_with("partner_hits_") }
 
     pub fn len(&self) -> usize {
         self.submenus.len()

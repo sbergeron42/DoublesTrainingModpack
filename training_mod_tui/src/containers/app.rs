@@ -16,6 +16,26 @@ pub struct RuntimeSubMenu {
 pub const MAX_CPU_SLOTS: usize = 3;
 pub const MAX_PROFILES: usize = 8;
 
+/// Return Move labels are stable menu identifiers; aliases share one child.
+pub fn return_hit_id(title: &str) -> Option<&'static str> {
+    Some(match title {
+        "Forward Air" | "Fair Sweet Spot" => "hit_fair",
+        "Back Air" | "Bair Sweet Spot" => "hit_bair",
+        "Neutral Air" => "hit_nair",
+        "Up Air" => "hit_uair",
+        "Down Air" | "Dair Meteor" => "hit_dair",
+        "Jab" => "hit_jab",
+        "Dash Attack" => "hit_dash_attack",
+        "Forward Tilt" => "hit_ftilt",
+        "Up Tilt" => "hit_utilt",
+        "Down Tilt" => "hit_dtilt",
+        "Forward Smash" => "hit_fsmash",
+        "Up Smash" => "hit_usmash",
+        "Down Smash" => "hit_dsmash",
+        _ => return None,
+    })
+}
+
 #[derive(PartialEq, Debug, Serialize, Clone, Copy)]
 pub enum AppPage {
     /// The profile header on the CPU profile tabs: Left/Right choose the edited CPU's profile.
@@ -59,6 +79,9 @@ impl ConfirmationState {
 // GameCube controller), keeping the open tab, button and setting.
 #[derive(Clone)]
 pub struct App<'a> {
+    /// Child pages live outside the serialized root settings.
+    pub hit_children: HashMap<&'a str, SubMenu<'a>>,
+    pub active_hit_child: Option<&'a str>,
     pub runtime_submenus: HashMap<&'a str, RuntimeSubMenu>,
     pub runtime_partner_kind: Option<i32>,
     /// Root-level tabs (global settings)
@@ -86,17 +109,16 @@ pub struct App<'a> {
 }
 
 impl<'a> App<'a> {
-    /// Stick directions jump directly to a move on a runtime cross. An empty
-    /// direction is consumed without selecting the empty cell.
-    pub fn jump_runtime_move(&mut self, row: usize, col: usize) -> bool {
-        if self.page != AppPage::SUBMENU || !self.selected_tab().is_runtime() { return false; }
-        let table = &mut self.selected_tab().submenus;
-        if table.get(row, col).is_some() { table.select(row, col); }
-        true
+    pub fn is_return_move_page(&mut self) -> bool {
+        self.page == AppPage::TOGGLE
+            && self.active_hit_child.is_none()
+            && self.selected_submenu().id == "partner_return_attacks"
     }
 
     pub fn new() -> App<'a> {
         App {
+            hit_children: HashMap::new(),
+            active_hit_child: None,
             runtime_submenus: HashMap::new(),
             runtime_partner_kind: None,
             tabs: StatefulList::new(),
@@ -155,12 +177,6 @@ impl<'a> App<'a> {
     }
 
     pub fn load_defaults(&mut self) {
-        if self.selected_tab().is_runtime() {
-            for submenu in self.selected_tab().submenus.items.iter_mut().flatten().flatten() {
-                for toggle in submenu.toggles.items.iter_mut().flatten().flatten() { toggle.value = 0; }
-            }
-            return;
-        }
         if self.editing_profile_idx.is_some() {
             let json = self.serialized_default_profile_settings.clone();
             self.update_profile_from_json(&json);
@@ -173,7 +189,16 @@ impl<'a> App<'a> {
     pub fn load_defaults_for_current_submenu(&mut self) {
         let submenu_id = self.selected_submenu().id;
         if self.runtime_submenus.contains_key(submenu_id) {
-            for toggle in self.selected_submenu().toggles.items.iter_mut().flatten().flatten() { toggle.value = 0; }
+            for toggle in self
+                .selected_submenu()
+                .toggles
+                .items
+                .iter_mut()
+                .flatten()
+                .flatten()
+            {
+                toggle.value = 0;
+            }
             return;
         }
         if self.editing_profile_idx.is_some() {
@@ -189,7 +214,7 @@ impl<'a> App<'a> {
     pub fn update_all_from_json(&mut self, json: &str) {
         let all_settings: HashMap<String, Vec<u8>> =
             serde_json::from_str(json).expect("Could not parse the json!");
-        for tab in self.tabs.iter_mut().filter(|t| !t.is_runtime()) {
+        for tab in self.tabs.iter_mut() {
             for submenu_opt in tab.submenus.iter_mut() {
                 if let Some(submenu) = submenu_opt {
                     if let Some(val) = all_settings.get(submenu.id) {
@@ -206,7 +231,7 @@ impl<'a> App<'a> {
         let all_settings: HashMap<String, Vec<u8>> =
             serde_json::from_str(json).expect("Could not parse the json!");
         if let Some(val) = all_settings.get(submenu_id) {
-            'tabs_scope: for tab in self.tabs.iter_mut().filter(|t| !t.is_runtime()) {
+            'tabs_scope: for tab in self.tabs.iter_mut() {
                 'submenus_scope: for submenu_opt in tab.submenus.iter_mut() {
                     if let Some(submenu) = submenu_opt {
                         if submenu.id == submenu_id {
@@ -227,8 +252,8 @@ impl<'a> App<'a> {
         let mut map: HashMap<&str, serde_json::Value> = HashMap::new();
         for tab in self.profile_tabs.iter() {
             for submenu in tab.submenus.iter() {
-                let value = serde_json::to_value(submenu)
-                    .expect("Could not serialize profile submenu!");
+                let value =
+                    serde_json::to_value(submenu).expect("Could not serialize profile submenu!");
                 map.insert(submenu.id, value);
             }
         }
@@ -279,10 +304,15 @@ impl<'a> App<'a> {
     }
 
     pub fn selected_tab(&mut self) -> &mut Tab<'a> {
-        self.active_tabs_mut().get_selected().expect("No tab selected!")
+        self.active_tabs_mut()
+            .get_selected()
+            .expect("No tab selected!")
     }
 
     pub fn selected_submenu(&mut self) -> &mut SubMenu<'a> {
+        if let Some(id) = self.active_hit_child {
+            return self.hit_children.get_mut(id).expect("Missing hit child");
+        }
         self.active_tabs_mut()
             .get_selected()
             .expect("No tab selected!")
@@ -361,6 +391,7 @@ impl<'a> App<'a> {
     /// The menu is opening: back on the tab it was left on, editing an active CPU. With no CPU in the match,
     /// only the root tabs are shown. The plugin reloads the profile tabs (`loaded_profile` is cleared).
     pub fn open(&mut self) {
+        self.active_hit_child = None;
         self.page = AppPage::SUBMENU;
         self.profile_return_page = AppPage::SUBMENU;
         self.snap_to_active_cpu();
@@ -421,7 +452,9 @@ impl<'a> App<'a> {
         }
         let submenu = self.selected_submenu();
         match submenu.submenu_type {
-            SubMenuType::ToggleMultiple => submenu.selected_toggle().max > 1,
+            SubMenuType::ToggleMultiple => {
+                submenu.toggles.get_selected().map_or(false, |t| t.max > 1)
+            }
             _ => false,
         }
     }
@@ -434,9 +467,9 @@ impl<'a> Serialize for App<'a> {
         S: Serializer,
     {
         // Always serialize root tabs for the main menu JSON
-        let len: usize = self.tabs.iter().filter(|t| !t.is_runtime()).map(|tab| tab.len()).sum();
+        let len: usize = self.tabs.iter().map(|tab| tab.len()).sum();
         let mut map = serializer.serialize_map(Some(len))?;
-        for tab in self.tabs.iter().filter(|t| !t.is_runtime()) {
+        for tab in self.tabs.iter() {
             for submenu in tab.submenus.iter() {
                 map.serialize_entry(submenu.id, submenu)?;
             }
@@ -450,9 +483,6 @@ impl<'a> InputControl for App<'a> {
         match self.page {
             AppPage::PROFILE => self.page = self.profile_return_page,
             AppPage::SUBMENU => {
-                let id = self.selected_submenu().id;
-                if self.runtime_submenus.get(id).map_or(false, |m| m.disabled) ||
-                    (self.selected_tab().is_runtime() && self.selected_submenu().toggles.len() == 0) { return; }
                 self.page = match self.selected_submenu().submenu_type {
                     SubMenuType::ToggleSingle => AppPage::TOGGLE,
                     SubMenuType::ToggleMultiple => AppPage::TOGGLE,
@@ -460,7 +490,11 @@ impl<'a> InputControl for App<'a> {
                 };
                 self.selected_tab().on_a()
             }
-            AppPage::TOGGLE => self.selected_submenu().on_a(),
+            AppPage::TOGGLE => {
+                if self.selected_submenu().toggles.len() > 0 {
+                    self.selected_submenu().on_a();
+                }
+            }
             AppPage::SLIDER => self.selected_submenu().on_a(),
             AppPage::CONFIRMATION => {
                 if self.confirm() {
@@ -488,7 +522,9 @@ impl<'a> InputControl for App<'a> {
                 self.page = AppPage::CLOSE;
             }
             AppPage::TOGGLE => {
-                self.page = AppPage::SUBMENU;
+                if self.active_hit_child.take().is_none() {
+                    self.page = AppPage::SUBMENU;
+                }
             }
             AppPage::SLIDER => {
                 let slider = self
@@ -510,14 +546,30 @@ impl<'a> InputControl for App<'a> {
         self.save_settings();
     }
     fn on_x(&mut self) {
+        if self.active_hit_child.is_some() {
+            return;
+        }
+        if self.is_return_move_page() {
+            let title = self.selected_submenu().selected_toggle().title;
+            if let Some(id) = return_hit_id(title) {
+                if self.hit_children.contains_key(id) {
+                    self.active_hit_child = Some(id);
+                }
+            }
+            return;
+        }
         // Save defaults applies to root settings only
-        if self.editing_profile_idx.is_none() && !self.selected_tab().is_runtime() {
+        if self.editing_profile_idx.is_none() {
             self.save_default_settings();
         }
     }
     fn on_y(&mut self) {
         match self.page {
-            AppPage::TOGGLE => self.selected_submenu().on_y(),
+            AppPage::TOGGLE => {
+                if self.selected_submenu().toggles.len() > 0 {
+                    self.selected_submenu().on_y();
+                }
+            }
             _ => {}
         }
     }
@@ -525,12 +577,7 @@ impl<'a> InputControl for App<'a> {
         match self.page {
             AppPage::SUBMENU => {
                 // Up from the top row of a profile tab selects the profile header
-                let on_top_row = self
-                    .selected_tab()
-                    .submenus
-                    .state
-                    .selected_row()
-                    == Some(0);
+                let on_top_row = self.selected_tab().submenus.state.selected_row() == Some(0);
                 if self.editing_profile_idx.is_some() && on_top_row {
                     self.open_profile_header();
                 } else {
@@ -625,7 +672,8 @@ impl<'a> InputControl for App<'a> {
             AppPage::SUBMENU | AppPage::PROFILE => {
                 self.page = AppPage::SUBMENU;
                 if self.editing_profile_idx.is_some() {
-                    if self.profile_tabs.state.selected() == Some(0) && !self.tabs.items.is_empty() {
+                    if self.profile_tabs.state.selected() == Some(0) && !self.tabs.items.is_empty()
+                    {
                         self.enter_root_tabs(self.tabs.items.len() - 1);
                     } else {
                         self.profile_tabs.previous();
@@ -651,7 +699,9 @@ impl<'a> InputControl for App<'a> {
                 self.page = AppPage::SUBMENU;
                 if self.editing_profile_idx.is_some() {
                     let last = self.profile_tabs.items.len().saturating_sub(1);
-                    if self.profile_tabs.state.selected() == Some(last) && !self.tabs.items.is_empty() {
+                    if self.profile_tabs.state.selected() == Some(last)
+                        && !self.tabs.items.is_empty()
+                    {
                         self.enter_root_tabs(0);
                     } else {
                         self.profile_tabs.next();
@@ -692,6 +742,10 @@ impl<'a> App<'a> {
         }
         .min(titles.len() - 1);
         let n = titles.len();
-        [titles[(current + n - 1) % n], titles[current], titles[(current + 1) % n]]
+        [
+            titles[(current + n - 1) % n],
+            titles[current],
+            titles[(current + 1) % n],
+        ]
     }
 }

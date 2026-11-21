@@ -1,5 +1,5 @@
 use training_mod_partner::{
-    hit_choice::{HitChoices, CROSS},
+    hit_choice::{HitChoices, HIT_MENU_MOVES},
     hits::Hits,
 };
 
@@ -22,7 +22,7 @@ fn every_cast_name_round_trips_and_every_menu_fits() {
         }
         let hits = Hits::parse(&text).unwrap();
         let mut choices = HitChoices::default();
-        for cell in CROSS {
+        for cell in HIT_MENU_MOVES {
             let names: Vec<_> = hits.of_move(cell.mv).map(|h| h.name.clone()).collect();
             assert!(
                 names.len() <= 32,
