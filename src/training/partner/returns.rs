@@ -1405,6 +1405,10 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     // Each move's best so far (by margin), for the second pass to better.
     let mut so_far: [Option<Planned>; CHOICES] = [None; CHOICES];
     let mut chosen: Option<(Hit, bool, Planned)> = None;
+    let choice_mode = usable
+        .iter()
+        .flatten()
+        .any(|(h, _)| super::hit_choice::chosen_boxes(PARTNER_KIND.load(Relaxed), HitMove::Air(h.aerial)).is_some());
     // The second pass: not again once a whole one found nothing at all this rep (the planning is tried again each frame until a plan
     // lands), and no new move once this frame has made `FRAME_ARCS` arcs.
     let mut extra_whole = false;
@@ -1445,7 +1449,15 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             } else {
                 kit
             };
-            plan_steps(&kit, from, facing_here, &r.target_from(now), turn_here + 1, pass, &mut cost)
+            // Past this frame's arc budget, the rest of its moves leave out the double jumps (the costliest steps, in the first pass
+            // since 2026-11-20).
+            const NO_DOUBLES: [Step; 6] = [Step::Full, Step::Short, Step::Run, Step::FastFull, Step::FastShort, Step::Sling];
+            let steps_here: &[Step] = if cost.arcs.iter().sum::<u32>() >= FRAME_ARCS && pass.contains(&Step::Double) {
+                &NO_DOUBLES
+            } else {
+                pass
+            };
+            plan_steps(&kit, from, facing_here, &r.target_from(now), turn_here + 1, steps_here, &mut cost)
         };
         // This move's best of both passes.
         let best = match (lands(&so_far[i]), lands(&p)) {
@@ -1455,7 +1467,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             _ => p,
         };
         so_far[i] = best;
-        if lands(&best).map_or(false, |m| m >= THIN_MARGIN) {
+        if !choice_mode && lands(&best).map_or(false, |m| m >= THIN_MARGIN) {
             chosen = Some((hit, turns, best.unwrap()));
             break 'passes;
         }
@@ -1463,6 +1475,19 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             first_try = Some((hit, best));
         }
     }
+    if choice_mode && so_far.iter().any(|p| lands(p).map_or(false, |m| m >= THIN_MARGIN)) {
+        break 'passes;
+    }
+    }
+    // With a hit choice: every option planned, the best margin taken (`any_of` puts each chosen hit in both facings).
+    if choice_mode && chosen.is_none() {
+        let mut best_m = f32::MIN;
+        for (i, (hit, turns)) in usable.iter().enumerate().filter_map(|(i, u)| u.map(|u| (i, u))) {
+            if let Some(m) = lands(&so_far[i]).filter(|&m| m >= THIN_MARGIN && m > best_m) {
+                best_m = m;
+                chosen = Some((hit, turns, so_far[i].unwrap()));
+            }
+        }
     }
     if extra_whole && so_far.iter().all(|p| lands(p).is_none()) {
         r.extra_found_none = true;
@@ -1904,8 +1929,20 @@ fn any_of(aerial: Aerial, away: bool) -> [Option<(Hit, bool)>; CHOICES] {
     found.sort_by_key(|&(_, turn, toward, first)| (!toward, turn, first));
     let own: Vec<Hit> = found.iter().map(|f| f.0).collect();
     let extra = chosen_extra(aerial, away, &own);
+    let mut list: Vec<(Hit, bool)> = found.into_iter().map(|(h, t, _, _)| (h, t)).chain(extra).collect();
+    // A chosen hit in both facings (the user, 2026-11-20: Captain Falcon's Tipman "keeps trying to go for the reverse hit ... when
+    // it's just more consistent to turn your back"): the planning frame keeps the best of them (`choice_mode`).
+    if super::hit_choice::chosen_boxes(PARTNER_KIND.load(Relaxed), HitMove::Air(aerial)).is_some() {
+        let n = list.len();
+        for k in 0..n {
+            let (h, t) = list[k];
+            if !list.contains(&(h, !t)) {
+                list.push((h, !t));
+            }
+        }
+    }
     let mut out = [None; CHOICES];
-    for (slot, (hit, turn)) in out.iter_mut().zip(found.into_iter().map(|(h, t, _, _)| (h, t)).chain(extra)) {
+    for (slot, (hit, turn)) in out.iter_mut().zip(list) {
         *slot = Some((hit, turn));
     }
     out

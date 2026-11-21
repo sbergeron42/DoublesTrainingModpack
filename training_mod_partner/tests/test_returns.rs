@@ -209,7 +209,7 @@ fn one_step_a_frame_plans_as_the_whole_search_does() {
                             match stepped {
                                 // Since 2026-11-20 the whole search tries the fast falls even after a step reached well
                                 // (`PLAIN_STEPS`): its plan ranks no worse, and a fast fall that differs hits no later.
-                                Some(s) if s.plan.margin < THIN_MARGIN || (w.plan.fast_fall_on > 0 && s != w) => assert!(
+                                Some(s) if s.plan.margin < THIN_MARGIN || ((w.plan.fast_fall_on > 0 || w.plan.double_on > 0 || s.plan.double_on > 0) && s != w) => assert!(
                                     rank(&w.plan).partial_cmp(&rank(&s.plan)) != Some(core::cmp::Ordering::Greater)
                                         && (s.plan.margin < THIN_MARGIN || w.plan.hit_on <= s.plan.hit_on
                                             || rank(&w.plan).partial_cmp(&rank(&s.plan)) == Some(core::cmp::Ordering::Less)),

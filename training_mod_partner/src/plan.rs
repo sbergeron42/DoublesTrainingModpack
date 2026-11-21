@@ -2182,11 +2182,15 @@ pub fn plan_step(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest
 /// is tried even after a plain jump reached well (`plan_with`), and wins where it hits sooner as well (`rank`): a player fast
 /// falls into an aerial that a plain fall would only reach later (the user, 2026-11-20: "CPUs dont know how to [fast fall]"; before,
 /// fast falls were among `EXTRA_STEPS`, planned only where no plain jump reached well, so the partner almost never fast fell).
-pub const PLAIN_STEPS: [Step; 6] = [Step::Full, Step::Short, Step::Run, Step::FastFull, Step::FastShort, Step::Sling];
+/// Double jumps too since 2026-11-20 (the user: CPUs don't "manipulate jump speeds by using techniques such as short hop IDJ and
+/// fullhop IDJ"): a short hop's double jump from its second airborne frame is the short-hop instant double jump; a full hop's
+/// can't come before its fifth (the jump button let go of for a frame first, `Kit::double_after_full`).
+pub const PLAIN_STEPS: [Step; 8] =
+    [Step::Full, Step::Short, Step::Run, Step::FastFull, Step::FastShort, Step::DoubleShort, Step::Double, Step::Sling];
 /// The steps tried only where those don't reach well: double jumps. Auto tries its moves through `PLAIN_STEPS` first, and these
 /// only if none of them reached well: on the box (2026-11-16) Captain Falcon's moves that couldn't reach Cloud DI'd out each went
 /// through every step before his back air reached from a plain short hop, 16 ms (SSBU Reversing Agent docs/PARTNER_DI.md).
-pub const EXTRA_STEPS: [Step; 2] = [Step::DoubleShort, Step::Double];
+pub const EXTRA_STEPS: [Step; 0] = [];
 
 /// `plan` with only these of its steps (`steps` in their order), adding where its time went to `cost`.
 pub fn plan_steps(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, only: &[Step], cost: &mut Cost) -> Option<Planned> {
@@ -2258,7 +2262,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
     // A later step is only tried while nothing before it reaches, or only thinly (`THIN_MARGIN`): for a thin plan, only while the
     // search has made fewer than `THIN_ARCS` arcs.
     // A fast fall is tried all the same: it can hit sooner than the plain jump that reached (`PLAIN_STEPS`).
-    let fast = matches!(step, Step::FastFull | Step::FastShort);
+    let fast = matches!(step, Step::FastFull | Step::FastShort | Step::DoubleShort | Step::Double);
     if i > 0 && !fast && best.map_or(false, |(b, _)| b.margin >= THIN_MARGIN || arcs_here >= THIN_ARCS) {
         break;
     }
