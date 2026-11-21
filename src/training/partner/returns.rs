@@ -505,6 +505,9 @@ struct Rep {
     // The menu's hit choice for the move planned with (`with_choice`): each chosen hit's name and damage, for the result. Empty:
     // Auto.
     choice: Vec<super::hit_choice::Chosen>,
+    // Hits of the partner's on the target after its first (`hit`): a chosen hit that isn't its move's last landed alone only if
+    // none followed (the user, 2026-11-20: a full neutral air was scored as the chosen "Hit 1").
+    after_hits: u32,
 }
 
 impl Rep {
@@ -635,6 +638,7 @@ impl Rep {
             ground_us: 0,
             ground_status: -1,
             choice: Vec::new(),
+            after_hits: 0,
         }
     }
 
@@ -1060,6 +1064,8 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
             r.hit = Some((now, rose_by));
             r.hit_target_x = PostureModule::pos_x(boma);
         }
+    } else if rose && by_partner && r.hit.map_or(false, |(f, _)| now > f) {
+        r.after_hits += 1;
     }
     // Its hurtboxes for each animation frame of its flight, to plan against next time it's in this animation.
     let in_hitstun = WorkModule::get_float(boma, *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME) > 0.0;
@@ -1175,8 +1181,12 @@ fn outcome(r: &mut Rep) -> (&'static str, String) {
     let wrong_way_sent = r.chosen.split && sent_y.map_or(false, |sy| (sy < 0.0) != (r.chosen.sends == Sends::Down));
     let (result, message) = if let Some((frame, dealt)) = r.hit {
         let named = chosen_landed(&r.choice, dealt, true, hit_attack_frame(r, frame), r.multi_hits);
+        // A chosen hit with a window of its own (not "Full") counts only if nothing of the move hit after it.
+        let followed = r.after_hits > 0 && r.choice.iter().any(|c| Some(&c.name) == named.as_ref() && !c.windows.is_empty());
         let off = if r.choice.is_empty() { dealt < r.attack.wanted_from || dealt >= r.attack.wanted_below } else { named.is_none() };
-        if off || wrong_way_sent {
+        if followed {
+            ("wrong_hitbox", format!("Wrong hitbox: {} landed, then a later hit too", named.clone().unwrap_or_default()))
+        } else if off || wrong_way_sent {
             ("wrong_hitbox", format!("Wrong hitbox: {}", other_boxes(&r.chosen)))
         } else {
             let way = match r.attack.sends {
@@ -2081,6 +2091,10 @@ fn chosen_landed(choice: &[super::hit_choice::Chosen], dealt: f32, air: bool, k:
         .map(|c| c.name.clone())
 }
 
+/// Frames past a move's last box (from its first attack frame) a rep with a chosen early hit is watched for a later one: the hitlag
+/// of the first hit and its own.
+const LATER_HIT_SLACK: u32 = 24;
+
 /// The attack frame a hit on `frame` landed on (1 = the attack's first), from its first attack status (`Rep::attack_seen`).
 fn hit_attack_frame(r: &Rep, frame: u32) -> Option<u32> {
     r.attack_seen.filter(|&s| frame >= s).map(|s| frame - s + 1)
@@ -2284,7 +2298,13 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
 
     if let Some((hit_frame, _)) = r.hit {
         partner::publish(MappedInputs::empty(), None);
-        if r.sent_x.is_some() || now.wrapping_sub(hit_frame) > SENT_WAIT_FRAMES {
+        // A chosen hit before its move's last: watched on through the move's later boxes (with the hitlag), for a hit after it.
+        let last_box = r.attack.boxes.iter().map(|b| b.frame).max().unwrap_or(0);
+        let later = !r.choice.is_empty()
+            && r.after_hits == 0
+            && r.attack_seen.map_or(false, |s| now < s + last_box + LATER_HIT_SLACK)
+            && hit_attack_frame(r, hit_frame).map_or(false, |k| k < last_box);
+        if !later && (r.sent_x.is_some() || now.wrapping_sub(hit_frame) > SENT_WAIT_FRAMES) {
             return Some(outcome(r));
         }
         return None;
@@ -2712,7 +2732,7 @@ pub fn detail() -> String {
          fan_hit={} hitlag_read={} hitlag_end={} fan_checks={} fan_last={} early={} early_mode={} fan_us={} fan_plan_us={} fan_err20={:.3} fan_di={} \
          special={} press_on={} second_on={} steer={} age_charge={} special_hit_on={} special_id={} special_damage={:.2} \
          special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} \
-         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} choice={} result={}",
+         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} choice={} after_hits={} result={}",
         r.planning as i32,
         r.start_x,
         match r.stimulus {
@@ -2880,6 +2900,7 @@ pub fn detail() -> String {
         r.ground_us,
         r.ground_status,
         if r.choice.is_empty() { "-".to_string() } else { r.choice.iter().map(|c| c.name.replace(' ', "_")).collect::<Vec<_>>().join("|") },
+        r.after_hits,
         r.result,
     )
 }
