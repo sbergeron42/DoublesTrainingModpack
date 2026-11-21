@@ -47,10 +47,10 @@ use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
 use training_mod_partner::plan::{
-    fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, Hold, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
+    fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, Hold, Step, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
-use training_mod_partner::kit::{generated_kit_file, ground_kit_file, kit_file, Aerial, FighterKit, GroundHit, GroundMove, Hit, AERIALS, FRESH_DAMAGE, KIT_SD, SHORT_HOP_DAMAGE};
+use training_mod_partner::kit::{generated_kit_file, ground_kit_file, kit_file, Aerial, FighterKit, GroundHit, GroundMove, Hit, AERIALS, FRESH_DAMAGE, GROUND_MOVES, KIT_SD, SHORT_HOP_DAMAGE};
 use training_mod_partner::hits::HitMove;
 use training_mod_partner::knockback::{hitlag_end_from_hit, DI_FAN};
 use training_mod_partner::predict::{predict, Contact, Point};
@@ -1408,7 +1408,14 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     // The second pass: not again once a whole one found nothing at all this rep (the planning is tried again each frame until a plan
     // lands), and no new move once this frame has made `FRAME_ARCS` arcs.
     let mut extra_whole = false;
-    'passes: for (pass_i, pass) in [&PLAIN_STEPS[..], &EXTRA_STEPS[..]].into_iter().enumerate() {
+    // Fast Fall = Always (the user, 2026-11-20, "add always fast fall as a style option"): a pass with only the fast falls first.
+    const FAST_ONLY: [Step; 2] = [Step::FastFull, Step::FastShort];
+    let always_ff = read_with(&MENU, |m| m.partner_fast_fall) == PartnerFastFall::ALWAYS;
+    let passes: Vec<&[Step]> = if always_ff { vec![&FAST_ONLY[..], &PLAIN_STEPS[..], &EXTRA_STEPS[..]] } else { vec![&PLAIN_STEPS[..], &EXTRA_STEPS[..]] };
+    let last_pass = passes.len() - 1;
+    'passes: for (pass_n, pass) in passes.into_iter().enumerate() {
+    // The double jumps' pass (`EXTRA_STEPS`) is the last.
+    let pass_i = if pass_n == last_pass { 1 } else { 0 };
     if pass_i == 1 && r.extra_found_none {
         break;
     }
@@ -2883,7 +2890,7 @@ fn ground_options(mv: GroundMove, toward: f32) -> Vec<(GroundHit, Option<f32>)> 
 /// forward tilt said "that move isn't in its kit": they are, the planner leaves them out).
 fn ground_no_move(mv: GroundMove) -> String {
     let kit = partner_kit();
-    let i = mv.index();
+    let i = GROUND_MOVES.iter().position(|&g| g == mv).unwrap_or(0);
     if mv == GroundMove::Jab {
         return "No return: the jab isn't planned yet (its first hit only links)".to_string();
     }

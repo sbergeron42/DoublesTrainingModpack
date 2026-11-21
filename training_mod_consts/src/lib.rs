@@ -119,6 +119,8 @@ pub struct TrainingModpackMenu {
     // the neutral, up and down airs were added, from partner_moves when Zelda's specials were, and from partner_return_moves when the
     // ground attacks were (milestone 3): a saved row of the old length would fail to load and take the whole file with it.
     pub partner_return_attacks: PartnerMove,
+    // Added 2026-11-20 under its own key: a settings file without it loads with Auto (serde(default)).
+    pub partner_fast_fall: PartnerFastFall,
     #[serde(default)]
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
 }
@@ -263,6 +265,7 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_reaction: Delay::D15,
     partner_jump: PartnerJump::AUTO,
     partner_return_attacks: PartnerMove::AUTO,
+    partner_fast_fall: PartnerFastFall::AUTO,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
 };
 
@@ -1205,6 +1208,14 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         "partner_reaction",
         "Reaction Frames (Return): How many frames after the stimulus the partner may first move.\nSeveral: one at random each rep.",
         ToggleMultiple,
+        false,
+    ));
+    partner_tab_submenus.push(PartnerFastFall::to_submenu(
+        "Fast Fall",
+        "partner_fast_fall",
+        "Fast Fall (Return): Auto: the partner fast falls when that reaches the hit sooner. Always: it fast falls on every return
+that can land that way, and jumps without one only when none can.",
+        ToggleSingle,
         false,
     ));
     partner_tab_submenus.push(PartnerJump::to_submenu(

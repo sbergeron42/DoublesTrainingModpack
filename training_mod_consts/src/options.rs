@@ -884,6 +884,15 @@ byteflags! {
 impl_submenutrait!(PartnerJump);
 
 byteflags! {
+    pub struct PartnerFastFall {
+        pub AUTO = "Auto",
+        pub ALWAYS = "Always",
+    }
+}
+
+impl_submenutrait!(PartnerFastFall);
+
+byteflags! {
     pub struct PartnerMove {
         pub AUTO = "Auto",
         pub FORWARD_AIR = "Forward Air",

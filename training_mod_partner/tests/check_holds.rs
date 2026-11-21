@@ -446,6 +446,7 @@ fn a_persistent_hold_does_not_reset_the_launch_each_frame() {
                     root_up: &[],
                     root_along: &[],
                     chosen: &[],
+                    through: false,
                 };
                 let kit = Kit {
                     attack,
