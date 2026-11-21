@@ -41,7 +41,9 @@ for (const run of await fs.readdir(base)) {
     }).sort((a,b) => a.error-b.error);
     const c = candidates[0]; worst = Math.max(worst,c.error);
     assert(c.error < .0002, run+' rep '+rep.rep+' launch mismatch');
-    console.log(JSON.stringify({run,rep:rep.rep,frame:hit.f,given,left,branch:given>left+.5?'held':given<left-.5?'passed_hold':'WrongHitbox',before:old,logged:[+hit.lx,+hit.ly],...c,stun_after:+hit.rf,gravity:+hit.gy,recording_end:+rep.end,later_damage_events:changes.length-1,hit2:'censored: recording ends before the later window'}));
+    const boxes = lines.filter(s => s.startsWith('H ') && kv(s).e === '2').map(kv);
+    const later = boxes.filter(b => +b.dmg > 4 && +b.f >= +hit.f);
+    console.log(JSON.stringify({run,rep:rep.rep,frame:hit.f,given,left,branch:given>left+.5?'held':given<left-.5?'passed_hold':'WrongHitbox',before:old,logged:[+hit.lx,+hit.ly],...c,stun_after:+hit.rf,gravity:+hit.gy,recording_end:+rep.end,later_damage_events:changes.length-1,later_box_samples:later.length,max_box_motion:Math.max(...boxes.map(b => +b.mf)),hit2:changes.length>1?'later damage observed':later.length?'later boxes observed; no later damage in recording':'censored: no later boxes recorded'}));
   }
   console.log(JSON.stringify({run,nairs,hit1}));
 }

@@ -494,6 +494,8 @@ struct Rep {
     // The target's FIGHTER_INSTANCE_WORK_ID_INT_SUCCEED_ATTACKER_ENTRY_ID (a bit per entry that hit it) on the last frame its damage
     // rose after the return's attack started.
     hit_attackers: i32,
+    // The actual aerial frame at contact, before later hitlag advances the wall clock.
+    hit_motion: Option<u32>,
     // Milestone 3: the Return Move row's ground attack, if it's one, and once taken (At The Hit) the hit it plans with and its plan.
     ground_move: Option<GroundMove>,
     ground_hit: Option<GroundHit>,
@@ -632,6 +634,7 @@ impl Rep {
             over_air: false,
             hit_target_x: 0.0,
             hit_attackers: 0,
+            hit_motion: None,
             ground_move: None,
             ground_hit: None,
             ground_plan: None,
@@ -1063,6 +1066,13 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
         } else {
             r.hit = Some((now, rose_by));
             r.hit_target_x = PostureModule::pos_x(boma);
+            if let Some(&fighter) = [FighterId::Player, FighterId::CPU, FighterId::CPU2, FighterId::CPU3].get(r.partner as usize) {
+                if let Some(partner) = try_get_module_accessor(fighter) {
+                    if StatusModule::status_kind(partner) == *FIGHTER_STATUS_KIND_ATTACK_AIR {
+                        r.hit_motion = Some(MotionModule::frame(partner).floor().max(0.0) as u32 + 1);
+                    }
+                }
+            }
         }
     } else if rose && by_partner && r.hit.map_or(false, |(f, _)| now > f) {
         r.after_hits += 1;
@@ -2091,12 +2101,11 @@ fn chosen_landed(choice: &[super::hit_choice::Chosen], dealt: f32, air: bool, k:
         .map(|c| c.name.clone())
 }
 
-/// Frames past a move's last box (from its first attack frame) a rep with a chosen early hit is watched for a later one: the hitlag
-/// of the first hit and its own.
-const LATER_HIT_SLACK: u32 = 24;
-
 /// The attack frame a hit on `frame` landed on (1 = the attack's first), from its first attack status (`Rep::attack_seen`).
 fn hit_attack_frame(r: &Rep, frame: u32) -> Option<u32> {
+    if r.hit.map_or(false, |(f, _)| f == frame) && r.hit_motion.is_some() {
+        return r.hit_motion;
+    }
     r.attack_seen.filter(|&s| frame >= s).map(|s| frame - s + 1)
 }
 
@@ -2302,8 +2311,18 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         let last_box = r.attack.boxes.iter().map(|b| b.frame).max().unwrap_or(0);
         let later = !r.choice.is_empty()
             && r.after_hits == 0
-            && r.attack_seen.map_or(false, |s| now < s + last_box + LATER_HIT_SLACK)
+            && r.attack_seen.is_some()
+            && StatusModule::status_kind(boma) == *FIGHTER_STATUS_KIND_ATTACK_AIR
+            && MotionModule::frame(boma) + 1.0 < (last_box + ATTACK_DONE_AFTER) as f32
             && hit_attack_frame(r, hit_frame).map_or(false, |k| k < last_box);
+        if later && r.attack.then_clear {
+            // `held` checks later windows along the planned drift. Releasing the stick on
+            // Hit 1 instead changes that path and can bring hit 2 back into the target.
+            let stick = r.plan.map_or(0, |p| p.stick) * STICK;
+            let airborne = r.plan.map_or(0, |p| p.attack_on) + MotionModule::frame(boma).floor() as u32;
+            let down = fast_fall_flick(r, airborne + 2);
+            publish(pad_xy(NEUTRAL, stick, down), Some(air_kind(&r.chosen)), r, now);
+        }
         if !later && (r.sent_x.is_some() || now.wrapping_sub(hit_frame) > SENT_WAIT_FRAMES) {
             return Some(outcome(r));
         }
@@ -2481,7 +2500,13 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         }
         let stick = r.plan.map_or(0, |p| p.stick) * STICK;
         let kind = air_kind(&r.chosen);
-        let down = fast_fall_flick(r, (airborne + 2).max(0) as u32);
+        // Motion time also accounts for the attacker's hitlag slowdown, which need not
+        // set StopModule::is_stop (h3full: motion 6.0..6.2 over eight real frames).
+        let attack_age = MotionModule::frame(boma).floor().max(0.0) as u32;
+        let planned_airborne = if r.attack_seen.is_some() {
+            r.plan.map_or(airborne.max(0) as u32, |p| p.attack_on + attack_age)
+        } else { airborne.max(0) as u32 };
+        let down = fast_fall_flick(r, planned_airborne + 2);
         publish(pad_xy(held, stick, down), Some(kind), r, now);
         r.last_stick = stick.signum();
         let last_box = r.attack.boxes.iter().map(|b| b.frame).max().unwrap_or(0);
@@ -2490,8 +2515,9 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         }
         // Counted in the aerial's own frames: each hit's hitlag holds it (Pit's neutral air's holds put its last hit some 30
         // frames later).
-        let shown = now.wrapping_sub(attacked).saturating_sub(r.attack_stopped);
-        if shown >= last_box + ATTACK_DONE_AFTER || (!in_air && now > attacked + 1) {
+        let shown = if r.attack_seen.is_some() { MotionModule::frame(boma) + 1.0 } else { 0.0 };
+        let left_attack = r.attack_seen.is_some() && StatusModule::status_kind(boma) != *FIGHTER_STATUS_KIND_ATTACK_AIR;
+        if shown >= (last_box + ATTACK_DONE_AFTER) as f32 || left_attack || (!in_air && now > attacked + 1) {
             partner::publish(MappedInputs::empty(), None);
             return Some(outcome(r));
         }
