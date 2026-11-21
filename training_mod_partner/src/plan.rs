@@ -185,8 +185,11 @@ impl Jostle<'_> {
     }
 }
 
-/// How far the push has moved each fighter by a frame, its speed coming into the frame, and which way it moves the partner (-1 or 1;
-/// 0 before any push).
+/// How far the push has moved the partner along x by a frame (signed; the target as far the other way), its speed coming into the
+/// frame, and which way it pushes the partner now (-1 or 1; 0 before any push). The way is the side the partner's box is on, each
+/// frame the boxes overlap: fighters that pass each other are pushed back the other way (box, 2026-11-21, the Tipman A/B on the
+/// version 2 hurt files: in reps 1010 and 1014 the push went from -0.4 to +0.4 in a frame as Captain Falcon passed Cloud). Until
+/// then it was the first contact's way for good, and both reps missed.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Push {
     pub moved: f32,
@@ -195,9 +198,9 @@ pub struct Push {
 }
 
 impl Push {
-    /// How much further along x the partner sits from the target than the paths say: both fighters moved apart.
+    /// How much further along x the partner sits from the target than the paths say: both fighters moved, opposite ways.
     fn shift(&self) -> f32 {
-        2.0 * self.way * self.moved
+        2.0 * self.moved
     }
 
     /// The next frame's push, from this frame's boxes overlapping (the push on a frame comes from the frame before's boxes): the
@@ -205,17 +208,19 @@ impl Push {
     fn step(self, b: [f32; 4], px: f32, py: f32, lr: f32, target: &Target, ti: usize) -> Push {
         let (Some(Some(t)), Some(&(tx, ty))) = (target.jostle.get(ti), target.path.get(ti)) else {
             let speed = push_speed(0.0, 0.0, self.speed);
-            return Push { moved: self.moved + speed, speed, ..self };
+            return Push { moved: self.moved + self.way * speed, speed, ..self };
         };
-        let (zx, tx) = (px + self.way * self.moved, tx - self.way * self.moved);
+        let (zx, tx) = (px + self.moved, tx - self.moved);
         let (z0, z1) = if lr > 0.0 { (zx - b[0], zx + b[1]) } else { (zx - b[1], zx + b[0]) };
         let (t0, t1) = (tx + t[0], tx + t[1]);
-        let speed = push_speed(z1.min(t1) - z0.max(t0), (py + b[3]).min(ty + t[3]) - (py + b[2]).max(ty + t[2]), self.speed);
+        let (across, up) = (z1.min(t1) - z0.max(t0), (py + b[3]).min(ty + t[3]) - (py + b[2]).max(ty + t[2]));
+        let speed = push_speed(across, up, self.speed);
         if speed <= 0.0 {
             return Push { speed: 0.0, ..self };
         }
-        let way = if self.way != 0.0 { self.way } else if z0 + z1 >= t0 + t1 { 1.0 } else { -1.0 };
-        Push { moved: self.moved + speed, speed, way }
+        // Overlapping, the side it's on now; drifting apart after, the way it was going.
+        let way = if across > 0.0 && up > 0.0 { if z0 + z1 >= t0 + t1 { 1.0 } else { -1.0 } } else if self.way != 0.0 { self.way } else { 1.0 };
+        Push { moved: self.moved + way * speed, speed, way }
     }
 }
 
@@ -226,7 +231,7 @@ fn push_before(kit: &Kit, lr: f32, path: &[(f32, f32)], path_from: u32, path_off
     if !kit.jostle.on() || target.jostle.is_empty() {
         return;
     }
-    let mut p = Push { moved: kit.jostle.speed_now, speed: kit.jostle.speed_now, way: kit.jostle.way_now };
+    let mut p = Push { moved: kit.jostle.way_now * kit.jostle.speed_now, speed: kit.jostle.speed_now, way: kit.jostle.way_now };
     for (i, &(px, py)) in path.iter().enumerate() {
         out.push(p);
         let n = path_from + i as u32;

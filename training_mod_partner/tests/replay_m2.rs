@@ -358,6 +358,17 @@ fn replay(pi: &str, fk: &'static FighterKit, f: &Flight, mut choice: Option<&mut
         for (i, p) in so_far.iter().enumerate() {
             println!("  option {i} ({}, turned {}): {:?}", m["opts"].split(';').nth(i).unwrap_or("?"), options[i].1, p);
             // `TRACE=1`: its path, the push's shift and the target's predicted spot, per frame (offset from the planning frame).
+            // `TRACE_PLAN=<the PO line's plan=...>` traces that plan (the one the game ran) in place of the replayed one.
+            let p: Option<Planned> = match (*p, std::env::var("TRACE_PLAN")) {
+                (Some(pp), Ok(t)) => {
+                    let v: Vec<f32> = t.split(',').map(|w| w.parse().unwrap()).collect();
+                    let mut q = pp.plan;
+                    (q.jump_on, q.run, q.short, q.double_on, q.fast_fall_on, q.stick, q.attack_on, q.hit_on, q.hit_frame) =
+                        (v[0] as u32, v[1] as u32, v[2] != 0.0, v[3] as u32, v[4] as u32, v[5] as i8, v[6] as u32, v[7] as u32, v[8] as u32);
+                    Some(Planned { plan: q, ..pp })
+                }
+                (p, _) => p,
+            };
             if let (Some(pl), true) = (p, std::env::var("TRACE").is_ok()) {
                 let (hit, turns) = options[i];
                 let turn_here = if turns { turn } else { 0 };
