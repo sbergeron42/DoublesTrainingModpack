@@ -1,7 +1,7 @@
 //! Runtime UI and SD persistence; the planner only needs `chosen_hits`.
 use std::{collections::HashMap, fs, sync::Arc};
 use training_mod_partner::{
-    hit_choice::{button_summary, HitChoices, CROSS, TABS},
+    hit_choice::{button_summary, HitChoices, HIT_MENU_MOVES},
     hits::{HitMove, Hits, NamedHit},
 };
 use training_mod_sync::*;
@@ -124,77 +124,73 @@ pub fn refresh(app: &mut App<'static>, force: bool) {
     if !force && kind == app.runtime_partner_kind {
         return;
     }
-    if app.selected_tab().is_runtime() && app.page != training_mod_tui::AppPage::CLOSE {
-        app.page = training_mod_tui::AppPage::SUBMENU;
+    if app.active_hit_child.take().is_some() && app.page != training_mod_tui::AppPage::CLOSE {
+        app.page = training_mod_tui::AppPage::TOGGLE;
     }
     app.runtime_partner_kind = kind;
     app.runtime_submenus.clear();
+    app.hit_children.clear();
     let hits = kind.map(loaded_hits).unwrap_or_default();
     let choices = lock_read(&CHOSEN);
-    for (category, id, title) in TABS {
-        let tab = match app.tabs.items.iter_mut().find(|t| t.id == id) {
-            Some(t) => t,
-            None => continue,
+    for cell in HIT_MENU_MOVES {
+        let named: Vec<_> = hits
+            .of_move(cell.mv)
+            .filter(|h| !h.chosen(&hits).is_empty())
+            .collect();
+        let selected = kind.map(|k| choices.get(k, cell.mv)).unwrap_or(&[]);
+        let mut data = RuntimeSubMenu::default();
+        let toggles: Vec<_> = named
+            .iter()
+            .map(|h| {
+                data.names.push(h.name.clone());
+                let damage = if h.damage.0 == h.damage.1 {
+                    format!("{}%", h.damage.0)
+                } else {
+                    format!("{}-{}%", h.damage.0, h.damage.1)
+                };
+                let detailed = format!("{} {} {}", h.name, damage, h.does);
+                let label = if detailed.chars().count() <= 38 {
+                    detailed
+                } else {
+                    format!("{} {}", h.name, damage)
+                };
+                data.labels.push(label);
+                Toggle {
+                    title: "",
+                    value: u8::from(selected.contains(&h.name)),
+                    max: 1,
+                }
+            })
+            .collect();
+        // Never silently truncate a move's choices to the grid size.
+        data.disabled =
+            toggles.is_empty() || toggles.len() > NX_SUBMENU_ROWS * NX_SUBMENU_COLUMNS;
+        let selected: Vec<_> = named
+            .iter()
+            .filter(|h| selected.contains(&h.name))
+            .map(|h| h.name.clone())
+            .collect();
+        data.summary = if data.disabled {
+            "-".into()
+        } else {
+            button_summary(&selected)
         };
-        if kind.is_none() {
-            *tab = training_mod_tui::runtime_placeholder_tab(id, title);
-            continue;
-        }
-        tab.submenus = StatefulTable::new(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS);
-        for cell in CROSS.iter().filter(|c| c.tab == category) {
-            let named: Vec<_> = hits
-                .of_move(cell.mv)
-                .filter(|h| !h.chosen(&hits).is_empty())
-                .collect();
-            let selected = choices.get(kind.unwrap(), cell.mv);
-            let mut data = RuntimeSubMenu::default();
-            let toggles: Vec<_> = named
-                .iter()
-                .map(|h| {
-                    data.names.push(h.name.clone());
-                    let damage = if h.damage.0 == h.damage.1 {
-                        format!("{}%", h.damage.0)
-                    } else {
-                        format!("{}-{}%", h.damage.0, h.damage.1)
-                    };
-                    let detailed = format!("{} {} {}", h.name, damage, h.does);
-                    let label = if detailed.chars().count() <= 38 {
-                        detailed
-                    } else {
-                        format!("{} {}", h.name, damage)
-                    };
-                    data.labels.push(label);
-                    Toggle {
-                        title: "",
-                        value: u8::from(selected.contains(&h.name)),
-                        max: 1,
-                    }
-                })
-                .collect();
-            // Never silently truncate a move's choices to the grid size.
-            data.disabled =
-                toggles.is_empty() || toggles.len() > NX_SUBMENU_ROWS * NX_SUBMENU_COLUMNS;
-            let selected: Vec<_> = named
-                .iter()
-                .filter(|h| selected.contains(&h.name))
-                .map(|h| h.name.clone())
-                .collect();
-            data.summary = if data.disabled {
-                "-".into()
+        app.hit_children.insert(cell.id, SubMenu {
+            title: cell.title, id: cell.id,
+            help_text: if kind.is_none() {
+                "Start a match with a partner first. B: return to Return Move."
+            } else if data.disabled {
+                "No selectable hits available for this move. B: return to Return Move."
             } else {
-                button_summary(&selected)
-            };
-            tab.submenus.items[cell.row][cell.col] = Some(SubMenu {
-                title: cell.title, id: cell.id,
-                help_text: "Select any named hits. Nothing selected = Auto. Choices are shared by this fighter kind, across CPU profiles.",
-                submenu_type: SubMenuType::ToggleMultiple,
-                toggles: if data.disabled { StatefulTable::new(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS) }
-                    else { StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, toggles) },
-                slider: None,
-            });
-            app.runtime_submenus.insert(cell.id, data);
-        }
-        tab.submenus.select(1, 1);
+                "A: toggle a hit. Nothing selected = Auto (all hits). B: return to Return Move. Choices are shared by fighter kind."
+            },
+            submenu_type: SubMenuType::ToggleMultiple,
+            toggles: if data.disabled { StatefulTable::new(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS) }
+                else { StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, toggles) },
+            slider: None,
+        });
+        app.runtime_submenus.insert(cell.id, data);
+
     }
 }
 
@@ -205,26 +201,25 @@ pub fn capture(app: &mut App<'static>) {
         None => return,
     };
     let mut choices = lock_write(&CHOSEN);
-    for tab in app.tabs.iter().filter(|t| t.is_runtime()) {
-        for submenu in tab.submenus.iter() {
-            let data = match app.runtime_submenus.get_mut(submenu.id) {
-                Some(d) if !d.disabled => d,
-                _ => continue,
-            };
-            let cell = match CROSS.iter().find(|c| c.id == submenu.id) {
-                Some(c) => c,
-                None => continue,
-            };
-            let names: Vec<_> = submenu
-                .toggles
-                .iter()
-                .zip(&data.names)
-                .filter(|(t, _)| t.value != 0)
-                .map(|(_, n)| n.clone())
-                .collect();
-            data.summary = button_summary(&names);
-            choices.set(kind, cell.mv, names);
-        }
+
+    for submenu in app.hit_children.values() {
+        let data = match app.runtime_submenus.get_mut(submenu.id) {
+            Some(d) if !d.disabled => d,
+            _ => continue,
+        };
+        let cell = match HIT_MENU_MOVES.iter().find(|c| c.id == submenu.id) {
+            Some(c) => c,
+            None => continue,
+        };
+        let names: Vec<_> = submenu
+            .toggles
+            .iter()
+            .zip(&data.names)
+            .filter(|(t, _)| t.value != 0)
+            .map(|(_, n)| n.clone())
+            .collect();
+        data.summary = button_summary(&names);
+        choices.set(kind, cell.mv, names);
     }
 }
 

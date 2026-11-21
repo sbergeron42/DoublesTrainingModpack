@@ -123,97 +123,80 @@ pub fn button_summary(names: &[String]) -> String {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HitTab {
-    Aerials,
-    Tilts,
-    Smashes,
-}
-
+/// Moves with named-hit child pages (no tab or grid layout).
 #[derive(Clone, Copy, Debug)]
-pub struct MoveCell {
-    pub tab: HitTab,
-    pub row: usize,
-    pub col: usize,
+pub struct HitMenuMove {
     pub mv: HitMove,
     pub id: &'static str,
     pub title: &'static str,
 }
 
-pub const TABS: [(HitTab, &str, &str); 3] = [
-    (HitTab::Aerials, "partner_hits_aerials", "Partner Aerials"),
-    (HitTab::Tilts, "partner_hits_tilts", "Partner Tilts"),
-    (HitTab::Smashes, "partner_hits_smashes", "Partner Smashes"),
-];
-
-macro_rules! cell {
-    ($tab:ident, $r:expr, $c:expr, $mv:expr, $id:literal, $title:literal) => {
-        MoveCell {
-            tab: HitTab::$tab,
-            row: $r,
-            col: $c,
-            mv: $mv,
-            id: $id,
-            title: $title,
-        }
-    };
-}
-pub const CROSS: [MoveCell; 13] = [
-    cell!(Aerials, 0, 1, HitMove::Air(Uair), "hit_uair", "Up air"),
-    cell!(Aerials, 1, 0, HitMove::Air(Bair), "hit_bair", "Back air"),
-    cell!(Aerials, 1, 1, HitMove::Air(Nair), "hit_nair", "Neutral air"),
-    cell!(Aerials, 1, 2, HitMove::Air(Fair), "hit_fair", "Forward air"),
-    cell!(Aerials, 2, 1, HitMove::Air(Dair), "hit_dair", "Down air"),
-    cell!(Tilts, 0, 1, HitMove::Ground(Utilt), "hit_utilt", "Up tilt"),
-    cell!(Tilts, 1, 1, HitMove::Ground(Jab), "hit_jab", "Jab"),
-    cell!(
-        Tilts,
-        1,
-        2,
-        HitMove::Ground(Ftilt),
-        "hit_ftilt",
-        "Forward tilt"
-    ),
-    cell!(
-        Tilts,
-        2,
-        1,
-        HitMove::Ground(Dtilt),
-        "hit_dtilt",
-        "Down tilt"
-    ),
-    cell!(
-        Smashes,
-        0,
-        1,
-        HitMove::Ground(Usmash),
-        "hit_usmash",
-        "Up smash"
-    ),
-    cell!(
-        Smashes,
-        1,
-        1,
-        HitMove::Ground(DashAttack),
-        "hit_dash_attack",
-        "Dash attack"
-    ),
-    cell!(
-        Smashes,
-        1,
-        2,
-        HitMove::Ground(Fsmash),
-        "hit_fsmash",
-        "Forward smash"
-    ),
-    cell!(
-        Smashes,
-        2,
-        1,
-        HitMove::Ground(Dsmash),
-        "hit_dsmash",
-        "Down smash"
-    ),
+pub const HIT_MENU_MOVES: [HitMenuMove; 13] = [
+    HitMenuMove {
+        mv: HitMove::Air(Uair),
+        id: "hit_uair",
+        title: "Up air",
+    },
+    HitMenuMove {
+        mv: HitMove::Air(Bair),
+        id: "hit_bair",
+        title: "Back air",
+    },
+    HitMenuMove {
+        mv: HitMove::Air(Nair),
+        id: "hit_nair",
+        title: "Neutral air",
+    },
+    HitMenuMove {
+        mv: HitMove::Air(Fair),
+        id: "hit_fair",
+        title: "Forward air",
+    },
+    HitMenuMove {
+        mv: HitMove::Air(Dair),
+        id: "hit_dair",
+        title: "Down air",
+    },
+    HitMenuMove {
+        mv: HitMove::Ground(Utilt),
+        id: "hit_utilt",
+        title: "Up tilt",
+    },
+    HitMenuMove {
+        mv: HitMove::Ground(Jab),
+        id: "hit_jab",
+        title: "Jab",
+    },
+    HitMenuMove {
+        mv: HitMove::Ground(Ftilt),
+        id: "hit_ftilt",
+        title: "Forward tilt",
+    },
+    HitMenuMove {
+        mv: HitMove::Ground(Dtilt),
+        id: "hit_dtilt",
+        title: "Down tilt",
+    },
+    HitMenuMove {
+        mv: HitMove::Ground(Usmash),
+        id: "hit_usmash",
+        title: "Up smash",
+    },
+    HitMenuMove {
+        mv: HitMove::Ground(DashAttack),
+        id: "hit_dash_attack",
+        title: "Dash attack",
+    },
+    HitMenuMove {
+        mv: HitMove::Ground(Fsmash),
+        id: "hit_fsmash",
+        title: "Forward smash",
+    },
+    HitMenuMove {
+        mv: HitMove::Ground(Dsmash),
+        id: "hit_dsmash",
+        title: "Down smash",
+    },
 ];
 
 #[cfg(test)]
@@ -234,38 +217,6 @@ mod tests {
         assert_eq!(button_summary(c.get(11, HitMove::Air(Fair))), "Auto");
         assert!(!c.to_string().contains("11 fair"));
     }
-    #[test]
-    fn crosses_have_empty_corners_and_correct_stick_directions() {
-        for (tab, _, _) in TABS {
-            let cells: Vec<_> = CROSS.iter().filter(|c| c.tab == tab).collect();
-            assert_eq!(cells.len(), if tab == HitTab::Aerials { 5 } else { 4 });
-            for c in &cells {
-                assert!(c.row < 3 && c.col < 3 && (c.row == 1 || c.col == 1));
-                assert_eq!(
-                    cells
-                        .iter()
-                        .filter(|d| d.row == c.row && d.col == c.col)
-                        .count(),
-                    1
-                );
-            }
-        }
-        assert_eq!(
-            CROSS
-                .iter()
-                .find(|c| c.mv == HitMove::Air(Fair))
-                .map(|c| (c.row, c.col)),
-            Some((1, 2))
-        );
-        assert_eq!(
-            CROSS
-                .iter()
-                .find(|c| c.mv == HitMove::Air(Bair))
-                .map(|c| (c.row, c.col)),
-            Some((1, 0))
-        );
-    }
-
     #[test]
     fn malformed_file_is_auto_and_duplicate_rows_replace() {
         assert!(HitChoices::parse("11 fair Knee\nbroken")
