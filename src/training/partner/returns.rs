@@ -1353,6 +1353,9 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         return Watched::Wait;
     }
     if now < r.next_try {
+        if r.held && !r.hold_over {
+            partner::publish(pad(NEUTRAL, 0), None);
+        }
         return Watched::Wait;
     }
     let timer = Instant::now();
@@ -1652,8 +1655,13 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             r.plan_frame = now;
         }
         // Falling, it may land in time to jump again. Otherwise its AI may yet move it into reach.
+        // With a hit choice on the ground, held still instead: its AI walked Captain Falcon off the spot his turned Tipman had just
+        // missed from by 0.0007, and off the dash back a standing start has (PC audit hca, 2026-11-21, rep 2: walking, no plan
+        // on any frame).
         not_yet => {
-            if start != Start::Air || r.air_hop.len() as u32 + MIN_RETURN_FRAMES > r.frames_left(now) {
+            if choice_mode && start == Start::Ground {
+                hold(r, boma, now, status, wrong_round, in_time);
+            } else if start != Start::Air || r.air_hop.len() as u32 + MIN_RETURN_FRAMES > r.frames_left(now) {
                 let_go(r, now);
             }
             r.from_air = false;

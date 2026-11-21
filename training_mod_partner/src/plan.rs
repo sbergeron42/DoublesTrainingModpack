@@ -714,6 +714,9 @@ pub const SHAPE_SLACK: f32 = 0.4;
 /// Plans with at least this much margin are preferred to sooner ones: on the Switch the same return with 0.07 units of
 /// margin missed 15 of 100 times, with 0.64 none of 100 (both good with `HURT_ENVELOPE`, not with `HURT_CORE`).
 pub const WANTED_MARGIN: f32 = 1.0;
+/// A chosen hit's earlier unwanted boxes (`attack_at`): their clearance counts at this much, so a plan whose earlier sweep passes
+/// within twice the preferred margin of the target ranks below one that keeps it clear.
+pub const CHOSEN_EARLY_WEIGHT: f32 = 0.5;
 /// A plan with less margin than this is thin: the later steps (a run first, a double jump) are still tried, and one with more margin
 /// wins. On the box under DI (2026-11-16, Captain Falcon on Cloud, DI Out: SSBU Reversing Agent docs/PARTNER_DI.md) the starts left
 /// 0.03 to 0.21 units all missed and those with 0.40 or more hit; on the Switch 0.07 missed 15 of 100 (`WANTED_MARGIN`). Not
@@ -1856,6 +1859,12 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
     // as one on the hit's frame does. Mario's neutral air (box, 2026-11-15, SSBU Reversing Agent docs/PARTNER_CAST.md): its clean
     // hit on frames 3 to 5 met Donkey Kong before the planned late hit in 4 of 30 reps, every plan at the preferred margin.
     let mut early_unwanted = f32::MAX;
+    // A chosen hit (the hit-choice menu): the move's earlier unwanted boxes count at half their clearance, worked out to twice the
+    // preferred margin (`CHOSEN_EARLY_WEIGHT`). Captain Falcon's Tipman facing Cloud (PC audit hca, 2026-11-21, rep 3): planned at
+    // 0.61 on attack frame 12, his clean up air sweep met Cloud on frame 7; the plan facing away keeps the sweep off him.
+    let chosen_hit = !kit.attack.chosen.is_empty();
+    let early_reach = if chosen_hit { WANTED_MARGIN / CHOSEN_EARLY_WEIGHT } else { WANTED_MARGIN };
+    let early_gap = |g: f32| if chosen_hit && g > 0.0 { g * CHOSEN_EARLY_WEIGHT } else { g };
     // A hold met the target before the hit and was too weak to change its launch: a plan through a hold (`held_margin`).
     let mut passed_hold = false;
     for k in 1..boxes.frames.len() as u32 {
@@ -1878,12 +1887,12 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
                 window_on = window_on.min(offset);
                 closest = closest.min(far);
                 // The reach bound is coarse: only within the preferred margin is an unwanted box's own gap worth working out.
-                if far < WANTED_MARGIN {
+                if far < early_reach {
                     for b in on_frame.iter().filter(|b| !kit.attack.wants(b)) {
                         let hx = px + lr * b.forward;
                         let (z, dz) = box_depth(kit, lr, b);
                         let to = (lr * b.to.0, b.to.1, dz);
-                        early_unwanted = early_unwanted.min(target.gap(ti, hx, py + b.up, z, to, b.radius, bounds));
+                        early_unwanted = early_unwanted.min(early_gap(target.gap(ti, hx, py + b.up, z, to, b.radius, bounds)));
                     }
                 }
                 continue;
@@ -1932,7 +1941,7 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
             continue;
         }
         if first.is_none() {
-            early_unwanted = early_unwanted.min(frame_unwanted);
+            early_unwanted = early_unwanted.min(early_gap(frame_unwanted));
         }
         if let Some((b, g, _, ti)) = first {
             if let Some(h) = kit.attack.unwanted_hold(b) {
@@ -2383,6 +2392,9 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
         Step::FastShort => vec![(true, kit.short_hop, fast_falls(kit.short_hop), true)],
         Step::FastFull => vec![(false, kit.hop, fast_falls(kit.hop), true)],
         Step::Short => vec![(short, kit.short_hop, vec![0], false)],
+        // A dash back's jump as a short hop too: the turned jump from the dash's first frame (the user, 2026-11-21: "you can input
+        // jump during frame 1 of dashback to get a turned jump"), with no room to run, short of the target.
+        Step::Run if back => vec![(false, kit.hop, vec![0], false), (true, kit.short_hop, vec![0], false)],
         _ => vec![(false, kit.hop, vec![0], false)],
     };
     // The kit's own cut rise, for fast falls (which keep the hop's own heights before they show).
