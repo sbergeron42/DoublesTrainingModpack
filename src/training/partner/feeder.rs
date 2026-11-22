@@ -325,6 +325,11 @@ unsafe fn start_rep(from_load: bool) {
     if returning {
         returns::begin();
     }
+    // Whole Drill: the partner is the mod's for every rep. It was taken only when chosen (`hand_over`), so a return that let it go
+    // (a ground return's AI let go, or taking it with no entry) left it to its AI for every rep after (MORTALITY, 2026-11-22).
+    if !WATCHING.load(Relaxed) {
+        partner::set_owner(Some(partner_entry));
+    }
     // In a return, the target is yours to hit: it isn't held.
     let hold_target = !returning && read_with(&MENU, |m| m.partner_target_escape) == TargetEscape::NEVER;
     partner::set_held(if hold_target { Some(target) } else { None });

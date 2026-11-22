@@ -3210,6 +3210,11 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     let Ok(mut guard) = REP.lock() else { return None };
     let r = &mut *guard;
     let began = r.began?;
+    // Whole Drill never set it (only At The Hit's `watch` does): taking the partner with -1 let it go instead, so every ground
+    // return's inputs went nowhere (MORTALITY's reps_human.log, 2026-11-22: planned, pressed, never in an attack status).
+    if r.partner < 0 {
+        r.partner = WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+    }
     let x = PostureModule::pos_x(boma);
     let vx = x - r.last_x;
     r.last_x = x;
