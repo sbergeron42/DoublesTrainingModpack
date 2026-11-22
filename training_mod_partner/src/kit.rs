@@ -1045,6 +1045,23 @@ impl FighterKit {
         &self.ground_air[mv.index()]
     }
 
+    /// Which way a ground move's up or down hit leans across, along its facing: 1 ahead, -1 behind, 0 straight (or sent by
+    /// position, which follows the target's side, not the facing). An up or down hit has no side to check for an aerial, but on the
+    /// ground the user saw Captain Falcon's up tilt (285: down and a little forward) done out of a dash back send the target away
+    /// from them (2026-11-22, the turnaround audit video): its facing has to put the lean toward you.
+    pub fn ground_lean(&self, mv: GroundMove, way: Sends) -> f32 {
+        let (mut sum, mut n) = (0.0f32, 0u32);
+        for b in self.ground_boxes.iter().filter(|b| b.mv == mv && b.hits_air() && b.sends() == Some(way)) {
+            if b.send == SendMode::Forward {
+                sum += (b.angle as f32).to_radians().cos();
+            }
+            n += 1;
+        }
+        let mean = if n == 0 { 0.0 } else { sum / n as f32 };
+        // Within about 3 degrees of straight: no side.
+        if mean.abs() < 0.05 { 0.0 } else { mean.signum() }
+    }
+
     /// The hits of one ground move, by the way they send, then tier.
     pub fn ground_hits_of(&self, mv: GroundMove) -> impl Iterator<Item = &GroundHit> {
         self.ground_hits.iter().filter(move |h| h.mv == mv)
@@ -1314,6 +1331,21 @@ double_jump shows=2 status=12 2 3.5 5.5 7.25 8.75 10 11 11.75 12.25 12.5 12.5
         assert_eq!(b(SendMode::Pos, 75), Some(Sends::Up));
         assert_eq!(b(SendMode::Forward, 280), Some(Sends::Down));
         assert_eq!(b(SendMode::Lr, 45), None);
+    }
+
+    #[test]
+    fn an_up_or_down_ground_hit_leans_the_way_its_angle_does_along_its_facing() {
+        // Captain Falcon's up tilt box (285, forward), and the same at 255, 270, and 285 by position.
+        let line = |mv: &str, ang: u32, send: &str| {
+            format!("gbox {mv} f=14 mf=16 id=1 x=2.952 y=25.745 to=0,0 z=-0.5,-0.5 r=3.5 dmg=11 ang={ang} kbg=90 fkb=0 bkb=22 send={send} sit=0x2\n")
+        };
+        let text = format!("{TINY}\n{}{}{}{}", line("utilt", 285, "forward"), line("dtilt", 255, "forward"), line("usmash", 270, "forward"),
+                           line("dsmash", 285, "pos"));
+        let k = FighterKit::parse(&text).unwrap();
+        assert_eq!(k.ground_lean(GroundMove::Utilt, Sends::Down), 1.0);
+        assert_eq!(k.ground_lean(GroundMove::Dtilt, Sends::Down), -1.0);
+        assert_eq!(k.ground_lean(GroundMove::Usmash, Sends::Down), 0.0);
+        assert_eq!(k.ground_lean(GroundMove::Dsmash, Sends::Down), 0.0);
     }
 
     #[test]

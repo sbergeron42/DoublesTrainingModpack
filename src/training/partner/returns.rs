@@ -3844,9 +3844,13 @@ fn ground_options(mv: GroundMove, toward: f32) -> Vec<(GroundHit, Option<f32>)> 
             let hit = ground_with_tiers_above(weakest);
             let attack = with_choice(kit.ground_attack(&hit), HitMove::Ground(mv)).0;
             let first = kit.ground_air_boxes(mv).iter().filter(|b| attack.wants(b)).map(|b| b.frame).min()?;
+            // An up or down hit that leans across faces so the lean is toward you (`FighterKit::ground_lean`: Captain Falcon's up
+            // tilt out of a dash back sent the target away, 2026-11-22).
+            let lean = kit.ground_lean(mv, way);
             let faces = match way {
                 Sends::Ahead => Some(toward),
                 Sends::Behind => Some(-toward),
+                Sends::Up | Sends::Down if lean != 0.0 => Some(toward * lean),
                 _ => None,
             };
             Some((hit, faces, !matches!(way, Sends::Ahead | Sends::Behind | Sends::Away), first))
