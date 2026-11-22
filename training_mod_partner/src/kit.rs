@@ -445,6 +445,8 @@ pub struct Hit {
     /// rest. Captain Falcon's down air: 14% at 270 degrees on his foot, 14% at 361 on his leg. Before, the kit left both out
     /// (`FighterKit::skipped`), with 18 other meteors of the cast (the user, 2026-11-19: Olimar's and Falcon's down airs).
     pub split: bool,
+    /// The aerial's whole string (follow-through, `FighterKit::air_string`): its last part launches, the earlier parts hold.
+    pub string: bool,
 }
 
 impl Hit {
@@ -459,6 +461,7 @@ impl Hit {
             wanted_below: t.wanted_below,
             dealt_clear: t.dealt_clear,
             split: t.split,
+            string: false,
         }
     }
 }
@@ -662,6 +665,30 @@ pub struct FighterKit {
     pub jab_combo: Vec<ComboWindow>,
     /// The jab string as one move (`work_out_jab_string`), if the fighter has one.
     pub jab_string: Option<JabString>,
+    /// Aerial strings' later parts (Sora's neutral and forward air 2 and 3, `gbox nair2` ...): by part name, each part's frames from
+    /// its own first; and each part's window (`acombo`: part, next part, press frame, start frame).
+    pub air_part_boxes: Vec<(String, BoxData)>,
+    pub air_combo: Vec<(String, String, u32, u32)>,
+    /// The aerial strings as one move each (`work_out_air_strings`).
+    pub air_strings: Vec<AirString>,
+}
+
+/// An aerial string planned as one move (follow-through, SSBU Reversing Agent docs/PARTNER_FOLLOW_THROUGH.md): the aerial's boxes,
+/// then each later part's shifted by the frame it starts on, the last part wanted and the earlier parts holds (as the jab string,
+/// `JabString`). A press from a part's `press` frame (its CHECK_COMBO_BUTTON_ON) is kept, and on its `start` frame (ENABLE_COMBO)
+/// the next part begins: the next part's frame k is the string's `start + k`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AirString {
+    pub aerial: Aerial,
+    /// Each part's motion (`attack_air_n`, `attack_air_n2`, ...) and the frame of it (its own, from 1) to press for the next part
+    /// from: none for the last part.
+    pub parts: Vec<(String, Option<u32>)>,
+    /// Each later part's offset: its frame k is the string's frame `start + k`.
+    pub starts: Vec<u32>,
+    pub boxes: Vec<Hitbox>,
+    pub holds: Vec<Hold>,
+    pub chosen: Vec<(u32, u32)>,
+    pub hit: Hit,
 }
 
 /// The jab string planned as one move (follow-through, SSBU Reversing Agent docs/PARTNER_FOLLOW_THROUGH.md): jab 1's boxes, then each
@@ -703,6 +730,28 @@ pub struct ComboWindow {
     pub from: u32,
     pub nohit: u32,
     pub rapid: Option<(u32, u32)>,
+}
+
+/// An aerial string's later part (`nair2`, `fair3` ...): its aerial and part number.
+fn air_part(name: &str) -> Option<(Aerial, u32)> {
+    let (a, k) = name.split_at(name.len().checked_sub(1)?);
+    let k: u32 = k.parse().ok()?;
+    (k >= 2).then_some(())?;
+    Some((Aerial::parse(a)?, k))
+}
+
+/// A string part's motion: `nair` is `attack_air_n`, `fair2` `attack_air_f2`.
+fn air_part_motion(part: &str) -> String {
+    let (a, k) = air_part(part).map_or((Aerial::parse(part), 1), |(a, k)| (Some(a), k));
+    let base = match a {
+        Some(Aerial::Nair) => "attack_air_n",
+        Some(Aerial::Fair) => "attack_air_f",
+        Some(Aerial::Bair) => "attack_air_b",
+        Some(Aerial::Uair) => "attack_air_hi",
+        Some(Aerial::Dair) => "attack_air_lw",
+        None => "",
+    };
+    if k > 1 { format!("{base}{k}") } else { base.to_string() }
 }
 
 fn parse_combo(words: &[&str]) -> Result<ComboWindow, String> {
@@ -909,6 +958,9 @@ impl FighterKit {
             jab_part_boxes: Vec::new(),
             jab_combo: Vec::new(),
             jab_string: None,
+            air_part_boxes: Vec::new(),
+            air_combo: Vec::new(),
+            air_strings: Vec::new(),
         };
         // `key=value` words of a `gmotion`, `gcheck` or `gstart` line, by ground move (others passed over: the angled moves).
         let per_move = |r: &[&str], n: usize| -> Result<Vec<(usize, String)>, String> {
@@ -935,6 +987,10 @@ impl FighterKit {
                     kit.name = rest.first().ok_or("no name")?.to_string();
                     kit.kind = number(rest, "kind")?;
                 }
+                "gbox" if rest.first().map_or(false, |m| air_part(m).is_some()) => {
+                    let data = parse_box_data(rest).map_err(|e| format!("line {}: {e}", n + 1))?;
+                    kit.air_part_boxes.push((rest[0].to_string(), data));
+                }
                 "gbox" if matches!(rest.first().copied(), Some("jab2" | "jab3")) => {
                     let part = if rest[0] == "jab2" { 2 } else { 3 };
                     let data = parse_box_data(rest).map_err(|e| format!("line {}: {e}", n + 1))?;
@@ -944,6 +1000,13 @@ impl FighterKit {
                     if let Some(b) = parse_ground_box(rest).map_err(|e| format!("line {}: {e}", n + 1))? {
                         kit.ground_boxes.push(b);
                     }
+                }
+                "acombo" => {
+                    let part = rest.first().ok_or_else(|| format!("line {}: acombo with no part", n + 1))?.to_string();
+                    let next = field(rest, "next").map_err(|e| format!("line {}: {e}", n + 1))?.to_string();
+                    let press: u32 = number(rest, "press").map_err(|e| format!("line {}: {e}", n + 1))?;
+                    let start: u32 = number(rest, "start").map_err(|e| format!("line {}: {e}", n + 1))?;
+                    kit.air_combo.push((part, next, press, start));
                 }
                 "gcombo" => kit.jab_combo.push(parse_combo(rest).map_err(|e| format!("line {}: {e}", n + 1))?),
                 "groot" => {
@@ -1084,6 +1147,7 @@ impl FighterKit {
         }
         kit.work_out_hits();
         kit.jab_string = kit.work_out_jab_string();
+        kit.air_strings = kit.work_out_air_strings();
         Ok(kit)
     }
 
@@ -1100,6 +1164,20 @@ impl FighterKit {
     /// The planner's move for a hit.
     pub fn attack(&self, hit: &Hit) -> Move<'_> {
         let [up, along] = &self.air_root[hit.aerial.index()];
+        if let (true, Some(s)) = (hit.string, self.air_string(hit.aerial)) {
+            return Move {
+                boxes: &s.boxes,
+                wanted_from: hit.wanted_from,
+                wanted_below: hit.wanted_below,
+                sends: hit.sends,
+                root_up: up,
+                root_along: along,
+                holds: &s.holds,
+                chosen: &s.chosen,
+                through: true,
+                then_clear: false,
+            };
+        }
         Move {
             boxes: self.air_boxes(hit.aerial),
             wanted_from: hit.wanted_from,
@@ -1143,6 +1221,78 @@ impl FighterKit {
         let mean = if n == 0 { 0.0 } else { sum / n as f32 };
         // Within about 3 degrees of straight: no side.
         if mean.abs() < 0.05 { 0.0 } else { mean.signum() }
+    }
+
+    /// The aerial strings (`AirString`): each aerial whose part 1 has a window (`acombo`) to a later part with boxes.
+    fn work_out_air_strings(&self) -> Vec<AirString> {
+        let mut out = Vec::new();
+        for a in AERIALS {
+            let combo = |part: &str| self.air_combo.iter().find(|(p, _, _, _)| p == part);
+            let part_boxes = |part: &str| -> Vec<BoxData> {
+                if part == a.name() {
+                    self.boxes.iter().filter(|b| b.aerial == a && b.in_air()).map(|b| b.data).collect()
+                } else {
+                    self.air_part_boxes.iter().filter(|(p, b)| p == part && b.sit & SIT_AIR != 0).map(|(_, b)| *b).collect()
+                }
+            };
+            // The parts in order, each with its offset into the string.
+            let mut chain: Vec<(String, u32, Option<u32>)> = vec![(a.name().to_string(), 0, None)];
+            while let Some((_, next, press, start)) = combo(&chain.last().unwrap().0) {
+                if part_boxes(next).is_empty() || chain.iter().any(|(p, _, _)| p == next) || chain.len() > 4 {
+                    break;
+                }
+                let at = chain.last().unwrap().1 + start;
+                chain.last_mut().unwrap().2 = Some(*press);
+                chain.push((next.clone(), at, None));
+            }
+            if chain.len() < 2 || part_boxes(a.name()).is_empty() {
+                continue;
+            }
+            let last = chain.len() - 1;
+            let (mut boxes, mut holds, mut chosen, mut ways) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let mut damage = (f32::MAX, 0.0f32);
+            for (i, (part, at, _)) in chain.iter().enumerate() {
+                for b in part_boxes(part) {
+                    let hb = Hitbox { frame: b.hitbox.frame + at, ..b.hitbox };
+                    boxes.push(hb);
+                    if i == last {
+                        chosen.push((hb.frame, hb.id));
+                        damage = (damage.0.min(hb.damage), damage.1.max(hb.damage));
+                        if let Some(w) = b.sends() {
+                            ways.push(w);
+                        }
+                    } else {
+                        holds.push(Hold { frame: hb.frame, id: hb.id, fkb: b.fkb, angle: b.angle, lr: b.lr() });
+                    }
+                }
+            }
+            let Some(&sends) = ways.iter().max_by_key(|w| ways.iter().filter(|x| x == w).count()) else { continue };
+            boxes.sort_by_key(|b| (b.frame, b.id));
+            holds.sort_by_key(|h| (h.frame, h.id));
+            chosen.sort_unstable();
+            chosen.dedup();
+            let hit = Hit {
+                aerial: a,
+                sends,
+                tier: 0,
+                tiers: 1,
+                damage,
+                wanted_from: damage.0,
+                wanted_below: f32::MAX,
+                dealt_clear: true,
+                split: false,
+                string: true,
+            };
+            let parts = chain.iter().map(|(p, _, press)| (air_part_motion(p), *press)).collect();
+            let starts = chain.iter().skip(1).map(|(_, at, _)| *at).collect();
+            out.push(AirString { aerial: a, parts, starts, boxes, holds, chosen, hit });
+        }
+        out
+    }
+
+    /// An aerial's string (`AirString`), if it has one.
+    pub fn air_string(&self, aerial: Aerial) -> Option<&AirString> {
+        self.air_strings.iter().find(|s| s.aerial == aerial)
     }
 
     /// The jab string (`JabString`), from jab 1's window and the later parts' boxes: none without a jab 2.
@@ -1490,6 +1640,29 @@ double_jump shows=2 status=12 2 3.5 5.5 7.25 8.75 10 11 11.75 12.25 12.5 12.5
         assert_eq!(b(SendMode::Pos, 75), Some(Sends::Up));
         assert_eq!(b(SendMode::Forward, 280), Some(Sends::Down));
         assert_eq!(b(SendMode::Lr, 45), None);
+    }
+
+    #[test]
+    fn an_aerial_string_shifts_each_part_by_when_it_starts_and_wants_the_last() {
+        // Sora's neutral air (cast_ground.py, 2026-11-22): part 2 starts at part 1's frame 23, part 3 at part 2's 19.
+        let b = |mv: &str, f: u32, id: u32, dmg: f32, ang: u32, send: &str| {
+            format!("gbox {mv} f={f} mf={} id={id} x=5 y=5 to=0,0 z=0,0 r=3 dmg={dmg} ang={ang} kbg=88 fkb=0 bkb=68 send={send} sit=0x3\n", f - 1)
+        };
+        let text = format!(
+            "{TINY}\n{}{}acombo nair next=nair2 press=16 start=23\nacombo nair2 next=nair3 press=12 start=19\n",
+            b("nair2", 5, 0, 3.5, 84, "forward"),
+            b("nair3", 9, 0, 6.8, 68, "pos")
+        );
+        let k = FighterKit::parse(&text).unwrap();
+        let s = k.air_string(Aerial::Nair).expect("a neutral air string");
+        assert_eq!(s.starts, [23, 42]);
+        assert_eq!(s.parts.iter().map(|(m, p)| (m.as_str(), *p)).collect::<Vec<_>>(),
+                   [("attack_air_n", Some(16)), ("attack_air_n2", Some(12)), ("attack_air_n3", None)]);
+        assert_eq!(s.chosen, [(51, 0)]);
+        assert!(s.boxes.iter().any(|b| b.frame == 28) && s.holds.iter().any(|h| h.frame == 28));
+        assert!(s.hit.string && s.hit.sends == Sends::Away);
+        assert!(k.attack(&s.hit).through);
+        assert!(k.air_string(Aerial::Fair).is_none());
     }
 
     #[test]

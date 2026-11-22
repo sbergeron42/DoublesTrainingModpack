@@ -276,6 +276,7 @@ const NO_HIT: Hit = Hit {
     wanted_below: f32::MAX,
     dealt_clear: true,
     split: false,
+    string: false,
 };
 
 /// The planner's kit from the partner's kit file, before the rep's move and jumps are set.
@@ -783,7 +784,7 @@ impl Rep {
     fn set_hit(&mut self, hit: Hit) {
         let kit = partner_kit();
         self.chosen = hit;
-        let (attack, choice) = with_choice(kit.attack(&hit), HitMove::Air(hit.aerial));
+        let (attack, choice) = air_with_choice(&hit);
         self.attack = attack;
         self.choice = choice;
     }
@@ -2033,7 +2034,11 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
                 return w;
             }
         }
-        if !r.prepos_tried && r.ground_move.is_none() {
+        if r.ground_move.is_some() && r.move_start.is_some() {
+            // A ground return plans from standing only: its AI is stopped as your move starts, so it's standing by the hit (on
+            // MORTALITY a running or jumping CPU was still busy when the launch was final, 2026-11-22).
+            hold(r, boma, now, status, false, true);
+        } else if !r.prepos_tried && r.ground_move.is_none() {
             preposition(r, boma, now, x, lr, status);
         } else if let Some(p) = r.prepos {
             if now > p.until + PREPOS_GIVE_UP {
@@ -2750,7 +2755,11 @@ fn choices(moves: PartnerMove, away: bool) -> [Option<(Hit, bool)>; CHOICES] {
     };
     // A partner other than Zelda asked for an aerial lands any of its hits (`any_of`): her rows keep the late hit, with the sweet
     // spots their own rows.
-    let asked = |a: Aerial| if partner_is_zelda() { two(with_turn(weakest(a)), None) } else { any_of(a, away) };
+    let asked = |a: Aerial| match air_string_hit(a) {
+        Some(h) => two(with_turn(Some(h)), None),
+        None if partner_is_zelda() => two(with_turn(weakest(a)), None),
+        None => any_of(a, away),
+    };
     match moves {
         PartnerMove::FORWARD_AIR => asked(Aerial::Fair),
         PartnerMove::FAIR_SWEET_SPOT => two(with_turn(strongest(Aerial::Fair)), None),
@@ -2957,7 +2966,7 @@ fn chosen_extra(aerial: Aerial, away: bool, options: &[Hit]) -> Vec<(Hit, bool)>
                 .find(|b| b.aerial == aerial && b.in_air() && c.pairs.contains(&(b.hitbox.frame, b.hitbox.id)))
                 .and_then(|b| b.sends())
                 .unwrap_or(Sends::Ahead);
-            let hit = Hit { aerial, sends, tier: 0, tiers: 1, damage: c.damage, wanted_from: 0.0, wanted_below: f32::MAX, dealt_clear: false, split: false };
+            let hit = Hit { aerial, sends, tier: 0, tiers: 1, damage: c.damage, wanted_from: 0.0, wanted_below: f32::MAX, dealt_clear: false, split: false, string: false };
             (hit, turns(hit, away))
         })
         .collect()
@@ -2990,8 +2999,52 @@ fn hit_attack_frame(r: &Rep, frame: u32) -> Option<u32> {
 /// The first frame a move's wanted boxes are up.
 fn first_frame(hit: &Hit) -> Option<u32> {
     let kit = partner_kit();
-    let attack = with_choice(kit.attack(hit), HitMove::Air(hit.aerial)).0;
-    kit.air_boxes(hit.aerial).iter().filter(|b| attack.wants(b)).map(|b| b.frame as u32).min()
+    let attack = air_with_choice(hit).0;
+    let boxes = if hit.string { attack.boxes } else { kit.air_boxes(hit.aerial) };
+    boxes.iter().filter(|b| attack.wants(b)).map(|b| b.frame as u32).min()
+}
+
+/// An aerial hit's attack with the hit-choice menu's choices, except an aerial string's (follow-through): the menu's choices are the
+/// first part's boxes, which the string plans through as holds.
+fn air_with_choice(hit: &Hit) -> (Move<'static>, Vec<super::hit_choice::Chosen>) {
+    let attack = partner_kit().attack(hit);
+    if hit.string { (attack, Vec::new()) } else { with_choice(attack, HitMove::Air(hit.aerial)) }
+}
+
+/// Follow-through on (the Partner tab): an aerial with a string (Sora's neutral and forward air) is its whole string.
+fn air_string_hit(a: Aerial) -> Option<Hit> {
+    if read_with(&MENU, |m| m.partner_follow_through) != PartnerFollowThrough::ON {
+        return None;
+    }
+    partner_kit().air_string(a).map(|s| s.hit)
+}
+
+/// Whether to press for an aerial string's next part now (`kit::AirString`): once the part's own motion frame reaches its window,
+/// again `JAB_STRING_RETAP` frames later while the part hasn't changed.
+fn air_string_press(boma: *mut BattleObjectModuleAccessor, r: &mut Rep) -> bool {
+    if !r.chosen.string {
+        return false;
+    }
+    let Some(s) = partner_kit().air_string(r.chosen.aerial) else { return false };
+    let motion = unsafe { MotionModule::motion_kind(boma) };
+    let Some((i, press)) = s.parts.iter().enumerate().find_map(|(i, (m, p))| (hash40(m) == motion).then_some((i as u32 + 1, *p))) else {
+        return false;
+    };
+    let Some(press) = press else { return false };
+    let frame = unsafe { MotionModule::frame(boma) } as u32 + 1;
+    if frame < press {
+        return false;
+    }
+    let since = if r.string_pressed == i { r.string_last_tap.wrapping_add(1) } else { JAB_STRING_RETAP };
+    r.string_pressed = i;
+    r.string_last_tap = since;
+    if since >= JAB_STRING_RETAP {
+        r.string_last_tap = 0;
+        r.string_taps.push((i, frame));
+        true
+    } else {
+        false
+    }
 }
 
 /// The aerial the move is, for the attack input.
@@ -3214,9 +3267,22 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     if r.ground_plan.is_some() {
         return ground_frame(r, boma, now);
     }
-    // A ground row in Whole Drill: not planned yet (At The Hit only).
-    if r.ground_move.is_some() && !r.watch {
-        return end(r, "no_move", "No return: ground attacks are At The Hit only for now");
+    // A ground row in Whole Drill: planned as At The Hit plans it (`watch_ground`: from standing, once the launch is final), the
+    // partner held standing until then. Before, Whole Drill ended every ground rep "At The Hit only for now" (the user on MORTALITY,
+    // 2026-11-22).
+    if let Some(mv) = r.ground_move.filter(|_| !r.watch) {
+        let status = StatusModule::status_kind(boma);
+        match watch_ground(r, boma, now, x, vx, lr, status, mv) {
+            Watched::Wait => {
+                if !r.hold_over {
+                    partner::set_owner(Some(r.partner));
+                    partner::publish(pad(NEUTRAL, 0), None);
+                }
+                return None;
+            }
+            Watched::Over(result, message) => return end(r, result, &message),
+            Watched::Take => return ground_frame(r, boma, now),
+        }
     }
 
     let Some(jumped) = r.jump_frame else {
@@ -3386,7 +3452,9 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             r.plan.map_or(airborne.max(0) as u32, |p| p.attack_on + attack_age)
         } else { airborne.max(0) as u32 };
         let down = fast_fall_flick(r, planned_airborne + 2);
-        publish(pad_xy(held, stick, down), Some(kind), r, now);
+        // An aerial string's next part (follow-through): attack again in the part's window.
+        let buttons = if air_string_press(boma, r) { Buttons::from_bits_truncate(ATTACK.bits() | held.bits()) } else { held };
+        publish(pad_xy(buttons, stick, down), Some(kind), r, now);
         r.last_stick = stick.signum();
         let last_box = r.attack.boxes.iter().map(|b| b.frame).max().unwrap_or(0);
         if StopModule::is_stop(boma) {
@@ -3394,8 +3462,17 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         }
         // Counted in the aerial's own frames: each hit's hitlag holds it (Pit's neutral air's holds put its last hit some 30
         // frames later).
-        let shown = if r.attack_seen.is_some() { MotionModule::frame(boma) + 1.0 } else { 0.0 };
-        let left_attack = r.attack_seen.is_some() && StatusModule::status_kind(boma) != *FIGHTER_STATUS_KIND_ATTACK_AIR;
+        // A string's parts each start their motion over: its frames are counted from the attack's press, less its hitlag.
+        let shown = if r.chosen.string {
+            (now + 1).saturating_sub(attacked + r.attack_stopped) as f32
+        } else if r.attack_seen.is_some() {
+            MotionModule::frame(boma) + 1.0
+        } else {
+            0.0
+        };
+        let in_string = r.chosen.string
+            && partner_kit().air_string(r.chosen.aerial).map_or(false, |s| s.parts.iter().any(|(m, _)| hash40(m) == MotionModule::motion_kind(boma)));
+        let left_attack = r.attack_seen.is_some() && StatusModule::status_kind(boma) != *FIGHTER_STATUS_KIND_ATTACK_AIR && !in_string;
         if shown >= (last_box + ATTACK_DONE_AFTER) as f32 || left_attack || (!in_air && now > attacked + 1) {
             partner::publish(MappedInputs::empty(), None);
             return Some(outcome(r));
