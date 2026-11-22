@@ -46,7 +46,7 @@ use once_cell::sync::Lazy;
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
-use training_mod_partner::plan::{FastFall, 
+use training_mod_partner::plan::{plan_run_at, plan_steps_after, steps, FastFall, 
     fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, Hold, Step, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
@@ -1375,15 +1375,99 @@ unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
             if best.map_or(true, |b| least > b.5) {
                 best = Some((hit, turns, turn_here, facing, p, least));
             }
-        } else if plans.len() == flights.len() && !at_hit {
-            let runs = plans.iter().all(|p| p.run > 0 && p.sling == 0 && launch_in.map_or(false, |l| p.jump_on > l));
-            let starts = plans.iter().map(|p| p.jump_on - p.run);
-            let (lo, hi) = (starts.clone().min().unwrap_or(0), starts.max().unwrap_or(0));
-            marks.push_str(&format!("[{}:{lo}-{hi}:{}]", runs as u8, plans.iter().map(|p| format!("{},{}", p.jump_on, p.run)).collect::<Vec<_>>().join(";")));
-            if runs && hi - lo <= EARLY_JUMP_SLACK {
-                let keep = *plans.iter().max_by(|a, b| a.margin.total_cmp(&b.margin)).unwrap();
-                if moving.map_or(true, |m| least > m.5) {
-                    moving = Some((hit, turns, turn_here, facing, keep, least));
+        } else if let (false, Some(l)) = (at_hit, launch_in) {
+            // Not all agreed: every DI planned again with its jump no sooner than the launch, the frames before spent running (run
+            // first, `plan_steps_after`); taken for the run if every DI's plan lands and runs from the same frame.
+            // Walking, the run's model starts it from standing: the frames before the run stop the walk (the stick let go), and a
+            // dash from there is what a dash from standing is.
+            let run_from = match from {
+                Partner::Moving { x, y, turning, .. } if status == *FIGHTER_STATUS_KIND_WALK => {
+                    Partner::Moving { x, y, vx: 0.0, turning, run_room: run_room(r.partner, x, facing, *FIGHTER_STATUS_KIND_WAIT) }
+                }
+                other => other,
+            };
+            let mut least = f32::MAX;
+            let mut keep: Option<Plan> = None;
+            let mut starts = Vec::new();
+            for (path, stun, lands, shapes, jostle) in &flights {
+                let target = Target {
+                    path,
+                    lands: *lands,
+                    you_x: r.p1_x,
+                    stun,
+                    percent,
+                    weight: r.target_weight.max(1.0),
+                    gravity: r.target_gravity,
+                    shapes,
+                    hurt: DEFAULT_HURT,
+                    grow: 0.0,
+                    jostle,
+                };
+                let got = plan_steps_after(&kit, run_from, facing, &target, turn_here + 1, l, &[Step::Run], &mut cost)
+                    .filter(|p| p.miss.is_none() && p.plan.run > 0)
+                    .map(|p| p.plan);
+                let Some(p) = got else {
+                    let room = match run_from {
+                        Partner::Moving { run_room, vx, .. } => format!("{run_room:.0},{vx:.2}"),
+                        Partner::Running { run_room, .. } => format!("R{run_room:.0}"),
+                        _ => "-".to_string(),
+                    };
+                    marks.push_str(&format!("n[{room},{status},{:?}]", steps(&kit, run_from)));
+                    starts.clear();
+                    break;
+                };
+                marks.push(if p.margin >= WANTED_MARGIN { 'R' } else { 'r' });
+                starts.push(p.jump_on - p.run);
+                least = least.min(p.margin);
+                if keep.map_or(true, |k| p.margin > k.margin) {
+                    keep = Some(p);
+                }
+            }
+            marks.push_str(&format!("{}/", keep.map_or(String::new(), |k| format!("[{}:{}..{}]", k.jump_on, starts.iter().min().unwrap_or(&0), starts.iter().max().unwrap_or(&0)))));
+            // One run start for all: each start from the soonest DI's to the latest's, every DI planned with its run from there; the
+            // start whose least margin is best.
+            if starts.len() == flights.len() {
+                let (lo, hi) = (*starts.iter().min().unwrap(), *starts.iter().max().unwrap());
+                let mut found: Option<(u32, Plan, f32)> = None;
+                for at in lo..=hi {
+                    let mut least = f32::MAX;
+                    let mut keep: Option<Plan> = None;
+                    let mut all = true;
+                    for (path, stun, lands, shapes, jostle) in &flights {
+                        let target = Target {
+                            path,
+                            lands: *lands,
+                            you_x: r.p1_x,
+                            stun,
+                            percent,
+                            weight: r.target_weight.max(1.0),
+                            gravity: r.target_gravity,
+                            shapes,
+                            hurt: DEFAULT_HURT,
+                            grow: 0.0,
+                            jostle,
+                        };
+                        let got = plan_run_at(&kit, run_from, facing, &target, turn_here + 1, l, at, &mut cost).filter(|p| p.miss.is_none()).map(|p| p.plan);
+                        let Some(p) = got else {
+                            all = false;
+                            break;
+                        };
+                        least = least.min(p.margin);
+                        if keep.map_or(true, |k| p.margin > k.margin) {
+                            keep = Some(p);
+                        }
+                    }
+                    if let (true, Some(k)) = (all, keep) {
+                        if found.map_or(true, |f| least > f.2) {
+                            found = Some((at, k, least));
+                        }
+                    }
+                }
+                marks.push_str(&found.map_or("[none]/".to_string(), |f| format!("[at={}:least={:.2}]/", f.0, f.2)));
+                if let Some((_, k, least)) = found {
+                    if moving.map_or(true, |m| least > m.5) {
+                        moving = Some((hit, turns, turn_here, facing, k, least));
+                    }
                 }
             }
         }

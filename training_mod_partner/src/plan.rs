@@ -794,6 +794,8 @@ pub const STICK_FROM: u32 = 2;
 const STICKS: [i8; 3] = [0, -1, 1];
 /// The most frames of running planned. A run is only looked for when jumping from where it is can't reach, or only thinly.
 pub const MAX_RUN: u32 = 30;
+/// How many frames past `plan_steps_after`'s `not_before` its run's jump may come.
+pub const AFTER_WAIT: u32 = 6;
 /// Below this speed along the ground it counts as standing, and can dash.
 const STANDING_SPEED: f32 = 0.05;
 /// A double jump from the ground is only planned with the jump straight away: it can wait in the air instead, and each frame of
@@ -2218,13 +2220,13 @@ fn us_since(t: std::time::Instant) -> u32 {
 /// Plans the return. `earliest` is the first offset an input may be applied on (the reaction rule). `lr` is the partner's
 /// facing.
 pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, None, &mut Cost::default())
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, 0, 0, None, &mut Cost::default())
 }
 
 /// `plan` with the first input on offset `on` and no later: the jump then, or a run starting then. From the ground only (in the
 /// air there's no jump to time). Whether going now still reaches, which before the target's DI shows is asked of each DI's flight.
 pub fn plan_on(kit: &Kit, partner: Partner, lr: f32, target: &Target, on: u32, cost: &mut Cost) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, on, 0, false, None, cost)
+    plan_with(kit, partner, lr, target, on, 0, false, 0, 0, None, cost)
 }
 
 /// One part of a plan's search. Each is only tried while none before it reached, or only thinly (`steps` gives them in order), so a plan can be made one
@@ -2292,7 +2294,7 @@ pub fn steps(kit: &Kit, partner: Partner) -> Vec<Step> {
 
 /// `plan` for one of its steps alone, adding where its time went to `cost`. A step that doesn't reach still says why, as `plan` does.
 pub fn plan_step(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, step: Step, cost: &mut Cost) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, Some(&[step]), cost)
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, 0, 0, Some(&[step]), cost)
 }
 
 /// The steps every plan tries first: jumping from where it is, with or without a fast fall, a run first, a slingshot. A fast fall
@@ -2310,23 +2312,37 @@ pub const PLAIN_STEPS: [Step; 6] = [Step::Full, Step::Short, Step::Run, Step::Do
 pub const EXTRA_STEPS: [Step; 0] = [];
 
 /// `plan` with only these of its steps (`steps` in their order), adding where its time went to `cost`.
+/// `plan_steps` with no jump before offset `not_before` (the early whole return's run first, 2026-11-21: the user's "yes, try it"
+/// to every DI's plan waiting for the launch, then to waiting and then running): a run then starts when it must to jump on
+/// `not_before` to `AFTER_WAIT` frames later.
+pub fn plan_steps_after(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, not_before: u32, only: &[Step],
+                        cost: &mut Cost) -> Option<Planned> {
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT + not_before, false, not_before, 0, Some(only), cost)
+}
+
+/// `plan_steps_after`'s run, its stick from offset `start` exactly: one run start for every DI (the early whole return).
+pub fn plan_run_at(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, not_before: u32, start: u32, cost: &mut Cost)
+                   -> Option<Planned> {
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT + not_before, false, not_before, start, Some(&[Step::Run]), cost)
+}
+
 pub fn plan_steps(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, only: &[Step], cost: &mut Cost) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, Some(only), cost)
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, 0, 0, Some(only), cost)
 }
 
 /// `plan`, adding where its time went to `cost`.
 pub fn plan_costed(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, cost: &mut Cost) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, None, cost)
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, 0, 0, None, cost)
 }
 
 /// `plan` without the reach map's shortcut: every attack is tried in full. The same plan, slower; for tests to check that by.
 #[doc(hidden)]
 pub fn plan_exhaustive(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, true, None, &mut Cost::default())
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, true, 0, 0, None, &mut Cost::default())
 }
 
 /// `wait`: how many frames past `earliest` a jump from the ground may come (`MAX_WAIT`, or 0 to go on `earliest`).
-fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, wait: u32, exhaustive: bool, only: Option<&[Step]>,
+fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, wait: u32, exhaustive: bool, not_before: u32, run_start: u32, only: Option<&[Step]>,
              cost: &mut Cost) -> Option<Planned> {
     let started = std::time::Instant::now();
     let lands = target.lands;
@@ -2410,6 +2426,11 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
     // (jump applied on, frames of run, frames from the stick back to the jump for a slingshot), soonest jump first.
     let mut tries: Vec<(u32, u32, u32)> = match step {
         Step::Run if running.is_some() => (earliest..=earliest + MAX_RUN).map(|k| (k, k, 0)).collect(),
+        // No jump before `not_before` (`plan_steps_after`): standing or walking first, then a run of up to `MAX_RUN` frames into a
+        // jump within `AFTER_WAIT` frames of it (2026-11-21, the user's "yes, try it" to waiting, then running).
+        Step::Run if not_before > 0 => (not_before..=not_before + AFTER_WAIT)
+            .flat_map(|j| (1..=MAX_RUN.min(j.saturating_sub(run_from))).map(move |run| (j, run, 0)))
+            .collect(),
         Step::Run => (1..=MAX_RUN).map(|run| (run_from + run, run, 0)).collect(),
         Step::Sling => (kit.sling_min_run..=MAX_RUN)
             .flat_map(|run| (1..=SLING_MAX_FLICK).map(move |flick| (1 + run + flick, run, flick)))
@@ -2417,6 +2438,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
         Step::Double | Step::DoubleShort if grounded => (earliest..=earliest + DOUBLE_WAIT.min(wait)).map(|jump_on| (jump_on, 0, 0)).collect(),
         _ => jumps.clone().map(|jump_on| (jump_on, 0, 0)).collect(),
     };
+    tries.retain(|t| t.0 >= not_before && (run_start == 0 || t.0 - t.1 == run_start));
     tries.sort_by_key(|t| t.0);
     // The jumps each try is made with: whether a short hop, its heights, and the airborne frames a double jump may show on (0 for
     // none). From the ground a double jump goes on a full hop or a short hop: a short hop's is low and quick, which a full hop's
