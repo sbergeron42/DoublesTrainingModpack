@@ -52,6 +52,9 @@ use training_mod_partner::plan::{FastFall,
 };
 use training_mod_partner::kit::{generated_kit_file, ground_kit_file, kit_file, Aerial, FighterKit, GroundHit, GroundMove, Hit, AERIALS, FRESH_DAMAGE, GROUND_MOVES, KIT_SD, SHORT_HOP_DAMAGE};
 use training_mod_partner::hits::HitMove;
+use training_mod_partner::knockback::{hitlag_keep, launch_at_hitlag_end, Target as KbTarget};
+use training_mod_partner::plan::{ground_path, ground_walk_path, run_frame_for, Ground};
+use training_mod_partner::prepos::{predict_hit, Scene as PreScene};
 use training_mod_partner::knockback::{hitlag_end_from_hit, DI_FAN};
 use training_mod_partner::predict::{predict, Contact, Point};
 use training_mod_partner::specials::{plan_best_air, plan_best_moving, plan_best_over, plan_best_over_air, plan_best_over_moving, plan_one,
@@ -324,7 +327,37 @@ struct Rep {
     first_hitbox: Option<u32>,
     contact: Option<u32>,
     p1_x: f32,
+    /// Pre-positioning (`preposition`): your move as it started (your fighter kind, which ground attack, facing, height,
+    /// percent), each opponent as last seen before the hit, and the walk chosen, once tried.
+    p1_kind: i32,
+    p1_move: Option<GroundMove>,
+    p1_lr: f32,
+    p1_y: f32,
+    p1_percent: f32,
+    opps: [Option<Opp>; 8],
+    prepos: Option<Prepos>,
+    prepos_tried: bool,
+    /// The walk chosen (turn, hold, way), for the log: kept after `prepos` ends at the launch.
+    prepos_log: Option<(char, u32, f32)>,
+    /// Pre-positioning was decided again at the hit (`prepos_at_hit`).
+    pp_hit_done: bool,
+    /// The early whole return (`early_return`) was tried before the hit, and at the hit; planned again once the launch was final
+    /// while still on the ground (`early_replan`).
+    early_pre_tried: bool,
+    early_hit_tried: bool,
+    early_replanned: bool,
+    /// The early return taken only for its first movement (`early_return`: every DI's plan runs the same way, the jump left to the
+    /// launch): planned again every frame from the launch on until a plan lands (`early_replan`).
+    early_move_only: bool,
+    /// The launch's final frame as `early_flights` predicted it before the hit.
+    early_until: Option<u32>,
+    /// What pre-positioning worked out, or why it didn't (the log's `pp=`).
+    pp_note: String,
     target_x: f32,
+    /// The frame `target_x` was read on.
+    target_x_at: u32,
+    /// How far the predicted flight has been moved across to where the target really was (`path`), for planning again in the air.
+    path_shifted: f32,
     target_grounded: bool,
     // The first frame the target was on the ground after the pass launched it.
     target_landed_at: Option<u32>,
@@ -526,7 +559,25 @@ impl Rep {
             first_hitbox: None,
             contact: None,
             p1_x: 0.0,
+            p1_kind: -1,
+            p1_move: None,
+            p1_lr: 1.0,
+            p1_y: 0.0,
+            p1_percent: 0.0,
+            opps: [None; 8],
+            prepos: None,
+            prepos_tried: false,
+            prepos_log: None,
+            pp_hit_done: false,
+            early_pre_tried: false,
+            early_hit_tried: false,
+            early_replanned: false,
+            early_move_only: false,
+            early_until: None,
+            pp_note: String::new(),
             target_x: 0.0,
+            target_x_at: 0,
+            path_shifted: 0.0,
             target_grounded: true,
             target_landed_at: None,
             target: None,
@@ -766,6 +817,11 @@ impl Rep {
     }
 
     /// The predicted flight from `now` on: `target[i]` on now + 1 + i, and the index it lands on.
+    /// The pre-positioning walk for the log: `turn:hold:way`, or `-`.
+    fn prepos_note(&self) -> String {
+        self.prepos_log.map_or("-".to_string(), |(mode, hold, way)| format!("{mode}:{hold}:{way}"))
+    }
+
     fn target_from(&self, now: u32) -> Target<'_> {
         let shift = self.launch_final.map_or(0, |f| now.saturating_sub(f) as usize).min(self.path.len());
         Target {
@@ -825,6 +881,610 @@ fn opt(v: Option<u32>) -> i64 {
 }
 
 /// Whether a status is an attack, for Move Start: the ground and air attacks, specials and throws.
+/// An opponent as last seen before your hit: where, its percent, whether on the ground, and its values for a launch.
+#[derive(Clone, Copy)]
+struct Opp {
+    x: f32,
+    y: f32,
+    percent: f32,
+    grounded: bool,
+    t: KbTarget,
+}
+
+/// The movement chosen before the launch (`preposition`, `prepos_at_hit`): from `start`, a turn first (`turn`, toward `way`) then
+/// `hold` frames of walking along `way`; or (`dash`) `hold` frames of full stick along `way`, a dash or a dash back against the
+/// facing. Played until the launch is final (`until`).
+#[derive(Clone, Copy)]
+struct Prepos {
+    start: u32,
+    way: f32,
+    turn: bool,
+    dash: bool,
+    hold: u32,
+    until: u32,
+}
+
+impl Prepos {
+    /// Its stick is let go by `now`: the partner stands, or slides to a stand.
+    fn done(&self, now: u32) -> bool {
+        now >= self.start + self.hold + if self.turn { PREPOS_TURN } else { 0 }
+    }
+}
+
+/// A place to wait for the launch in: how the partner gets there, and how it is there at the launch.
+#[derive(Clone, Copy, Debug)]
+struct PreCand {
+    turn: bool,
+    dash: bool,
+    hold: u32,
+    x: f32,
+    vx: f32,
+    facing: f32,
+}
+
+/// Frames of stick a standing or walking partner turns around in (`frames_to_turn`).
+const PREPOS_TURN: u32 = 2;
+/// Moved only when a place's surest plan beats waiting where it is by this much margin.
+const PREPOS_GAIN: f32 = 0.2;
+/// A move that wasn't followed by your hit (a whiff) lets the partner go this many frames after the launch it waited for.
+const PREPOS_GIVE_UP: u32 = 10;
+/// The walks and dashes tried (frames of stick), each way: few, for the planning's cost (each place is planned as the launch frame
+/// would be; 21 places took the PC's recomp 6.7 s on one frame, hc13, 2026-11-21).
+const PREPOS_WALKS: [u32; 3] = [4, 8, 14];
+const PREPOS_DASHES: [u32; 3] = [1, 5, 9];
+
+/// Your ground attack, by your status as it starts (`on_p1_frame`).
+fn p1_ground_move(status: i32) -> Option<GroundMove> {
+    Some(if status == *FIGHTER_STATUS_KIND_ATTACK {
+        GroundMove::Jab
+    } else if status == *FIGHTER_STATUS_KIND_ATTACK_DASH {
+        GroundMove::DashAttack
+    } else if status == *FIGHTER_STATUS_KIND_ATTACK_S3 {
+        GroundMove::Ftilt
+    } else if status == *FIGHTER_STATUS_KIND_ATTACK_HI3 {
+        GroundMove::Utilt
+    } else if status == *FIGHTER_STATUS_KIND_ATTACK_LW3 {
+        GroundMove::Dtilt
+    } else if status == *FIGHTER_STATUS_KIND_ATTACK_S4_START || status == *FIGHTER_STATUS_KIND_ATTACK_S4 {
+        GroundMove::Fsmash
+    } else if status == *FIGHTER_STATUS_KIND_ATTACK_HI4_START || status == *FIGHTER_STATUS_KIND_ATTACK_HI4 {
+        GroundMove::Usmash
+    } else if status == *FIGHTER_STATUS_KIND_ATTACK_LW4_START || status == *FIGHTER_STATUS_KIND_ATTACK_LW4 {
+        GroundMove::Dsmash
+    } else {
+        return None;
+    })
+}
+
+/// The places the partner can wait for the launch in, `n` frames from now, standing at `x` facing `lr`: where it is; turned round;
+/// walked either way (`plan::ground_walk_path`, a turn first the other way); dashed either way (a dash back the other way,
+/// `plan::ground_path`), only where the dash is over and it stands by the launch (a return can't start from a dash or a run).
+fn prepos_cands(kit: &Kit, x: f32, lr: f32, n: u32) -> Vec<PreCand> {
+    let mut c = vec![
+        PreCand { turn: false, dash: false, hold: 0, x, vx: 0.0, facing: lr },
+        PreCand { turn: true, dash: false, hold: 0, x, vx: 0.0, facing: -lr },
+    ];
+    for hold in PREPOS_WALKS.iter().copied().filter(|&h| h < n) {
+        if let Some(e) = ground_walk_path(kit, x, lr, hold, n).last() {
+            c.push(PreCand { turn: false, dash: false, hold, x: e.x, vx: lr * e.speed, facing: lr });
+        }
+        if n > PREPOS_TURN + hold {
+            if let Some(e) = ground_walk_path(kit, x, -lr, hold, n - PREPOS_TURN).last() {
+                c.push(PreCand { turn: true, dash: false, hold, x: e.x, vx: -lr * e.speed, facing: -lr });
+            }
+        }
+    }
+    for hold in PREPOS_DASHES.iter().copied().filter(|&h| h < n) {
+        for (way, back) in [(lr, false), (-lr, true)] {
+            if let Some(e) = ground_path(kit, x, way, back, hold, n).last() {
+                if matches!(e.state, Ground::Wait | Ground::Stopped) {
+                    c.push(PreCand { turn: false, dash: true, hold, x: e.x, vx: way * e.speed, facing: way });
+                }
+            }
+        }
+    }
+    c
+}
+
+/// Each place planned from as the launch frame would plan it (`options`: the row's moves and whether each turns): the surest
+/// chosen hit there. Where it is, and the best of the rest.
+unsafe fn prepos_pick(r: &mut Rep, options: &[(Hit, bool)], cands: &[PreCand], y: f32, target: &Target) -> (Option<f32>, Option<(PreCand, f32)>) {
+    let mut cost = NO_COST;
+    let stay_plan: core::cell::Cell<Option<(bool, Plan)>> = core::cell::Cell::new(None);
+    let mut score = |r: &mut Rep, c: &PreCand| -> Option<f32> {
+        let mut best: Option<f32> = None;
+        let first = c.hold == 0 && !c.turn && !c.dash;
+        for &(hit, turns) in options {
+            r.set_hit(hit);
+            let kit = r.kit();
+            let turn_here = if turns { PREPOS_TURN } else { 0 };
+            let f = if turns { -c.facing } else { c.facing };
+            let room = run_room(r.partner, c.x, f, *FIGHTER_STATUS_KIND_WAIT);
+            let from = Partner::Moving { x: c.x, y, vx: c.vx, turning: turn_here > 0, run_room: room };
+            let p = plan_steps(&kit, from, f, target, turn_here + 1, &PLAIN_STEPS, &mut cost);
+            if let Some(m) = p.filter(|p| p.miss.is_none()).map(|p| p.plan.margin) {
+                if first && best.map_or(true, |b| m > b) {
+                    stay_plan.set(p.map(|p| (turns, p.plan)));
+                }
+                best = Some(best.map_or(m, |b: f32| b.max(m)));
+            }
+        }
+        best
+    };
+    let stay = score(r, &cands[0]);
+    if let Some((turns, p)) = stay_plan.get() {
+        r.pp_note = format!(
+            "{}{}stay_plan:turn={}:{},{},{},{},{},{},{},{},{}",
+            r.pp_note,
+            if r.pp_note.is_empty() { "" } else { "|" },
+            turns as u8,
+            p.jump_on,
+            p.run,
+            p.short as u8,
+            p.double_on,
+            p.fast_fall_on,
+            p.stick,
+            p.attack_on,
+            p.hit_on,
+            p.hit_frame
+        );
+    }
+    let mut chosen: Option<(PreCand, f32)> = None;
+    for c in cands.iter().skip(1) {
+        if let Some(m) = score(r, c) {
+            if chosen.map_or(true, |(_, b)| m > b) {
+                chosen = Some((*c, m));
+            }
+        }
+    }
+    (stay, chosen)
+}
+
+/// Takes the chosen place if it beats waiting where it is (`PREPOS_GAIN`), and notes either way. `tag`: which decision.
+fn prepos_take(r: &mut Rep, now: u32, until: u32, stay: Option<f32>, chosen: Option<(PreCand, f32)>, n_cands: usize, took: u32, tag: &str, more: String) {
+    let note = format!(
+        "{tag}:f={now}:until={until}:{more}:stay={}:best={}:cands={n_cands}:us={took}",
+        stay.map_or("none".to_string(), |m| format!("{m:.2}")),
+        chosen.map_or("none".to_string(), |(c, m)| format!("{}/{}/{}/{}/{:.2}", c.turn as u8, c.dash as u8, c.hold, c.facing, m)),
+    );
+    r.pp_note = if r.pp_note.is_empty() { note } else { format!("{}|{note}", r.pp_note) };
+    let Some((c, m)) = chosen else { return };
+    if stay.map_or(false, |s| m < s + PREPOS_GAIN) {
+        return;
+    }
+    r.prepos = Some(Prepos { start: now, way: c.facing, turn: c.turn, dash: c.dash, hold: c.hold, until });
+    r.prepos_log = Some((if c.dash { 'd' } else if c.turn { 't' } else { 'w' }, c.hold, c.facing));
+    prepos_input(r, now);
+}
+
+/// The row's moves (`choices`), if a hit is chosen for any of them in the menu.
+fn prepos_options(r: &Rep, x: f32, lr: f32) -> Option<Vec<(Hit, bool)>> {
+    let away = (r.p1_x - x) * lr <= 0.0;
+    let options: Vec<(Hit, bool)> = choices(r.moves, away).into_iter().flatten().copied().collect();
+    let kind = PARTNER_KIND.load(Relaxed);
+    options.iter().any(|(h, _)| super::hit_choice::chosen_boxes(kind, HitMove::Air(h.aerial)).is_some()).then_some(options)
+}
+
+/// Whether the partner can move to a place now: on the ground, standing or walking.
+unsafe fn prepos_free(boma: &mut BattleObjectModuleAccessor, status: i32) -> bool {
+    StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND && (status == *FIGHTER_STATUS_KIND_WAIT || status == *FIGHTER_STATUS_KIND_WALK)
+}
+
+/// Pre-positioning (2026-11-21, the user: a real player "preemptively position[s] to give the best chances of connecting the
+/// desired followup", "could have preemptively started dashing back as soon as they saw the first frame of fsmash"): from your
+/// move's start plus the partner's reaction (`Rep::gate`), with a hit chosen in the menu, the launch your ground attack will give
+/// is worked out before it connects (`prepos::predict_hit`: which box reaches the opponent in front of you, its knockback at its
+/// percent and weight, the hitlag), and its flight predicted. Each place the partner can wait in by the launch (`prepos_cands`) is
+/// planned from as the launch frame would plan it, and the surest is moved to (`prepos_take`). At the hit it's decided again on
+/// the launch the game holds (`prepos_at_hit`). Once the launch is final the return is planned as before, from where it got to.
+unsafe fn preposition(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, lr: f32, status: i32) {
+    let Some(gate) = r.gate() else { return };
+    if now + 1 < gate {
+        return;
+    }
+    r.prepos_tried = true;
+    let (Some(start), Some(mv)) = (r.move_start, r.p1_move) else {
+        r.pp_note = "g:not_ground_attack".to_string();
+        return;
+    };
+    if !prepos_free(boma, status) {
+        r.pp_note = format!("g:status_{status}");
+        return;
+    }
+    let Some(options) = prepos_options(r, x, lr) else {
+        r.pp_note = "g:no_choice".to_string();
+        return;
+    };
+    let Some(p1_kit) = kit_of(r.p1_kind) else {
+        r.pp_note = "g:no_p1_kit".to_string();
+        return;
+    };
+    let (p1_x, p1_lr) = (r.p1_x, r.p1_lr);
+    let Some(o) = r
+        .opps
+        .iter()
+        .flatten()
+        .filter(|o| (o.x - p1_x) * p1_lr > -3.0)
+        .min_by(|a, b| (a.x - p1_x).abs().total_cmp(&(b.x - p1_x).abs()))
+        .copied()
+    else {
+        r.pp_note = "g:no_opponent".to_string();
+        return;
+    };
+    let fighters = (0..4).filter(|&e| save_states::entry_is_active(e)).count();
+    let scene = PreScene {
+        p1_x,
+        p1_y: r.p1_y,
+        p1_lr,
+        p1_percent: r.p1_percent,
+        target_x: o.x,
+        target_y: o.y,
+        target_percent: o.percent,
+        target_grounded: o.grounded,
+        target: o.t,
+        hitlag_keep: hitlag_keep(fighters),
+    };
+    let timer = Instant::now();
+    let Some(h) = predict_hit(&p1_kit.ground_boxes, mv, &scene) else {
+        r.pp_note = format!("g:no_hit:{mv:?}:dx={:.1}", o.x - p1_x);
+        return;
+    };
+    let until = start + h.frame - 1 + h.hitlag;
+    if until <= now + 1 {
+        r.pp_note = format!("g:late:{mv:?}:until={until}");
+        return;
+    }
+    let launch = launch_at_hitlag_end(&h.start, o.x, o.y, None, &o.t);
+    let predicted = predict(&launch, PREDICT_FRAMES, |from, to| flight::ground(boma, from, to));
+    let path: Vec<(f32, f32)> = predicted.frames.iter().skip(1).map(|f| (f.x, f.y)).collect();
+    let stun: Vec<f32> = predicted.frames.iter().skip(1).map(|f| f.hitstun_left).collect();
+    let lands = match predicted.contact {
+        Some((n, Contact::Floor)) => Some(n.saturating_sub(2)),
+        _ => None,
+    };
+    let target = Target {
+        path: &path,
+        lands,
+        you_x: p1_x,
+        stun: &stun,
+        percent: o.percent + h.damage,
+        weight: o.t.weight,
+        gravity: o.t.air_accel_y,
+        shapes: &[],
+        hurt: DEFAULT_HURT,
+        grow: 0.0,
+        jostle: &[],
+    };
+    let y = PostureModule::pos_y(boma);
+    let cands = prepos_cands(&r.kit(), x, lr, until - now);
+    let (stay, chosen) = prepos_pick(r, &options, &cands, y, &target);
+    let more = format!("{mv:?}:frame={}:id={}:dmg={:.2}:lag={}:tx={:.2}", h.frame, h.id, h.damage, h.hitlag, o.x);
+    prepos_take(r, now, until, stay, chosen, cands.len(), us_since(timer), "g", more);
+}
+
+/// Pre-positioning decided again at the hit (`preposition`), on the launch the game holds during the hitlag (`r.fan`, read on the
+/// frame after the hit: its flight without DI, with the target's hurtboxes and jostle box from its file). Not while a move chosen
+/// before the hit is still under way. The launch is final `hitlag_read` frames after the read (rep 3, hc13: hit 695, final 712).
+unsafe fn prepos_at_hit(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, lr: f32, status: i32) {
+    r.pp_hit_done = true;
+    if r.prepos.map_or(false, |p| !p.done(now)) {
+        r.pp_note = format!("{}|h:moving", r.pp_note);
+        return;
+    }
+    if !prepos_free(boma, status) {
+        r.pp_note = format!("{}|h:status_{status}", r.pp_note);
+        return;
+    }
+    let Some(options) = prepos_options(r, x, lr) else { return };
+    let Some(f) = r.fan.first() else { return };
+    let until = r.fan_hit + r.hitlag_read.max(0) as u32 + 1;
+    if until <= now + 1 {
+        r.pp_note = format!("{}|h:late:until={until}", r.pp_note);
+        return;
+    }
+    let off = (until - r.fan_hit) as usize;
+    let from = |v: usize| v.min(f.path.len());
+    let path: Vec<(f32, f32)> = f.path[from(off)..].to_vec();
+    let stun: Vec<f32> = f.stun[off.min(f.stun.len())..].to_vec();
+    let lands = f.lands.map(|l| l.saturating_sub(off));
+    let shapes: Vec<Option<Vec<Capsule>>> = r.fan_shapes.iter().skip(off).cloned().collect();
+    let jostle: Vec<Option<[f32; 4]>> = r.fan_jostle.iter().skip(off).copied().collect();
+    let target = Target {
+        path: &path,
+        lands,
+        you_x: r.p1_x,
+        stun: &stun,
+        percent: r.target_percent,
+        weight: r.target_weight,
+        gravity: r.target_gravity,
+        shapes: &shapes,
+        hurt: DEFAULT_HURT,
+        grow: 0.0,
+        jostle: &jostle,
+    };
+    let timer = Instant::now();
+    let y = PostureModule::pos_y(boma);
+    let cands = prepos_cands(&r.kit(), x, lr, until - now);
+    let (stay, chosen) = prepos_pick(r, &options, &cands, y, &target);
+    prepos_take(r, now, until, stay, chosen, cands.len(), us_since(timer), "h", format!("tx={:.2}", path.first().map_or(0.0, |p| p.0)));
+}
+
+/// Each DI's flight from now on as the planner takes it (`Target`'s path, hitstun, landing index, hurtboxes, jostle boxes), for the
+/// early whole return: before the hit, worked out from your move (`prepos::predict_hit`, the target standing where it is until the
+/// launch is final, `until`); at the hit, the launch the game holds (`r.fan`).
+type EarlyFlight = (Vec<(f32, f32)>, Vec<f32>, Option<usize>, Vec<Option<Vec<Capsule>>>, Vec<Option<[f32; 4]>>);
+
+unsafe fn early_flights(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32) -> Option<(Vec<EarlyFlight>, f32, String)> {
+    if !r.fan.is_empty() {
+        let flights = (0..r.fan.len())
+            .map(|k| {
+                let t = r.fan_target(k, now);
+                (t.path.to_vec(), t.stun.to_vec(), t.lands, t.shapes.to_vec(), t.jostle.to_vec())
+            })
+            .collect();
+        return Some((flights, r.target_percent, "hit".to_string()));
+    }
+    let (Some(start), Some(mv)) = (r.move_start, r.p1_move) else { return None };
+    let p1_kit = kit_of(r.p1_kind)?;
+    let (p1_x, p1_lr) = (r.p1_x, r.p1_lr);
+    let o = r
+        .opps
+        .iter()
+        .flatten()
+        .filter(|o| (o.x - p1_x) * p1_lr > -3.0)
+        .min_by(|a, b| (a.x - p1_x).abs().total_cmp(&(b.x - p1_x).abs()))
+        .copied()?;
+    let fighters = (0..4).filter(|&e| save_states::entry_is_active(e)).count();
+    let scene = PreScene {
+        p1_x,
+        p1_y: r.p1_y,
+        p1_lr,
+        p1_percent: r.p1_percent,
+        target_x: o.x,
+        target_y: o.y,
+        target_percent: o.percent,
+        target_grounded: o.grounded,
+        target: o.t,
+        hitlag_keep: hitlag_keep(fighters),
+    };
+    let h = predict_hit(&p1_kit.ground_boxes, mv, &scene)?;
+    let until = start + h.frame - 1 + h.hitlag;
+    if until <= now + 1 {
+        return None;
+    }
+    r.early_until = Some(until);
+    let wait = (until - now - 1) as usize;
+    let mut flights = Vec::new();
+    for stick in DI_FAN {
+        let launch = launch_at_hitlag_end(&h.start, o.x, o.y, Some(stick), &o.t);
+        let predicted = predict(&launch, PREDICT_FRAMES, |from, to| flight::ground(boma, from, to));
+        let mut path = vec![(o.x, o.y); wait];
+        path.extend(predicted.frames.iter().map(|f| (f.x, f.y)));
+        let mut stun = vec![h.start.hitstun; wait];
+        stun.extend(predicted.frames.iter().map(|f| f.hitstun_left));
+        let lands = match predicted.contact {
+            Some((n, Contact::Floor)) => Some(wait + n - 1),
+            _ => None,
+        };
+        flights.push((path, stun, lands, Vec::new(), Vec::new()));
+    }
+    Some((flights, o.percent + h.damage, format!("pre:{mv:?}:until={until}")))
+}
+
+/// The frame the launch is final (the hitlag's end) as predicted before the hit (`early_flights`), or None.
+unsafe fn early_until(r: &Rep, _now: u32) -> Option<u32> {
+    if !r.fan.is_empty() {
+        return r.launch_final;
+    }
+    r.early_until
+}
+
+/// How far apart the jumps of different DIs' plans may be for one early whole return to cover them all (planned again in the air).
+const EARLY_JUMP_SLACK: u32 = 3;
+
+/// The early whole return (2026-11-21, the user: "fsmash is a clear example where there is little variance in the possible launch
+/// angles, compared to something like Falcon Dair"; the partner "could have preemptively started dashing back as soon as they saw
+/// the first frame of fsmash"): with a hit chosen in the menu, from your move's start plus the reaction (and again at the hit, on the
+/// launch the game holds), the whole return is planned from where the partner is now (standing, walking, or dashing or running:
+/// `Start::Run`) against every DI's flight (`early_flights`). Taken now only if every DI's plan lands with `WANTED_MARGIN`, the same
+/// jump (full or short hop) within `EARLY_JUMP_SLACK` frames of the others, for one of the row's moves (turned too): the run, the
+/// turn and the jump then start at once, and it's planned again once the launch is final while still on the ground
+/// (`early_replan`) and in the air as before. A launch that varies with the hit (a down air's meteor or its sends-up box) won't pass.
+unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, status: i32) -> Option<Watched> {
+    let at_hit = !r.fan.is_empty();
+    if at_hit {
+        if r.early_hit_tried {
+            return None;
+        }
+        r.early_hit_tried = true;
+    } else {
+        if r.early_pre_tried {
+            return None;
+        }
+        r.early_pre_tried = true;
+    }
+    let tag = if at_hit { "E_hit" } else { "E_pre" };
+    let options = prepos_options(r, x, lr)?;
+    let start = can_start(boma, status, 0.0, 0.0).filter(|s| *s != Start::Air)?;
+    let timer = Instant::now();
+    let Some((flights, percent, what)) = early_flights(r, boma, now) else {
+        r.pp_note = format!("{}{}{tag}:no_flight", r.pp_note, if r.pp_note.is_empty() { "" } else { "|" });
+        return None;
+    };
+    let y = PostureModule::pos_y(boma);
+    let mut cost = NO_COST;
+    let mut best: Option<(Hit, bool, u32, f32, Plan, f32)> = None; // (hit, turns, turn frames, facing, plan for no DI, least margin)
+    // Only the first movement agreed (2026-11-21, the user: "yes, commit to the first movement"): every DI's plan lands, runs from the
+    // same frame (within `EARLY_JUMP_SLACK`) the same way, and jumps after the launch is final, so the run starts now and the jump is
+    // planned at the launch (`early_replan`, from the run). The plan kept is the one that lands best, jumped on if no plan then lands.
+    let mut moving: Option<(Hit, bool, u32, f32, Plan, f32)> = None;
+    let launch_in = early_until(r, now).map(|u| u.saturating_sub(now));
+    let mut marks = String::new();
+    for &(hit, turns) in &options {
+        let turn_here = if turns { frames_to_turn(start, status) } else { 0 };
+        if turns && turn_here == 0 {
+            marks.push('x');
+            continue;
+        }
+        let facing = if turns { -lr } else { lr };
+        r.set_hit(hit);
+        let kit = r.kit();
+        let from = if start == Start::Run {
+            running_partner(boma, &kit, x, y, vx, facing, r.partner)
+        } else {
+            Partner::Moving { x, y, vx, turning: turn_here > 0, run_room: run_room(r.partner, x, facing, status) }
+        };
+        let mut first: Option<Plan> = None;
+        let mut least = f32::MAX;
+        let mut all = true;
+        let mut plans: Vec<Plan> = Vec::new();
+        for (path, stun, lands, shapes, jostle) in &flights {
+            let target = Target {
+                path,
+                lands: *lands,
+                you_x: r.p1_x,
+                stun,
+                percent,
+                weight: r.target_weight.max(1.0),
+                gravity: r.target_gravity,
+                shapes,
+                hurt: DEFAULT_HURT,
+                grow: 0.0,
+                jostle,
+            };
+            let got = plan_steps(&kit, from, facing, &target, turn_here + 1, &PLAIN_STEPS, &mut cost).filter(|p| p.miss.is_none()).map(|p| p.plan);
+            let ok = match (first, got) {
+                (_, None) => false,
+                (None, Some(p)) => p.margin >= WANTED_MARGIN,
+                (Some(a), Some(b)) => b.margin >= WANTED_MARGIN && a.short == b.short && a.jump_on.abs_diff(b.jump_on) <= EARLY_JUMP_SLACK,
+            };
+            marks.push(if ok { 'y' } else if got.is_some() { 't' } else { 'n' });
+            let Some(got) = got else {
+                all = false;
+                break;
+            };
+            plans.push(got);
+            if !ok {
+                all = false;
+            }
+            least = least.min(got.margin);
+            first = first.or(Some(got));
+        }
+        marks.push('/');
+        if let (true, Some(p)) = (all, first) {
+            if best.map_or(true, |b| least > b.5) {
+                best = Some((hit, turns, turn_here, facing, p, least));
+            }
+        } else if plans.len() == flights.len() && !at_hit {
+            let runs = plans.iter().all(|p| p.run > 0 && p.sling == 0 && launch_in.map_or(false, |l| p.jump_on > l));
+            let starts = plans.iter().map(|p| p.jump_on - p.run);
+            let (lo, hi) = (starts.clone().min().unwrap_or(0), starts.max().unwrap_or(0));
+            marks.push_str(&format!("[{}:{lo}-{hi}:{}]", runs as u8, plans.iter().map(|p| format!("{},{}", p.jump_on, p.run)).collect::<Vec<_>>().join(";")));
+            if runs && hi - lo <= EARLY_JUMP_SLACK {
+                let keep = *plans.iter().max_by(|a, b| a.margin.total_cmp(&b.margin)).unwrap();
+                if moving.map_or(true, |m| least > m.5) {
+                    moving = Some((hit, turns, turn_here, facing, keep, least));
+                }
+            }
+        }
+    }
+    let move_only = best.is_none() && moving.is_some();
+    if move_only {
+        best = moving;
+    }
+    let note = format!(
+        "{tag}:{what}:f={now}:{}{}:{marks}:us={}",
+        if move_only { "move:" } else { "" },
+        best.map_or("none".to_string(), |b| format!("turn={}:jump={}:run={}:short={}:least={:.2}", b.1 as u8, b.4.jump_on, b.4.run, b.4.short as u8, b.5)),
+        us_since(timer)
+    );
+    r.pp_note = if r.pp_note.is_empty() { note } else { format!("{}|{note}", r.pp_note) };
+    let (hit, _, turn_here, facing, plan, _) = best?;
+    r.set_hit(hit);
+    r.prepos = None;
+    r.first = Some((plan, None));
+    r.plan_miss = None;
+    r.plan = Some(plan);
+    r.plan_frame = now;
+    r.status_decided = status;
+    r.start_vx = vx;
+    r.run_way = facing;
+    r.taken_lr = facing;
+    r.turn_frames = turn_here;
+    r.turn_stick = if turn_here > 0 { facing.signum() as i8 * TURN_STICK } else { 0 };
+    r.tries += 1;
+    r.taken = Some(now);
+    r.early = Some(now + 1);
+    r.early_move_only = move_only;
+    r.fan_decided = true;
+    partner::set_owner(Some(r.partner));
+    Some(Watched::Take)
+}
+
+/// An early whole return still on the ground when the launch is final: planned once more from where the partner is (dashing or
+/// running included), against the flight the game now holds; taken if it lands.
+unsafe fn early_replan(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32) {
+    if r.early.is_none() || r.early_replanned || r.launch_final.is_none() || r.jump_frame.is_some() {
+        return;
+    }
+    r.early_replanned = true;
+    let status = StatusModule::status_kind(boma);
+    let Some(start) = can_start(boma, status, 0.0, 0.0).filter(|s| *s != Start::Air) else { return };
+    let y = PostureModule::pos_y(boma);
+    let kit = r.kit();
+    let from = if start == Start::Run {
+        running_partner(boma, &kit, x, y, vx, lr, r.partner)
+    } else {
+        Partner::Moving { x, y, vx, turning: false, run_room: run_room(r.partner, x, lr, status) }
+    };
+    let mut cost = NO_COST;
+    let got = plan_steps(&kit, from, lr, &r.target_from(now), 1, &PLAIN_STEPS, &mut cost).filter(|p| p.miss.is_none());
+    r.pp_note = format!(
+        "{}|R:f={now}:{}:{}",
+        r.pp_note,
+        if start == Start::Run { "run" } else { "ground" },
+        got.map_or("none".to_string(), |p| format!("jump={}:run={}:margin={:.2}", p.plan.jump_on, p.plan.run, p.plan.margin))
+    );
+    if got.is_none() && r.early_move_only {
+        r.early_replanned = false;
+    }
+    if let Some(p) = got {
+        r.early_move_only = false;
+        r.plan = Some(p.plan);
+        r.plan_miss = None;
+        r.plan_frame = now;
+        r.run_way = lr;
+        r.taken_lr = lr;
+        r.turn_frames = 0;
+        r.turn_stick = 0;
+    }
+}
+
+/// The chosen movement's input this frame (`prepos_take`), the partner held from its AI.
+fn prepos_input(r: &mut Rep, now: u32) {
+    let Some(p) = r.prepos else { return };
+    if !r.held {
+        partner::set_owner(Some(r.partner));
+        r.held = true;
+        r.held_at = Some(now);
+    }
+    let t = now.saturating_sub(p.start);
+    let way = p.way.signum() as i8;
+    let stick = if p.dash {
+        if t < p.hold { way * STICK } else { 0 }
+    } else if p.turn && t < PREPOS_TURN {
+        way * TURN_STICK
+    } else {
+        let tw = t - if p.turn { PREPOS_TURN } else { 0 };
+        if tw < p.hold {
+            way * if tw < WALK_FULL_ON { WALK_FIRST_STICK } else { STICK }
+        } else {
+            0
+        }
+    };
+    partner::publish(pad(NEUTRAL, stick), None);
+}
+
 fn is_attack_status(status: i32) -> bool {
     (*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_AIR).contains(&status)
         || [
@@ -954,6 +1614,11 @@ pub unsafe fn on_p1_frame(boma: *mut BattleObjectModuleAccessor) {
     }
     if r.move_start.is_none() && attacking {
         r.move_start = Some(now);
+        r.p1_kind = app::utility::get_kind(&mut *boma);
+        r.p1_move = p1_ground_move(status);
+        r.p1_lr = PostureModule::lr(boma);
+        r.p1_y = PostureModule::pos_y(boma);
+        r.p1_percent = DamageModule::damage(boma, 0);
     }
     if r.first_hitbox.is_none() && (0..8).any(|id| AttackModule::is_attack(boma, id, false)) {
         r.first_hitbox = Some(now);
@@ -995,10 +1660,29 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
             rep::begin_watched();
         }
     }
+    if r.contact.is_none() && (entry as usize) < r.opps.len() {
+        let mut param = |name: &str| WorkModule::get_param_float(boma, hash40(name), 0);
+        let t = KbTarget {
+            weight: param("weight"),
+            air_accel_y: param("air_accel_y"),
+            air_speed_y_stable: param("air_speed_y_stable"),
+            air_brake_y: param("air_brake_y"),
+            damage_fly_top_air_accel_y: param("damage_fly_top_air_accel_y"),
+            damage_fly_top_speed_y_stable: param("damage_fly_top_speed_y_stable"),
+        };
+        r.opps[entry as usize] = Some(Opp {
+            x: PostureModule::pos_x(boma),
+            y: PostureModule::pos_y(boma),
+            percent: damage,
+            grounded: StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND,
+            t,
+        });
+    }
     if r.target != Some(entry) {
         return;
     }
     r.target_x = PostureModule::pos_x(boma);
+    r.target_x_at = now;
     r.target_grounded = StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND;
     if r.target_grounded && r.launch_final.is_some() && r.target_landed_at.is_none() {
         r.target_landed_at = Some(now);
@@ -1275,8 +1959,27 @@ fn no_return(miss: Option<Miss>, hit: &Hit) -> String {
 
 /// At The Hit, while the partner is still a CPU: whether this is the moment to take it for the return.
 unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, vy: f32, vy_was: f32) -> Watched {
-    let Some(contact) = r.contact else { return Watched::Wait };
     let status = StatusModule::status_kind(boma);
+    let Some(contact) = r.contact else {
+        if r.ground_move.is_none() && !r.early_pre_tried && r.gate().map_or(false, |g| now + 1 >= g) {
+            if let Some(w) = early_return(r, boma, now, x, vx, lr, status) {
+                return w;
+            }
+        }
+        if !r.prepos_tried && r.ground_move.is_none() {
+            preposition(r, boma, now, x, lr, status);
+        } else if let Some(p) = r.prepos {
+            if now > p.until + PREPOS_GIVE_UP {
+                // Your move didn't connect: the partner goes back to its AI.
+                r.prepos = None;
+                partner::set_owner(None);
+                r.held = false;
+            } else {
+                prepos_input(r, now);
+            }
+        }
+        return Watched::Wait;
+    };
     if r.status_at_hit < 0 {
         r.status_at_hit = status;
     }
@@ -1321,9 +2024,27 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         if waited > NO_LAUNCH_FRAMES {
             return Watched::Over("no_launch", String::new());
         }
-        hold(r, boma, now, status, wrong_round, waited <= HOLD_FOR_LAUNCH_FRAMES);
+        // Walking to the spot chosen before the hit (`preposition`): on through the hitlag. A hit that came before the partner's
+        // reaction (a tilt's, on its 9th or 10th frame, against 15 frames' reaction) is pre-positioned for from the reaction on.
+        if !r.fan.is_empty() && !r.early_hit_tried && r.ground_move.is_none() && r.gate().map_or(false, |g| now + 1 >= g) {
+            if let Some(w) = early_return(r, boma, now, x, vx, lr, status) {
+                return w;
+            }
+        }
+        if !r.prepos_tried && r.ground_move.is_none() {
+            preposition(r, boma, now, x, lr, status);
+        }
+        if !r.fan.is_empty() && !r.pp_hit_done && r.ground_move.is_none() && r.gate().map_or(false, |g| now + 1 >= g) {
+            prepos_at_hit(r, boma, now, x, lr, status);
+        }
+        if r.prepos.is_some() {
+            prepos_input(r, now);
+        } else {
+            hold(r, boma, now, status, wrong_round, waited <= HOLD_FOR_LAUNCH_FRAMES);
+        }
         return Watched::Wait;
     };
+    r.prepos = None;
     // Once hitstun is over the target can do anything, so the flight stops being worth planning on.
     let stun_left = r.stun.get(now.saturating_sub(launched) as usize).copied().unwrap_or(0.0);
     if stun_left <= 0.0 || r.target_landed_at.is_some() {
@@ -1407,7 +2128,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             now,
             launched,
             PARTNER_KIND.load(Relaxed),
-            if air_from.is_some() { "air" } else { "ground" },
+            if air_from.is_some() { "air" } else if start == Start::Run { "run" } else { "ground" },
             x,
             y,
             vx,
@@ -1467,7 +2188,11 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         // The jump can't be applied until the turn is showing.
         let turn_here = if turns { turn_frames } else { 0 };
         let facing_here = if turns { -lr } else { lr };
-        let from = air_from.unwrap_or(Partner::Moving { x, y, vx, turning: turn_here > 0, run_room: run_room(r.partner, x, facing_here, status) });
+        let from = match (air_from, start) {
+            (Some(a), _) => a,
+            (None, Start::Run) => running_partner(boma, &r.kit(), x, y, vx, facing_here, r.partner),
+            _ => Partner::Moving { x, y, vx, turning: turn_here > 0, run_room: run_room(r.partner, x, facing_here, status) },
+        };
         r.set_hit(hit);
         let p = {
             let kit = r.kit();
@@ -1685,7 +2410,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         // missed from by 0.0007, and off the dash back a standing start has (PC audit hca, 2026-11-21, rep 2: walking, no plan
         // on any frame).
         not_yet => {
-            if choice_mode && start == Start::Ground {
+            if choice_mode && start != Start::Air {
                 hold(r, boma, now, status, wrong_round, in_time);
             } else if start != Start::Air || r.air_hop.len() as u32 + MIN_RETURN_FRAMES > r.frames_left(now) {
                 let_go(r, now);
@@ -1761,6 +2486,22 @@ fn let_go(r: &mut Rep, now: u32) {
 enum Start {
     Ground,
     Air,
+    /// Dashing (or dashing back) or running, the stick held: it can jump out of it (`plan::Partner::Running`).
+    Run,
+}
+
+/// A dash, a dash back or a run, which a return can start from (`Start::Run`).
+fn running_status(status: i32) -> bool {
+    status == *FIGHTER_STATUS_KIND_DASH || status == *FIGHTER_STATUS_KIND_TURN_DASH || status == *FIGHTER_STATUS_KIND_RUN
+}
+
+/// The partner as `plan::Partner::Running`: where it is in a run held from standing, by its dash's frame (in a dash) or its speed.
+unsafe fn running_partner(boma: &mut BattleObjectModuleAccessor, kit: &Kit, x: f32, y: f32, vx: f32, facing: f32, partner: i32) -> Partner {
+    let status = StatusModule::status_kind(boma);
+    let dash = (status == *FIGHTER_STATUS_KIND_DASH || status == *FIGHTER_STATUS_KIND_TURN_DASH)
+        .then(|| MotionModule::frame(boma).max(0.0) as u32 + 1);
+    let t = run_frame_for(kit, vx.abs(), dash);
+    Partner::Running { x, y, t, run_room: run_room(partner, x, facing, *FIGHTER_STATUS_KIND_WAIT) }
 }
 
 fn free_on_ground(status: i32) -> bool {
@@ -1833,6 +2574,9 @@ unsafe fn can_start(boma: &mut BattleObjectModuleAccessor, status: i32, vy: f32,
     if StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND {
         let free = free_on_ground(status) || ends_soon(status);
         let can_jump = WorkModule::is_enable_transition_term(boma, *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_JUMP_SQUAT);
+        if running_status(status) && can_jump {
+            return Some(Start::Run);
+        }
         return (free && can_jump).then_some(Start::Ground);
     }
     let free = free_in_air(status) || ends_soon(status);
@@ -1844,6 +2588,9 @@ unsafe fn can_start(boma: &mut BattleObjectModuleAccessor, status: i32, vy: f32,
     let falling = (change + gravity).abs() < FREE_FALL_TOLERANCE || (vy <= -cap + FREE_FALL_TOLERANCE && change.abs() < FREE_FALL_TOLERANCE);
     (free && can_attack && falling).then_some(Start::Air)
 }
+
+/// Less than this between the predicted flight and the target across isn't moved for (`path_shifted`).
+const PATH_SHIFT_MIN: f32 = 0.05;
 
 /// The forced plan for a rep tag, if `partner/force_plans.txt` has one (test builds): whether it turns, and the plan.
 #[cfg(feature = "partner_test")]
@@ -2399,6 +3146,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     }
 
     let Some(jumped) = r.jump_frame else {
+        early_replan(r, boma, now, x, vx, lr);
         if r.plan.is_none() {
             let gate = r.gate().unwrap_or(now);
             let away = (r.p1_x - x) * lr <= 0.0;
@@ -2609,6 +3357,22 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             // A double jump planned and not pressed yet: planning again only looks near it (the cost of looking at every one).
             double_near: if r.double_on == 0 { r.plan.map_or(0, |p| p.double_on) } else { 0 },
         };
+        // The flight as predicted at the launch, moved across to where the target is now: a push between the two (or anything
+        // else since) moved it off that path, and planning again kept aiming at the old one (box, 2026-11-21, Tipman from P1's up
+        // tilt at 110%, rep 1019: Cloud pushed 4.1 across, 33 plans again in the air at the predicted spot, out of reach).
+        if let Some(lf) = r.launch_final {
+            if let Some(i) = r.target_x_at.checked_sub(lf + 1) {
+                if let Some(&(px, _)) = r.path.get(i as usize) {
+                    let dx = r.target_x - px;
+                    if dx.abs() > PATH_SHIFT_MIN && r.target_landed_at.is_none() {
+                        for p in r.path.iter_mut() {
+                            p.0 += dx;
+                        }
+                        r.path_shifted += dx;
+                    }
+                }
+            }
+        }
         let mut cost = NO_COST;
         let replanned = {
             let kit = r.kit();
@@ -2812,7 +3576,7 @@ pub fn detail() -> String {
         "mode=return planning={} start_x={:.3} stim={} react={} began={} move_start={} first_hitbox={} contact={} gate={} launch_final={} lands={} \
          first_input={} jump={} attack={} attack_seen={} jump_on={} run={} sling={} run_hold={} short={} double_on={} fast_fall_on={} jumps={} short_done={} double_done={} ff_done={} \
          stick={} attack_on={} hit_on={} hit_frame={} margin={:.3} robust={} deep={} miss={} \
-         last_miss={} last_stick={} last_attack_on={} replans={} replans_missed={} forced={} blind={} hit={} dealt={:.2} sent_x={:.4} sent_y={:.4} hit_sent={:.4},{:.4} p1_x={:.3} \
+         last_miss={} last_stick={} last_attack_on={} replans={} replans_missed={} forced={} path_shifted={:.2} prepos={} pp={} blind={} hit={} dealt={:.2} sent_x={:.4} sent_y={:.4} hit_sent={:.4},{:.4} p1_x={:.3} \
          target_x={:.3} landed={} target_percent={:.2} weight={:.2} stun0={:.3} motion={:#x} shapes={}/{} shapes_from={} hit_shape={} \
          remembered={} predict_us={} plan_us={} replan_us={} cost_us={} cost_setup={} cost_outside={} cost_arcs={} cost_trials={} cost_skipped={} cost_checks={} \
          recost_us={} recost_arcs={} recost_trials={} recost_skipped={} recost_checks={} plan_tick={} replan_tick={} watch={} target_entry={} taken={} busy={} why={} decided_status={} \
@@ -2870,6 +3634,9 @@ pub fn detail() -> String {
         r.replans,
         r.replans_missed,
         r.forced_plan as u8,
+        r.path_shifted,
+        r.prepos_note(),
+        if r.pp_note.is_empty() { "-" } else { r.pp_note.as_str() },
         r.blind as i32,
         opt(r.hit.map(|h| h.0)),
         r.hit.map_or(0.0, |h| h.1),

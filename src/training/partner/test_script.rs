@@ -704,6 +704,7 @@ pub fn new_match() {
     }
     LIST_ON.store(false, Relaxed);
     P1_SMASH.store(false, Relaxed);
+    P1_UP.store(false, Relaxed);
     if let Ok(mut list) = REP_LIST.lock() {
         list.clear();
     }
@@ -1821,6 +1822,12 @@ struct ListRep {
     moves: PartnerMove,
     percent: Option<f32>,
     smash: bool,
+    /// P1's up tilt instead of the forward tilt (`p1=utilt`, 2026-11-21: "try it with it being passed from Falcon Ftilt and from
+    /// Falcon Utilt").
+    up: bool,
+    /// The partner's reaction (frames after your move starts), `react=0` or `react=15` (default 15; 2026-11-21: "test it against a
+    /// frame 0 reaction time").
+    react: Delay,
     di: Direction,
     di_name: &'static str,
 }
@@ -1829,6 +1836,8 @@ static REP_LIST: Mutex<Vec<ListRep>> = Mutex::new(Vec::new());
 static LIST_ON: AtomicBool = AtomicBool::new(false);
 /// This cycle's P1 launch: a forward smash (full stick with A on one frame) instead of the forward tilt.
 static P1_SMASH: AtomicBool = AtomicBool::new(false);
+/// This cycle's P1 launch: the up tilt (`ListRep::up`).
+static P1_UP: AtomicBool = AtomicBool::new(false);
 
 fn parse_rep(line: &str) -> Option<ListRep> {
     let line = line.split('#').next().unwrap_or("").trim();
@@ -1836,7 +1845,7 @@ fn parse_rep(line: &str) -> Option<ListRep> {
         return None;
     }
     let mut rep =
-        ListRep { start: 0, phase: 0, moves: PartnerMove::AUTO, percent: None, smash: false, di: Direction::empty(), di_name: "none" };
+        ListRep { start: 0, phase: 0, moves: PartnerMove::AUTO, percent: None, smash: false, up: false, react: Delay::D15, di: Direction::empty(), di_name: "none" };
     for kv in line.split_whitespace() {
         let (k, v) = kv.split_once('=')?;
         match k {
@@ -1866,7 +1875,19 @@ fn parse_rep(line: &str) -> Option<ListRep> {
                 }
             }
             "pct" => rep.percent = Some(v.parse().ok()?),
-            "p1" => rep.smash = v == "smash",
+            "react" => {
+                rep.react = match v {
+                    "0" => Delay::D0,
+                    "5" => Delay::D5,
+                    "10" => Delay::D10,
+                    "15" => Delay::D15,
+                    _ => return None,
+                }
+            }
+            "p1" => {
+                rep.smash = v == "smash";
+                rep.up = v == "utilt";
+            }
             "di" => {
                 rep.di_name = match v {
                     "none" => "none",
@@ -2026,6 +2047,11 @@ fn start_case_id(id: u32, phase: u32) -> Option<(PreRoll, SaveStateSlot, u32)> {
         31 => (PreRoll::Walk { stick: -70, from: LAUNCH_AT - 15 - p * 3 }, Slot::S3, 20),
         32 => (PreRoll::Jump { at: LAUNCH_AT - 50 + p * 4, short: false, drift: toward, double_after: None }, Slot::S3, 20),
         33 => (PreRoll::Jump { at: LAUNCH_AT - 50 + p * 4, short: false, drift: STICK, double_after: None }, Slot::S3, 20),
+        // Near you, for a launch that goes up (P1's up tilt; 2026-11-21): the hit-choice test's own save states have her 28 units
+        // past the target on slot 4 facing you, walking toward you for 4 to 22 frames (a walk to the launch, as 0, took her into
+        // P1's up tilt: team attack, 11.55%), and 20 past it on slot 5 facing away (as 10). Not other suites' slot 5.
+        34 => (PreRoll::WalkFor { stick: toward, from: PRE_ROLL_FROM, frames: 4 + p * 2 }, Slot::S4, 20),
+        35 => (PreRoll::Idle, Slot::S5, 10),
         _ => return None,
     })
 }
@@ -2111,7 +2137,7 @@ fn watch_step(step: u32) -> Option<(PartnerStimulus, Delay, SaveStateSlot, u32)>
     if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) {
         // A rep list: one step a cycle, so the step is the list's index.
         let rep = list_rep(step)?;
-        return start_case_id(rep.start, rep.phase).map(|(_, slot, _)| (Stim::MOVE_START, Delay::D15, slot, 1));
+        return start_case_id(rep.start, rep.phase).map(|(_, slot, _)| (Stim::MOVE_START, rep.react, slot, 1));
     }
     if STARTS_SWEEPING.load(Relaxed) {
         return start_case(step, 0).map(|(_, slot, cycles)| (Stim::MOVE_START, Delay::D15, slot, cycles));
@@ -2140,6 +2166,7 @@ fn apply_list_rep(index: u32) {
     let rep = list_rep(index);
     save_states::TEST_TARGET_PERCENT.store(rep.and_then(|r| r.percent).map_or(u32::MAX, f32::to_bits), Relaxed);
     P1_SMASH.store(rep.map_or(false, |r| r.smash), Relaxed);
+    P1_UP.store(rep.map_or(false, |r| r.up), Relaxed);
     if let Some(rep) = rep {
         let mut profiles = lock_write(&training_mod_consts::PROFILES);
         for p in profiles.iter_mut() {
@@ -2153,7 +2180,7 @@ fn apply_list_rep(index: u32) {
             rep.phase,
             rep.moves,
             rep.percent.map_or(-1.0, |p| p),
-            if rep.smash { "smash" } else { "tilt" },
+            if rep.smash { "smash" } else if rep.up { "utilt" } else { "tilt" },
             rep.di_name
         ));
     }
@@ -2397,6 +2424,7 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         CYCLE_TRACE.store(trace, Relaxed);
         save_states::TEST_TARGET_PERCENT.store(u32::MAX, Relaxed);
         P1_SMASH.store(false, Relaxed);
+        P1_UP.store(false, Relaxed);
         if listed > 0 {
             keep_line(format!("K f={} rep_list={}", frame, listed));
             keep_line(format!("K f={} cycle skip={} end={} pin={} trace={}", frame, skip, end, pin as i32, trace as i32));
@@ -2538,7 +2566,7 @@ pub fn on_p1_mapped(out: *mut MappedInputs) {
             // A rep list's rep may ask for the forward smash: the full stick on the frame A is pressed reads as a smash input.
             let stick = if P1_SMASH.load(Relaxed) { STICK } else { TILT_STICK };
             unsafe {
-                *out = inputs(ATTACK, stick * P1_LR.load(Relaxed));
+                *out = if P1_UP.load(Relaxed) { inputs_xy(ATTACK, 0, TILT_STICK) } else { inputs(ATTACK, stick * P1_LR.load(Relaxed)) };
             }
         }
         return;

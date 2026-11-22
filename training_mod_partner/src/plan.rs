@@ -664,6 +664,41 @@ pub enum Partner {
     /// started on, if it has. `double_from` is the earliest airborne frame a double jump could show on, or 0 if it has none left.
     /// `double_near` is the one planned before, if any: planning again, only double jumps within `DOUBLE_NEAR` of it are tried.
     Airborne { x: f32, vx: f32, airborne: u32, base_y: f32, stick_now: i8, attacking_since: Option<u32>, double_from: u32, double_near: u32 },
+    /// Dashing or running along its facing with the stick held (2026-11-21, the user: the planner "should most definitely be able to
+    /// act out of starting positions more than standing or walking, especially since dashing is so ubiquitous"): `t` frames into
+    /// `run_takeoff`'s run as a dash from standing would be (`run_frame_for`, by its speed now). It runs on `k` more frames and
+    /// jumps (`Step::Run`, full or short hop), as far as `run_room` lets it.
+    Running { x: f32, y: f32, t: u32, run_room: f32 },
+}
+
+/// Where a run held from standing (`run_takeoff`'s frames, no dash back) has taken the partner by frame `t`, and its speed then.
+pub fn run_held(kit: &Kit, t: u32) -> (f32, f32) {
+    let (mut x, mut speed) = (0.0f32, 0.0f32);
+    for f in 0..=t as i64 {
+        if f < 2 {
+            continue;
+        }
+        if f == 2 {
+            speed = kit.dash_speed;
+            continue;
+        }
+        if f > 2 + kit.dash_holds as i64 {
+            speed = held_run_step(kit, speed);
+        }
+        x += speed;
+    }
+    (x, speed)
+}
+
+/// Where a partner dashing or running is in a run held from standing (`run_held`, `Partner::Running`): in its dash, frame `n` of the
+/// dash (from 1, the frame it shows) is the run's frame n + 1 (a dash shows on t = 2); in its run, the frame past the dash whose speed is
+/// nearest `speed` (the dash holds one speed for its first frames, so speed alone can't place it there).
+pub fn run_frame_for(kit: &Kit, speed: f32, dash_frame: Option<u32>) -> u32 {
+    if let Some(n) = dash_frame {
+        return n.max(1) + 1;
+    }
+    let first = 3 + kit.dash_holds;
+    (first..=MAX_RUN + 40).min_by(|&a, &b| (run_held(kit, a).1 - speed).abs().total_cmp(&(run_held(kit, b).1 - speed).abs())).unwrap_or(first)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2213,6 +2248,7 @@ pub fn steps(kit: &Kit, partner: Partner) -> Vec<Step> {
         Partner::Airborne { double_from, .. } => (false, double_from > 0, false),
         Partner::Moving { vx, run_room, .. } => (true, false, run_room > 0.0 && vx.abs() < STANDING_SPEED),
         Partner::Standing { .. } => (true, false, false),
+        Partner::Running { .. } => return vec![Step::Run],
     };
     // A slingshot: turning around anyway (the plan's facing is the other way), it can run the way it faces first.
     let may_sling = match partner {
@@ -2312,6 +2348,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
     let (jumps, from, x, vx, base_y, attack_from, before, stick_from, double_from, double_near) = match partner {
         Partner::Standing { x, y } => (earliest..=earliest + wait, 1, x, 0.0, y, 1, 0, STICK_FROM, 0, 0),
         Partner::Moving { x, y, vx, .. } => (earliest..=earliest + wait, 1, x, vx, y, 1, 0, STICK_FROM, 0, 0),
+        Partner::Running { x, y, .. } => (earliest..=earliest + wait, 1, x, 0.0, y, 1, 0, STICK_FROM, 0, 0),
         Partner::Airborne { x, vx, airborne, base_y, stick_now, attacking_since, double_from, double_near } => {
             if attacking_since.is_some() || airborne + 1 >= last_attack {
                 return None; // committed: nothing left to choose
@@ -2332,7 +2369,13 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
         Partner::Moving { vx, turning, run_room, .. } => {
             (run_room > 0.0 && vx.abs() < STANDING_SPEED, turning, if turning { 1 } else { earliest }, run_room)
         }
+        Partner::Running { run_room, .. } => (true, false, 0, run_room),
         _ => (false, false, 0, 0.0),
+    };
+    // Already running (`Partner::Running`): the run so far, from where a run from standing would have started.
+    let running = match partner {
+        Partner::Running { x, t, .. } => Some((t, x - run_held(kit, t).0)),
+        _ => None,
     };
     let grounded = !matches!(partner, Partner::Airborne { .. });
     let list: Vec<Step> = steps(kit, partner).into_iter().filter(|s| only.map_or(true, |o| o.contains(s))).collect();
@@ -2366,6 +2409,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
     };
     // (jump applied on, frames of run, frames from the stick back to the jump for a slingshot), soonest jump first.
     let mut tries: Vec<(u32, u32, u32)> = match step {
+        Step::Run if running.is_some() => (earliest..=earliest + MAX_RUN).map(|k| (k, k, 0)).collect(),
         Step::Run => (1..=MAX_RUN).map(|run| (run_from + run, run, 0)).collect(),
         Step::Sling => (kit.sling_min_run..=MAX_RUN)
             .flat_map(|run| (1..=SLING_MAX_FLICK).map(move |flick| (1 + run + flick, run, flick)))
@@ -2408,7 +2452,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
         Step::Short => vec![(true, kit.short_hop, vec![0])],
         // A dash back's jump as a short hop too: the turned jump from the dash's first frame (the user, 2026-11-21: "you can input
         // jump during frame 1 of dashback to get a turned jump"), with no room to run, short of the target.
-        Step::Run if back => vec![(false, kit.hop, vec![0]), (true, kit.short_hop, vec![0])],
+        Step::Run if back || running.is_some() => vec![(false, kit.hop, vec![0]), (true, kit.short_hop, vec![0])],
         _ => vec![(false, kit.hop, vec![0])],
     };
     // The kit's own cut rise, for fast falls (which keep the hop's own heights before they show).
@@ -2440,6 +2484,9 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
             let hold = sling == 0 && run > 0 && stick as f32 == lr;
             let (arc_x, arc_vx) = if sling > 0 {
                 sling_takeoff(kit, x, -lr, run, sling)
+            } else if let (Some((t, x0)), true) = (running, run > 0) {
+                // The jump published on offset `run` - 1 from now: frame t + run - 1 of the run from standing.
+                run_takeoff(kit, x0, lr, t + run - 1, false, hold)
             } else if run > 0 {
                 run_takeoff(kit, x, lr, run, back, hold)
             } else {
@@ -2965,6 +3012,24 @@ mod tests {
         let p = plan(&kit(), standing, -1.0, &at(&far, None), 1).unwrap();
         assert!(p.miss.is_none(), "{p:?}");
         assert!(p.plan.run > 0 && p.plan.jump_on == 1 + p.plan.run, "{p:?}");
+    }
+
+    #[test]
+    fn a_running_partner_plans_the_run_on_from_where_it_is() {
+        // A target far along: from standing it runs, then jumps. Five frames into that run, it plans the same run on.
+        let far = vec![(-80.0, 20.0); 90];
+        let standing = Partner::Moving { x: 0.0, y: 0.0, vx: 0.0, turning: false, run_room: f32::MAX };
+        let p = plan(&kit(), standing, -1.0, &at(&far, None), 1).unwrap();
+        assert!(p.miss.is_none() && p.plan.run > 5, "{p:?}");
+        let t = 5;
+        let running = Partner::Running { x: -run_held(&kit(), t).0, y: 0.0, t, run_room: f32::MAX };
+        let shifted: Vec<(f32, f32)> = far.iter().skip(t as usize).copied().collect();
+        let q = plan(&kit(), running, -1.0, &at(&shifted, None), 1).unwrap();
+        assert!(q.miss.is_none(), "{q:?}");
+        // As soon as the run from standing would hit, or sooner: running on it reaches as far, and further.
+        assert!(q.plan.hit_on + t <= p.plan.hit_on, "{p:?} {q:?}");
+        // Its speed puts it at that frame of the run.
+        assert_eq!(run_frame_for(&kit(), 0.0, Some(t - 1)), t);
     }
 
     #[test]
