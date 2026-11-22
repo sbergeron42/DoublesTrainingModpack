@@ -112,7 +112,7 @@ impl<'a> App<'a> {
     pub fn is_return_move_page(&mut self) -> bool {
         self.page == AppPage::TOGGLE
             && self.active_hit_child.is_none()
-            && self.selected_submenu().id == "partner_return_attacks"
+            && self.selected_submenu().id == "partner_return_move"
     }
 
     pub fn new() -> App<'a> {

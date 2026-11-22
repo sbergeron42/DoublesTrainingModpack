@@ -413,7 +413,7 @@ unsafe fn render_toggle_page(app: &mut App, root_pane: &Pane, highlight: bool) {
                 }
 
                 let label = runtime.get(submenu.id).and_then(|d| d.labels.get(row * NX_SUBMENU_COLUMNS + col));
-                let summary = if submenu.id == "partner_return_attacks" {
+                let summary = if submenu.id == "partner_return_move" {
                     training_mod_tui::return_hit_id(toggle.title)
                         .and_then(|id| runtime.get(id))
                         .filter(|d| !d.disabled && d.summary != "Auto")

@@ -43,15 +43,6 @@ fn every_chosen_pair_exists_in_its_kit() {
         let name = words.next().expect("fighter name");
         let text = fs::read_to_string(dir("KIT_DIR").join(format!("{kind}.kit"))).unwrap();
         let kit = FighterKit::parse(&text).unwrap();
-        // The kit parser intentionally drops angled variants. Retain their raw
-        // gbox keys for the data audit, without pretending they are plannable.
-        let raw_ground: Vec<_> = text.lines().filter_map(|line| {
-            let w: Vec<_> = line.split_whitespace().collect();
-            if w.first() != Some(&"gbox") { return None; }
-            let mv = HitMove::parse(w[1])?;
-            let field = |key: &str| w.iter().find_map(|s| s.strip_prefix(key)).unwrap().parse::<u32>().unwrap();
-            Some((mv, field("f="), field("id=")))
-        }).collect();
         fighters += 1;
         for ext in ["hits", "ghits"] {
             let h = read_hits(name, ext);
@@ -60,14 +51,13 @@ fn every_chosen_pair_exists_in_its_kit() {
                 if !n.damage_range(&h).damage_clear { ambiguous += 1; }
                 let chosen = n.chosen(&h);
                 if chosen.is_empty() { empty += 1; println!("EMPTY {name} {:?} {}", n.mv, n.name); }
-                let variant = matches!(n.mv, HitMove::GroundHigh(_) | HitMove::GroundLow(_));
+                let variant = matches!(n.mv, HitMove::Ground(g) if g.angle() != 0);
                 if variant { angled += 1; }
                 for (f, id) in chosen {
                     pairs += 1;
                     let exists = match n.mv {
                         HitMove::Air(a) => kit.boxes.iter().any(|b| b.aerial == a && b.status == ATTACK_AIR_STATUS && (b.hitbox.frame, b.hitbox.id) == (f, id)),
                         HitMove::Ground(g) => kit.ground_boxes.iter().any(|b| b.mv == g && (b.hitbox.frame, b.hitbox.id) == (f, id)),
-                        _ => raw_ground.contains(&(n.mv, f, id)),
                     };
                     if !exists { missing += 1; println!("MISSING {name} {:?} {} frame={f} id={id}", n.mv, n.name); }
                 }
@@ -111,8 +101,8 @@ fn chosen_intersects_windows_excludes_unreachable_and_sorts() {
     assert_eq!(h.window_at(Aerial::Fair, 99).unwrap().index, 0);
     let r = n.damage_range(&h);
     assert_eq!((r.wanted_from, r.wanted_below, r.damage_clear), (0.0, f32::MAX, true));
-    assert_eq!(HitMove::parse("ftilt_hi"), Some(HitMove::GroundHigh(GroundMove::Ftilt)));
-    assert_eq!(HitMove::parse("fsmash_lw"), Some(HitMove::GroundLow(GroundMove::Fsmash)));
+    assert_eq!(HitMove::parse("ftilt_hi"), Some(HitMove::Ground(GroundMove::FtiltHi)));
+    assert_eq!(HitMove::parse("fsmash_lw"), Some(HitMove::Ground(GroundMove::FsmashLw)));
     assert!(Hits::parse("window unknown 0 f=1 boxes=0").is_err());
 }
 

@@ -930,6 +930,11 @@ byteflags! {
         pub FORWARD_SMASH = "Forward Smash",
         pub UP_SMASH = "Up Smash",
         pub DOWN_SMASH = "Down Smash",
+        // The angled forward tilts and smashes (2026-11-22), last so the rest keep their places.
+        pub FTILT_UP = "Forward Tilt Up",
+        pub FTILT_DOWN = "Forward Tilt Down",
+        pub FSMASH_UP = "Forward Smash Up",
+        pub FSMASH_DOWN = "Forward Smash Down",
     }
 }
 

@@ -20,9 +20,13 @@ fn the_built_in_kits_read_their_ground_moves() {
     for kind in [0, 6, 7, 13] {
         let k = kit_of(kind);
         for g in GROUND_MOVES {
-            // Every straight move of these five was captured, and the movement rule had all of them exactly.
-            assert!(k.ground_planned(g), "{} {}: {:?} {:?}", k.name, g.name(), k.ground_check, k.ground_moves);
+            // Every straight move of these five was captured, and the movement rule had all of them exactly. An angled one is
+            // planned wherever the fighter has it (Fox's forward smash doesn't angle: no boxes).
+            let has = k.ground_boxes.iter().any(|b| b.mv == g);
+            assert!(k.ground_planned(g) == (g.angle() == 0 || has), "{} {}: {:?} {:?}", k.name, g.name(), k.ground_check, k.ground_moves);
         }
+        // Mario's and Kirby's forward tilts angle (Fox's and Peach's don't).
+        assert!(matches!(kind, 7 | 13) || k.ground_planned(GroundMove::FtiltHi), "{}", k.name);
         assert!(k.ground_hits_of(GroundMove::Ftilt).count() > 0, "{}", k.name);
     }
     // Zelda's go with her captured kit.

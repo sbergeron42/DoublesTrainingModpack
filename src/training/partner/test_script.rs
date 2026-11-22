@@ -1927,6 +1927,10 @@ fn parse_rep(line: &str) -> Option<ListRep> {
                     "fsmash" => PartnerMove::FORWARD_SMASH,
                     "usmash" => PartnerMove::UP_SMASH,
                     "dsmash" => PartnerMove::DOWN_SMASH,
+                    "ftilt_hi" => PartnerMove::FTILT_UP,
+                    "ftilt_lw" => PartnerMove::FTILT_DOWN,
+                    "fsmash_hi" => PartnerMove::FSMASH_UP,
+                    "fsmash_lw" => PartnerMove::FSMASH_DOWN,
                     _ => return None,
                 }
             }
@@ -2299,7 +2303,7 @@ fn watch_sweep() {
                 menu.partner_reaction = reaction;
                 menu.save_state_slot = slot;
                 if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) {
-                    menu.partner_return_attacks = list_rep(step).map_or(PartnerMove::AUTO, |r| r.moves);
+                    menu.partner_return_move = list_rep(step).map_or(PartnerMove::AUTO, |r| r.moves);
                 }
             }
             if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) {
@@ -2516,7 +2520,7 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         keep_line(format!("K f={} jump={}", frame, menu.partner_jump));
     } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == MOVE_ROW {
         let mut menu = lock_write(&MENU);
-        menu.partner_return_attacks = match menu.partner_return_attacks {
+        menu.partner_return_move = match menu.partner_return_move {
             PartnerMove::AUTO => PartnerMove::FORWARD_AIR,
             PartnerMove::FORWARD_AIR => PartnerMove::BACK_AIR,
             PartnerMove::BACK_AIR => PartnerMove::FAIR_SWEET_SPOT,
@@ -2531,7 +2535,7 @@ fn handle_dpad(p1: &Controller, frame: u32) {
             PartnerMove::FARORES_WIND => PartnerMove::NAYRUS_LOVE,
             _ => PartnerMove::AUTO,
         };
-        keep_line(format!("K f={} move={}", frame, menu.partner_return_attacks));
+        keep_line(format!("K f={} move={}", frame, menu.partner_return_move));
     } else if p1.just_down.dpad_right() && [RETURN_SWEEP, TWO_OPPONENT_SWEEP, SPECIAL_SWEEP].contains(&SCENARIO.load(Relaxed)) {
         SWEEP_TABLE.store(
             match SCENARIO.load(Relaxed) {

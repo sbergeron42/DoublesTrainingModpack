@@ -14,8 +14,6 @@ pub fn move_word(mv: HitMove) -> String {
     match mv {
         HitMove::Air(a) => a.name().into(),
         HitMove::Ground(g) => g.name().into(),
-        HitMove::GroundHigh(g) => format!("{}_hi", g.name()),
-        HitMove::GroundLow(g) => format!("{}_lw", g.name()),
     }
 }
 
@@ -227,7 +225,7 @@ mod tests {
             .is_empty());
         let choices = HitChoices::parse("11 fair Knee\n11 fair Late,Late\n11 ftilt_hi Clean\n");
         assert_eq!(choices.get(11, HitMove::Air(Fair)), ["Late"]);
-        assert_eq!(choices.get(11, HitMove::GroundHigh(Ftilt)), ["Clean"]);
+        assert_eq!(choices.get(11, HitMove::Ground(FtiltHi)), ["Clean"]);
         assert!(choices.get(11, HitMove::Ground(Ftilt)).is_empty());
         assert_eq!(
             HitChoices::parse(&choices.to_string()).to_string(),

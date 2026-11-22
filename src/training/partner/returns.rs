@@ -85,6 +85,14 @@ const STICK: i8 = 127;
 /// button and the stick full.
 const GROUND_TILT_STICK: i8 = 70;
 const GROUND_TILT_Y: i8 = 50;
+/// An angled forward tilt's or smash's stick (`ground_frame`), x along the facing and y up or down, about 30 degrees off level:
+/// past common.prc's `attack_s3_stick_dir_hi` / `attack_s4_stick_dir_hi` (0.28, and `_lw` -0.28) however it's read (the stick's
+/// y 0.30 and 0.50, its sine 0.48 and 0.50), and nearer level than the up and down tilts' and smashes'.
+const ANGLED_TILT_XY: (i8, i8) = (70, 38);
+const ANGLED_SMASH_XY: (i8, i8) = (110, 64);
+/// An angled move's stick stays held from its press to its first box frame: the forward smash reads its angle as it leaves its
+/// start (Mario's and Captain Falcon's, held 4 frames, came out straight; Kirby's, whose start is shorter, angled: PC lane ang1,
+/// 2026-11-22).
 const SMASH: Buttons = Buttons::from_bits_truncate(ATTACK.bits() | Buttons::SMASH.bits());
 // Held through the jump squat, for a full hop: its jump_squat_frame + 3 (6 for the 3 of every fighter but one), at least
 // JUMP_HOLD_FRAMES. Kazuya's squat is 6: let go after 6 frames, he short hops (Switch 1, 2026-11-17).
@@ -554,6 +562,8 @@ struct Rep {
     // The attack status the partner showed after the press (FIGHTER_STATUS_KIND_ATTACK .. ATTACK_HI4), and `attack_seen` its first
     // frame: that the input brought out the planned move, when planned.
     ground_status: i32,
+    // Its motion on that frame (`ground_move_motion`): the angled forward tilts and smashes come out in their own.
+    ground_motion: u64,
     // The menu's hit choice for the move planned with (`with_choice`): each chosen hit's name and damage, for the result. Empty:
     // Auto.
     choice: Vec<super::hit_choice::Chosen>,
@@ -713,6 +723,7 @@ impl Rep {
             ground_plan: None,
             ground_us: 0,
             ground_status: -1,
+            ground_motion: 0,
             choice: Vec::new(),
             after_hits: 0,
         }
@@ -1575,7 +1586,7 @@ pub fn begin() {
         PartnerJump::DOUBLE_JUMP => Jumps::Double,
         _ => Jumps::Auto,
     };
-    let moves = read_with(&MENU, |m| m.partner_return_attacks);
+    let moves = read_with(&MENU, |m| m.partner_return_move);
     if let Ok(mut r) = REP.lock() {
         let (mut path, mut stun) = (core::mem::take(&mut r.path), core::mem::take(&mut r.stun));
         let (mut shapes, scratch) = (core::mem::take(&mut r.shapes), core::mem::take(&mut r.scratch));
@@ -1615,6 +1626,10 @@ fn ground_move_of(moves: PartnerMove) -> Option<GroundMove> {
         PartnerMove::FORWARD_SMASH => Some(GroundMove::Fsmash),
         PartnerMove::UP_SMASH => Some(GroundMove::Usmash),
         PartnerMove::DOWN_SMASH => Some(GroundMove::Dsmash),
+        PartnerMove::FTILT_UP => Some(GroundMove::FtiltHi),
+        PartnerMove::FTILT_DOWN => Some(GroundMove::FtiltLw),
+        PartnerMove::FSMASH_UP => Some(GroundMove::FsmashHi),
+        PartnerMove::FSMASH_DOWN => Some(GroundMove::FsmashLw),
         _ => None,
     }
 }
@@ -3740,7 +3755,7 @@ pub fn detail() -> String {
          fan_hit={} hitlag_read={} hitlag_end={} fan_checks={} fan_last={} early={} early_mode={} fan_us={} fan_plan_us={} fan_err20={:.3} fan_di={} \
          special={} press_on={} second_on={} steer={} age_charge={} special_hit_on={} special_id={} special_damage={:.2} \
          special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} \
-         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} string_taps={} choice={} after_hits={} result={}",
+         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} ground_motion={} string_taps={} choice={} after_hits={} result={}",
         r.planning as i32,
         r.start_x,
         match r.stimulus {
@@ -3912,6 +3927,7 @@ pub fn detail() -> String {
         r.ground_plan.map_or("none".to_string(), |p| ground_plan_text(&p)),
         r.ground_us,
         r.ground_status,
+        ground_motion_name(r.ground_motion),
         if r.string_taps.is_empty() { "-".to_string() } else { r.string_taps.iter().map(|(p, f)| format!("{p}:{f}")).collect::<Vec<_>>().join(",") },
         if r.choice.is_empty() { "-".to_string() } else { r.choice.iter().map(|c| c.name.replace(' ', "_")).collect::<Vec<_>>().join("|") },
         r.after_hits,
@@ -3979,29 +3995,49 @@ fn ground_options(mv: GroundMove, toward: f32) -> Vec<(GroundHit, Option<f32>)> 
 /// Why a ground move makes no plan at all, for the drill's message (the user, 2026-11-20, on MORTALITY: Captain Falcon's jab and
 /// forward tilt said "that move isn't in its kit": they are, the planner leaves them out).
 fn ground_no_move(mv: GroundMove) -> String {
+    // Short, plain lines: the drill's notice squeezes a long one until it can't be read (the user, 2026-11-22, on MORTALITY: Captain
+    // Falcon's up smash showed the planner's own reason, "Up 12-14%: box 3 on frame 22 does as much and isn't one of them"). The
+    // reason in full is in the rep logs (`kit.ground_skipped`).
     let kit = partner_kit();
     let i = GROUND_MOVES.iter().position(|&g| g == mv).unwrap_or(0);
+    let name = ground_move_title(mv);
     if mv == GroundMove::Jab {
         return if read_with(&MENU, |m| m.partner_follow_through) != PartnerFollowThrough::ON {
-            "No return: the jab's first hit only links; turn Follow-through on for its whole string".to_string()
+            "No return: jab needs Follow-through On".to_string()
         } else if kit.jab_string.is_none() {
-            "No return: its jab has no string to follow through".to_string()
+            "No return: this jab has no string".to_string()
         } else {
-            "No return: its jab string can't reach the hit".to_string()
+            "No return: jab string can't reach".to_string()
         };
     }
-    if let Some((_, why)) = kit.ground_skipped.iter().find(|(g, _)| *g == mv) {
-        return format!("No return: its {} can't be planned yet ({why})", mv.name());
+    if kit.ground_skipped.iter().any(|(g, _)| *g == mv) {
+        return format!("No return: {name} not supported yet");
     }
     if kit.ground_air_boxes(mv).is_empty() {
-        return format!("No return: its {} can't hit an opponent in the air", mv.name());
+        return format!("No return: {name} can't hit in the air");
     }
     match (kit.ground_moves[i], kit.ground_check[i]) {
-        (None, _) | (_, None) => format!("No return: its {} has no movement data yet", mv.name()),
-        (_, Some(e)) if e > training_mod_partner::kit::GROUND_CHECK_WITHIN => {
-            format!("No return: its {}'s movement isn't modelled closely enough yet ({e:.1} off)", mv.name())
-        }
-        _ => format!("No return: none of the chosen hits of its {} can be planned", mv.name()),
+        (None, _) | (_, None) => format!("No return: {name} not supported yet"),
+        (_, Some(e)) if e > training_mod_partner::kit::GROUND_CHECK_WITHIN => format!("No return: {name} not supported yet"),
+        _ => format!("No return: chosen {name} hits can't land"),
+    }
+}
+
+/// A ground move's name as the menu has it, in lower case, for the drill's notices.
+fn ground_move_title(mv: GroundMove) -> &'static str {
+    match mv {
+        GroundMove::Jab => "jab",
+        GroundMove::DashAttack => "dash attack",
+        GroundMove::Ftilt => "forward tilt",
+        GroundMove::Utilt => "up tilt",
+        GroundMove::Dtilt => "down tilt",
+        GroundMove::Fsmash => "forward smash",
+        GroundMove::Usmash => "up smash",
+        GroundMove::Dsmash => "down smash",
+        GroundMove::FtiltHi => "forward tilt up",
+        GroundMove::FtiltLw => "forward tilt down",
+        GroundMove::FsmashHi => "forward smash up",
+        GroundMove::FsmashLw => "forward smash down",
     }
 }
 
@@ -4166,6 +4202,11 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         r.attack_seen = Some(now);
         r.ground_status = status;
     }
+    // Its motion, read through the attack: a forward smash's start shows the straight motion whatever the angle (Kirby's angled
+    // smashes logged attack_s4_s on their first frame, PC lane ang1).
+    if r.attack_seen.is_some() && r.hit.is_none() && (*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status) {
+        r.ground_motion = MotionModule::motion_kind(boma);
+    }
     // The jab string's parts can each start a frame or two after the plan has them (`jab_string_press`'s taps): a little slack.
     let slack = if hit.string { JAB_STRING_SLACK } else { 0 };
     if on > press_on + last_box + ATTACK_DONE_AFTER + r.attack_stopped + slack {
@@ -4208,7 +4249,16 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
             GroundMove::Fsmash => pad_xy(SMASH, lr * STICK, 0),
             GroundMove::Usmash => pad_xy(SMASH, 0, STICK),
             GroundMove::Dsmash => pad_xy(SMASH, 0, -STICK),
+            GroundMove::FtiltHi | GroundMove::FtiltLw => {
+                pad_xy(ATTACK, lr * ANGLED_TILT_XY.0, hit.mv.angle() * ANGLED_TILT_XY.1)
+            }
+            GroundMove::FsmashHi | GroundMove::FsmashLw => {
+                pad_xy(SMASH, lr * ANGLED_SMASH_XY.0, hit.mv.angle() * ANGLED_SMASH_XY.1)
+            }
         }
+    } else if hit.mv.angle() != 0 && on > press_on && on <= press_on + r.attack.boxes.iter().map(|b| b.frame).min().unwrap_or(0) {
+        let (x, y) = if hit.mv.kind() == training_mod_partner::plan::GroundKind::Tilt { ANGLED_TILT_XY } else { ANGLED_SMASH_XY };
+        pad_xy(NEUTRAL, lr * x, hit.mv.angle() * y)
     } else if hit.string && on > press_on && jab_string_press(boma, r) {
         // The jab string's next part (follow-through, `kit::JabString::press_on`).
         pad(ATTACK, 0)
@@ -4260,10 +4310,36 @@ fn ground_move_status(mv: GroundMove) -> i32 {
         GroundMove::Ftilt => *FIGHTER_STATUS_KIND_ATTACK_S3,
         GroundMove::Utilt => *FIGHTER_STATUS_KIND_ATTACK_HI3,
         GroundMove::Dtilt => *FIGHTER_STATUS_KIND_ATTACK_LW3,
-        GroundMove::Fsmash => *FIGHTER_STATUS_KIND_ATTACK_S4_START,
+        GroundMove::Fsmash | GroundMove::FsmashHi | GroundMove::FsmashLw => *FIGHTER_STATUS_KIND_ATTACK_S4_START,
         GroundMove::Usmash => *FIGHTER_STATUS_KIND_ATTACK_HI4_START,
         GroundMove::Dsmash => *FIGHTER_STATUS_KIND_ATTACK_LW4_START,
+        GroundMove::FtiltHi | GroundMove::FtiltLw => *FIGHTER_STATUS_KIND_ATTACK_S3,
     }
+}
+
+/// The motion a forward tilt or smash should come out in, by its angle (the others: none checked). A fighter whose move doesn't
+/// angle has no angled boxes, so it's never planned angled.
+fn ground_move_motion(mv: GroundMove) -> Option<u64> {
+    Some(hash40(match mv {
+        GroundMove::Ftilt => "attack_s3_s",
+        GroundMove::FtiltHi => "attack_s3_hi",
+        GroundMove::FtiltLw => "attack_s3_lw",
+        GroundMove::Fsmash => "attack_s4_s",
+        GroundMove::FsmashHi => "attack_s4_hi",
+        GroundMove::FsmashLw => "attack_s4_lw",
+        _ => return None,
+    }))
+}
+
+/// The angled motion's name for the REP line (`ground_motion`): s, hi, lw, or the hash for another.
+fn ground_motion_name(motion: u64) -> String {
+    for (name, word) in [("attack_s3_s", "s3_s"), ("attack_s3_hi", "s3_hi"), ("attack_s3_lw", "s3_lw"), ("attack_s4_s", "s4_s"),
+        ("attack_s4_hi", "s4_hi"), ("attack_s4_lw", "s4_lw")] {
+        if motion == hash40(name) {
+            return word.to_string();
+        }
+    }
+    if motion == 0 { "-".to_string() } else { format!("{motion:#x}") }
 }
 
 /// How a ground return ended: as an aerial's (`outcome`), by the damage it dealt and, for a split hit, the way the target went.
@@ -4304,9 +4380,13 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
             _ => sent_y.map_or(false, |sy| (sy < 0.0) != (hit.sends == Sends::Down)),
         };
     let wrong_move = r.ground_status >= 0 && r.ground_status != ground_move_status(hit.mv);
+    // The forward tilt or smash at another angle than planned (the stick read otherwise).
+    let wrong_angle = r.ground_motion != 0 && ground_move_motion(hit.mv).map_or(false, |m| m != r.ground_motion);
     let (result, message) = if let Some((_, dealt)) = r.hit {
         if wrong_move {
             ("wrong_move", format!("Wrong move: status {} came out, not the {}", r.ground_status, hit.mv.name()))
+        } else if wrong_angle {
+            ("wrong_move", format!("Wrong angle: {} came out, not the {}", ground_motion_name(r.ground_motion), hit.mv.name()))
         } else if (if r.choice.is_empty() {
             // Within a hundredth: Mario's jab 3 (4%) dealt 4.2 fresh, which divides back to 4 or a hair under it (the jab string's
             // first PC-lane run, ft3, 2026-11-22: 2 of 4 jab 3 hits counted another box).

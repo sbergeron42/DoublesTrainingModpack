@@ -189,9 +189,10 @@ impl std::ops::Deref for KitBox {
     }
 }
 
-/// A ground attack (milestone 3): the straight ones, as the ground kit files name them (SSBU Reversing Agent
-/// `.lab/partner/hurtfiles/cast_ground.py`). The angled forward tilts and smashes (`ftilt_hi`, `fsmash_lw` and so on) aren't planned
-/// yet: their lines are passed over.
+/// A ground attack (milestone 3), as the ground kit files name them (SSBU Reversing Agent `.lab/partner/hurtfiles/cast_ground.py`),
+/// the angled forward tilts and smashes (`ftilt_hi`, `fsmash_lw` and so on) too: the same status as the straight move, their own
+/// motion, boxes and root (the user, 2026-11-22: "begin work specifically on angled tilts and smashes"). They come last, so the
+/// straight moves keep their places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroundMove {
     Jab,
@@ -202,9 +203,16 @@ pub enum GroundMove {
     Fsmash,
     Usmash,
     Dsmash,
+    FtiltHi,
+    FtiltLw,
+    FsmashHi,
+    FsmashLw,
 }
 
-pub const GROUND_MOVES: [GroundMove; 8] = [
+/// How many ground moves there are (`GROUND_MOVES`).
+pub const GROUND_MOVE_COUNT: usize = 12;
+
+pub const GROUND_MOVES: [GroundMove; GROUND_MOVE_COUNT] = [
     GroundMove::Jab,
     GroundMove::DashAttack,
     GroundMove::Ftilt,
@@ -213,6 +221,10 @@ pub const GROUND_MOVES: [GroundMove; 8] = [
     GroundMove::Fsmash,
     GroundMove::Usmash,
     GroundMove::Dsmash,
+    GroundMove::FtiltHi,
+    GroundMove::FtiltLw,
+    GroundMove::FsmashHi,
+    GroundMove::FsmashLw,
 ];
 
 impl GroundMove {
@@ -226,6 +238,28 @@ impl GroundMove {
             GroundMove::Fsmash => "fsmash",
             GroundMove::Usmash => "usmash",
             GroundMove::Dsmash => "dsmash",
+            GroundMove::FtiltHi => "ftilt_hi",
+            GroundMove::FtiltLw => "ftilt_lw",
+            GroundMove::FsmashHi => "fsmash_hi",
+            GroundMove::FsmashLw => "fsmash_lw",
+        }
+    }
+
+    /// The straight move an angled one is a version of (itself for the rest).
+    pub fn straight(self) -> GroundMove {
+        match self {
+            GroundMove::FtiltHi | GroundMove::FtiltLw => GroundMove::Ftilt,
+            GroundMove::FsmashHi | GroundMove::FsmashLw => GroundMove::Fsmash,
+            g => g,
+        }
+    }
+
+    /// Which way the stick angles it: 1 up, -1 down, 0 straight (or not an angled move).
+    pub fn angle(self) -> i8 {
+        match self {
+            GroundMove::FtiltHi | GroundMove::FsmashHi => 1,
+            GroundMove::FtiltLw | GroundMove::FsmashLw => -1,
+            _ => 0,
         }
     }
 
@@ -242,8 +276,8 @@ impl GroundMove {
         match self {
             GroundMove::Jab => GroundKind::Jab,
             GroundMove::DashAttack => GroundKind::DashAttack,
-            GroundMove::Ftilt | GroundMove::Utilt | GroundMove::Dtilt => GroundKind::Tilt,
-            GroundMove::Fsmash => GroundKind::ForwardSmash,
+            GroundMove::Ftilt | GroundMove::Utilt | GroundMove::Dtilt | GroundMove::FtiltHi | GroundMove::FtiltLw => GroundKind::Tilt,
+            GroundMove::Fsmash | GroundMove::FsmashHi | GroundMove::FsmashLw => GroundKind::ForwardSmash,
             GroundMove::Usmash => GroundKind::UpSmash,
             GroundMove::Dsmash => GroundKind::DownSmash,
         }
@@ -643,21 +677,22 @@ pub struct FighterKit {
     /// `.lab/partner/hurtfiles/cast_ground.py`), and each move's that can hit a target in the air, in `GROUND_MOVES` order, by frame
     /// then id.
     pub ground_boxes: Vec<GroundBox>,
-    ground_air: [Vec<Hitbox>; 8],
-    ground_holds: [Vec<Hold>; 8],
+    ground_air: [Vec<Hitbox>; GROUND_MOVE_COUNT],
+    ground_holds: [Vec<Hold>; GROUND_MOVE_COUNT],
     /// Its ground moves (`GroundHit`), move by move, then by the way they send and their tier; the boxes no move is made from and
     /// why, with the moves the generator left out (its `skipped` lines); and each split hit's own boxes.
     pub ground_hits: Vec<GroundHit>,
     pub ground_skipped: Vec<(GroundMove, String)>,
     ground_chosen: Vec<(GroundMove, Sends, Vec<(u32, u32)>)>,
     /// Each move's root motion (`groot`), [up, along] by motion frame from 1: empty for none.
-    ground_root: [[Vec<f32>; 2]; 8],
+    ground_root: [[Vec<f32>; 2]; GROUND_MOVE_COUNT],
     /// How each move moves the partner (the `.gatk` lines, SSBU Reversing Agent `.lab/partner/hurtfiles/gm_attack.py`): whether its
     /// motion moves the fighter (`gmotion`, motion_list.bin's move flag), the rule's worst error on its ground captures (`gcheck`,
-    /// none where it wasn't captured), and the up and down smashes' start in frames (`gstart`).
-    pub ground_moves: [Option<bool>; 8],
-    pub ground_check: [Option<f32>; 8],
-    pub ground_start: [u32; 8],
+    /// none where it wasn't captured: an angled move takes its straight move's), and the up and down smashes' start in frames
+    /// (`gstart`).
+    pub ground_moves: [Option<bool>; GROUND_MOVE_COUNT],
+    pub ground_check: [Option<f32>; GROUND_MOVE_COUNT],
+    pub ground_start: [u32; GROUND_MOVE_COUNT],
     /// The jab string's later parts (follow-through, SSBU Reversing Agent docs/PARTNER_FOLLOW_THROUGH.md): jab 2's and jab 3's
     /// boxes (`gbox jab2`, `gbox jab3`), by part (2, 3), each part's frames from its own first.
     pub jab_part_boxes: Vec<(u32, BoxData)>,
@@ -864,7 +899,7 @@ fn parse_box(words: &[&str]) -> Result<KitBox, String> {
     Ok(KitBox { aerial, data: parse_box_data(words)?, status: number(words, "status")? })
 }
 
-/// A `gbox` line's box, or None for a move that isn't planned (an angled one).
+/// A `gbox` line's box, or None for a move that isn't a ground move.
 fn parse_ground_box(words: &[&str]) -> Result<Option<GroundBox>, String> {
     let Some(mv) = words.first().and_then(|m| GroundMove::parse(m)) else { return Ok(None) };
     Ok(Some(GroundBox { mv, data: BoxData { ground: true, ..parse_box_data(words)? } }))
@@ -952,9 +987,9 @@ impl FighterKit {
             ground_skipped: Vec::new(),
             ground_chosen: Vec::new(),
             ground_root: Default::default(),
-            ground_moves: [None; 8],
-            ground_check: [None; 8],
-            ground_start: [0; 8],
+            ground_moves: [None; GROUND_MOVE_COUNT],
+            ground_check: [None; GROUND_MOVE_COUNT],
+            ground_start: [0; GROUND_MOVE_COUNT],
             jab_part_boxes: Vec::new(),
             jab_combo: Vec::new(),
             jab_string: None,
@@ -962,7 +997,7 @@ impl FighterKit {
             air_combo: Vec::new(),
             air_strings: Vec::new(),
         };
-        // `key=value` words of a `gmotion`, `gcheck` or `gstart` line, by ground move (others passed over: the angled moves).
+        // `key=value` words of a `gmotion`, `gcheck` or `gstart` line, by ground move (others passed over).
         let per_move = |r: &[&str], n: usize| -> Result<Vec<(usize, String)>, String> {
             r.iter()
                 .map(|w| w.split_once('=').ok_or_else(|| format!("line {}: {w} isn't key=value", n + 1)))
@@ -1137,6 +1172,13 @@ impl FighterKit {
             kit.air[a.index()] = boxes;
             let air: Vec<&BoxData> = kit.boxes.iter().filter(|b| b.aerial == a && b.in_air()).map(|b| &b.data).collect();
             kit.holds[a.index()] = holds_of(&air);
+        }
+        // The ground captures (`gcheck`) only had the straight forward tilt and smash. An angled one moves by the same rule, from
+        // its own move flag and root (`gmotion`, `groot`): it takes the straight one's check.
+        for g in GROUND_MOVES.into_iter().filter(|g| g.angle() != 0) {
+            if kit.ground_check[g.index()].is_none() {
+                kit.ground_check[g.index()] = kit.ground_check[g.straight().index()];
+            }
         }
         for g in GROUND_MOVES {
             let air: Vec<&BoxData> = kit.ground_boxes.iter().filter(|b| b.mv == g && b.hits_air()).map(|b| &b.data).collect();
@@ -1413,7 +1455,9 @@ impl FighterKit {
             start: self.ground_start[i],
             start_brake: SMASH_START_BRAKE,
             lead,
-            reverses: mv == GroundMove::Ftilt,
+            // The angled forward tilts too: out of the run's turnaround they missed as the up and down tilts' model has it (7 of 7
+            // of Mario's angled up, PC lane ang1, 2026-11-22).
+            reverses: mv.straight() == GroundMove::Ftilt,
         }
     }
 

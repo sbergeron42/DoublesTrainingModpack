@@ -14,25 +14,17 @@
 
 use crate::kit::{Aerial, GroundMove};
 
-/// A move in either hits file. Angled ground moves are data only: the current
-/// kit/planner API skips them. Never alias them to the straight move.
+/// A move in either hits file. The angled ground moves are their own `GroundMove`s (`FtiltHi` and so on), never the straight one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HitMove {
     Air(Aerial),
     Ground(GroundMove),
-    GroundHigh(GroundMove),
-    GroundLow(GroundMove),
 }
 
 impl HitMove {
     pub fn parse(word: &str) -> Option<Self> {
         if let Some(a) = Aerial::parse(word) { return Some(Self::Air(a)); }
-        if let Some(g) = GroundMove::parse(word) { return Some(Self::Ground(g)); }
-        let (base, high) = word.strip_suffix("_hi").map(|s| (s, true))
-            .or_else(|| word.strip_suffix("_lw").map(|s| (s, false)))?;
-        let g = GroundMove::parse(base)?;
-        if !matches!(g, GroundMove::Ftilt | GroundMove::Fsmash) { return None; }
-        Some(if high { Self::GroundHigh(g) } else { Self::GroundLow(g) })
+        GroundMove::parse(word).map(Self::Ground)
     }
 }
 
