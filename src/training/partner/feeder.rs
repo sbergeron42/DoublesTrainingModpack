@@ -431,7 +431,30 @@ fn log_detail() {
 }
 
 /// The rep is over.
+/// Where a release build notes each return rep (`human_log`): the rep log is a test build's only, and a test build reads the D-pad.
+const HUMAN_LOG: &str = "sd:/ultimate/TrainingModpack/partner/reps_human.log";
+/// It stops growing past this: the console's FTP stalls on big files.
+const HUMAN_LOG_MAX: u64 = 1 << 20;
+
+/// One line per finished return rep, in any build (the user, 2026-11-22, on MORTALITY: "none of the ground moves activate, check
+/// logs", and a release build wrote none): the mode, the outcome, its message and the rep's detail (`returns::detail`).
+fn human_log(result: &str, message: &str) {
+    use std::io::Write;
+    if !RETURNING.load(Relaxed) {
+        return;
+    }
+    if std::fs::metadata(HUMAN_LOG).map_or(false, |m| m.len() > HUMAN_LOG_MAX) {
+        return;
+    }
+    let mode = if at_the_hit() { "at_the_hit" } else { "whole_drill" };
+    let text = format!("HUMAN f={} mode={} result={} message=\"{}\" {}\n", frame_counter::ingame_frames(), mode, result, message, returns::detail());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(HUMAN_LOG) {
+        let _ = f.write_all(text.as_bytes());
+    }
+}
+
 fn finish(result: &'static str, message: Option<&str>) {
+    human_log(result, message.unwrap_or(""));
     log_detail();
     rep::end(result);
     REPS_FINISHED.fetch_add(1, Relaxed);
@@ -451,6 +474,7 @@ fn finish(result: &'static str, message: Option<&str>) {
 
 /// At The Hit: an exchange is over. The partner goes back to being a CPU.
 fn finish_watch(result: &'static str, message: &str) {
+    human_log(result, message);
     log_detail();
     rep::end(result);
     REPS_FINISHED.fetch_add(1, Relaxed);
