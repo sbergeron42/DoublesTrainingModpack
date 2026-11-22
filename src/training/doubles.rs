@@ -1633,6 +1633,12 @@ unsafe fn poll_css_team_toggle() {
 /// Team/Solo on the Training character select: what X does (poll_css_team_toggle), and the partner test's automatic
 /// doubles set-up (auto_doubles_css_step). Runs in the draw hook, as the X press does.
 unsafe fn css_toggle_team_mode() {
+    css_toggle_team_mode_with(TEAM_DEFAULT_SLOTS)
+}
+
+/// `css_toggle_team_mode` opening `team_slots` panels when it switches to Team (the partner test's set-up keeps 4: its fights
+/// were planned with player 4 an empty panel).
+unsafe fn css_toggle_team_mode_with(team_slots: u32) {
     {
         let new_val = !TEAM_MODE.load(Ordering::Relaxed);
         TEAM_MODE.store(new_val, Ordering::Relaxed);
@@ -1645,7 +1651,7 @@ unsafe fn css_toggle_team_mode() {
             // Set mode byte and re-invoke the original layout function directly.
             // 0x6 = smash-like (team flags visible), 0xB = training CSS mode.
             let new_mode: u32 = if new_val { 0x6 } else { 0xB };
-            let new_slots: u32 = if new_val { 4 } else { 2 };
+            let new_slots: u32 = if new_val { team_slots } else { 2 };
             // Read the OLD visible slot count before changing anything.
             // css_panel_layout uses the difference between X1 (old count)
             // and scene+0x160 (new count) to tear down / set up slots.
@@ -1658,9 +1664,9 @@ unsafe fn css_toggle_team_mode() {
             type PanelLayoutFn = unsafe extern "C" fn(*mut u8, u32, u32);
             let orig_fn: PanelLayoutFn = core::mem::transmute(orig_addr);
             if new_val {
-                // Expanding to teams: 2→4 slots.
+                // Expanding to teams: 2 -> `team_slots` shown, up to 4 allowed (the game's add button for a 4th).
                 core::ptr::write_volatile(scene_ptr.add(0x160) as *mut u32, new_slots);
-                core::ptr::write_volatile(scene_ptr.add(0x180) as *mut u32, new_slots);
+                core::ptr::write_volatile(scene_ptr.add(0x180) as *mut u32, 4);
                 core::ptr::write_volatile(mode_ptr, new_mode);
                 orig_fn(scene_ptr, old_slots, 1);
                 cache_panel_ptrs(scene_ptr);
@@ -3473,7 +3479,7 @@ pub unsafe fn css_btn_rule_draw(root_pane: &Pane, layout_name: &str) {
     // Deferred CPU level restore: write saved levels to P3/P4 panels after
     // the game's CSS restoration loop has finished resetting them to default.
     if DEFERRED_CPU_LEVEL_RESTORE.swap(false, Ordering::Relaxed) {
-        let saved_count = SAVED_CSS_SLOT_COUNT.load(Ordering::Relaxed);
+        let saved_count = saved_restore_count();
         let text_base = skyline::hooks::getRegionAddress(
             skyline::hooks::Region::Text,
         ) as usize;
@@ -3861,7 +3867,7 @@ unsafe fn auto_doubles_css_step(scene: usize) {
         return;
     }
     if !is_team_mode() {
-        css_toggle_team_mode();
+        css_toggle_team_mode_with(4);
     }
     DEFERRED_P3_TOGGLE.store(true, Ordering::Relaxed);
     debug_log("auto doubles: team mode on; player 3 to become a CPU");
@@ -3957,6 +3963,10 @@ unsafe fn apply_deferred_p4_none(scene_ptr: *mut u8) {
 pub unsafe fn css_scene_update_hook(scene: *mut u8, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
     let result = call_original!(scene, a1, a2, a3, a4);
     if scene as usize == CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed) {
+        let shown = core::ptr::read_volatile(scene.add(0x160) as *const u32);
+        if (1..=8).contains(&shown) {
+            CSS_SHOWN_SLOTS.store(shown as usize, Ordering::Relaxed);
+        }
         apply_deferred_team_battle();
         apply_deferred_p2_toggle(scene);
         #[cfg(feature = "partner_test")]
@@ -4068,6 +4078,23 @@ static CSS_PANEL_PTRS: [AtomicUsize; 8] = [
 /// Saved CSS state for persistence across training ↔ CSS transitions.
 /// Captured during clone_write (training transition), restored on CSS re-entry.
 static SAVED_CSS_SLOT_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// How many panels the Training character select shows (scene+0x160), kept each frame; and as it was when the match started
+/// (2026-11-21, the user: back from a match entered with 3 panels, the character select "always shows a 4th token"). All four
+/// panel objects exist whatever is shown, so `SAVED_CSS_SLOT_COUNT` is always 4: the panels shown come from this instead.
+static CSS_SHOWN_SLOTS: AtomicUsize = AtomicUsize::new(0);
+static SAVED_CSS_SHOWN: AtomicUsize = AtomicUsize::new(0);
+/// Panels shown when Team mode opens with none saved (the user, 2026-11-21: "the default should probably be 3": a team of two
+/// and one opponent; a 4th can still be added).
+const TEAM_DEFAULT_SLOTS: u32 = 3;
+
+/// The entries restored on returning to the character select: those saved, up to the panels shown then.
+fn saved_restore_count() -> usize {
+    let saved = SAVED_CSS_SLOT_COUNT.load(Ordering::Relaxed);
+    match SAVED_CSS_SHOWN.load(Ordering::Relaxed) {
+        0 => saved,
+        shown => saved.min(shown.max(2)),
+    }
+}
 static SAVED_CSS_HASH: [AtomicU64; 4] = [
     AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
 ];
@@ -4143,8 +4170,12 @@ pub unsafe fn css_panel_layout_hook(scene: *mut u8, slot_count: u32, arg2: u32) 
             if TEAM_MODE.load(Ordering::Relaxed) {
                 // Team mode: expand to 4 slots with smash-like layout (0x6).
                 // Use saved slot count from previous session if available.
-                let saved_slots = SAVED_CSS_SLOT_COUNT.load(Ordering::Relaxed) as u32;
-                let actual_slots = visible.max(2).max(saved_slots);
+                // As many as were shown when the last match started; with none saved, `TEAM_DEFAULT_SLOTS`.
+                let _ = visible;
+                let actual_slots = match saved_restore_count() as u32 {
+                    0 => TEAM_DEFAULT_SLOTS,
+                    n => n.clamp(2, 4),
+                };
                 core::ptr::write_volatile(mode_ptr, 0x6);
                 call_original!(scene, actual_slots, arg2);
                 // A new character select: the game's Team Battle is off on it until switched on again.
@@ -4206,7 +4237,7 @@ pub unsafe fn css_restore_loop_hook(ctx: &mut skyline::hooks::InlineCtx) {
         return;
     }
 
-    let saved_count = SAVED_CSS_SLOT_COUNT.load(Ordering::Relaxed);
+    let saved_count = saved_restore_count();
 
     // --- Iteration 0: cache BSS base addresses + pre-write entries 2/3 ---
     if entry_idx == 0 {
@@ -4315,7 +4346,7 @@ pub unsafe fn css_restore_loop_bound_hook(ctx: &mut skyline::hooks::InlineCtx) {
     if !is_training_css_launch(ctx) {
         return;
     }
-    let saved_count = SAVED_CSS_SLOT_COUNT.load(Ordering::Relaxed);
+    let saved_count = saved_restore_count();
     if saved_count > 2 {
         ctx.registers[23].set_x(saved_count.min(4) as u64);
     }
@@ -5098,7 +5129,9 @@ unsafe fn save_css_state_for_reentry() {
         );
     }
     SAVED_CSS_SLOT_COUNT.store(count, Ordering::Relaxed);
-    debug_log(&format!("save_css_state: {} slots saved", count));
+    let shown = if TEAM_MODE.load(Ordering::Relaxed) { CSS_SHOWN_SLOTS.load(Ordering::Relaxed) } else { 0 };
+    SAVED_CSS_SHOWN.store(shown, Ordering::Relaxed);
+    debug_log(&format!("save_css_state: {} slots saved, {} shown", count, shown));
 }
 
 /// "No. of CPUs" for the training menu in team mode, from the CSS slots saved at
