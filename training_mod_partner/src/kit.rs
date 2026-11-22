@@ -476,6 +476,8 @@ pub struct GroundHit {
     pub wanted_below: f32,
     pub dealt_clear: bool,
     pub split: bool,
+    /// The jab's whole string (follow-through, `FighterKit::jab_string`): its last part launches, the earlier parts hold.
+    pub string: bool,
 }
 
 /// One way-and-damage tier of a move's launching boxes: what `tiers` works out, for an aerial's `Hit` or a ground attack's
@@ -653,6 +655,77 @@ pub struct FighterKit {
     pub ground_moves: [Option<bool>; 8],
     pub ground_check: [Option<f32>; 8],
     pub ground_start: [u32; 8],
+    /// The jab string's later parts (follow-through, SSBU Reversing Agent docs/PARTNER_FOLLOW_THROUGH.md): jab 2's and jab 3's
+    /// boxes (`gbox jab2`, `gbox jab3`), by part (2, 3), each part's frames from its own first.
+    pub jab_part_boxes: Vec<(u32, BoxData)>,
+    /// Each jab part's follow-through window (`gcombo`), part 1 first.
+    pub jab_combo: Vec<ComboWindow>,
+    /// The jab string as one move (`work_out_jab_string`), if the fighter has one.
+    pub jab_string: Option<JabString>,
+}
+
+/// The jab string planned as one move (follow-through, SSBU Reversing Agent docs/PARTNER_FOLLOW_THROUGH.md): jab 1's boxes, then each
+/// later part's shifted by the frame it starts on (`starts`, from jab 1's first frame), the last part's boxes the hit and every
+/// earlier part's a hold that launches the target anew (as a "Full" neutral air's first kick, `plan::Move::through`).
+///
+/// A part starts the frame after a press reaches it on or after its window's frame (`ComboWindow::from`), a press before that held
+/// until then; in the rapid jab's window a press brings out the rapid jab instead, so the press for the next part waits for its end
+/// (the PC lane's jab string capture, 2026-11-22: Captain Falcon's jab 2 4 frames after jab 1, jab 3 10 after jab 2 pressed then,
+/// the rapid jab pressed on jab 2's frames 7 to 9; Mario's 4 and 5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct JabString {
+    /// The parts' windows, part 1 first (`FighterKit::jab_combo`), for the mod's presses.
+    pub windows: Vec<ComboWindow>,
+    /// Each later part's first frame, counted from jab 1's (jab 1's first frame is 0): [jab 2, jab 3].
+    pub starts: Vec<u32>,
+    pub boxes: Vec<Hitbox>,
+    pub holds: Vec<Hold>,
+    pub chosen: Vec<(u32, u32)>,
+    pub hit: GroundHit,
+}
+
+impl JabString {
+    /// The part's own frame (from 1) on which the mod presses for the next part: its window's first, or past the rapid jab's window
+    /// (a press reaching a part in it brings out the rapid jab; an earlier press is held until the window opens, so it can't come
+    /// sooner). The press is seen on the part's next frame, and the next part starts on the frame after that.
+    pub fn press_on(w: &ComboWindow) -> u32 {
+        w.rapid.map_or(w.from, |(_, off)| w.from.max(off))
+    }
+}
+
+/// A jab part's follow-through window (a `gcombo` line, from its script's flags): a press from frame `from` of the part (its own
+/// frames from 1) brings out the next part, if it has one (`next`); before `nohit` (0: none) only when the part hit. In the rapid
+/// window (`rapid`, frames on to off) a press can bring out the rapid jab instead.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ComboWindow {
+    pub part: u32,
+    pub next: bool,
+    pub from: u32,
+    pub nohit: u32,
+    pub rapid: Option<(u32, u32)>,
+}
+
+fn parse_combo(words: &[&str]) -> Result<ComboWindow, String> {
+    let part = match words.first().copied() {
+        Some("jab") => 1,
+        Some("jab2") => 2,
+        Some("jab3") => 3,
+        other => return Err(format!("gcombo of {other:?}")),
+    };
+    let rapid = match field(words, "rapid")? {
+        "-" => None,
+        r => {
+            let (a, b) = r.split_once('-').ok_or("rapid= isn't a-b")?;
+            Some((a.parse::<f32>().map_err(|_| "rapid= a")? as u32, b.parse::<f32>().map_err(|_| "rapid= b")? as u32))
+        }
+    };
+    Ok(ComboWindow {
+        part,
+        next: field(words, "next")? != "-",
+        from: number::<f32>(words, "from")? as u32,
+        nohit: number::<f32>(words, "nohit")? as u32,
+        rapid,
+    })
 }
 
 /// A ground move is planned with only if its movement came out within this of every ground capture of it (`FighterKit::ground_check`):
@@ -833,6 +906,9 @@ impl FighterKit {
             ground_moves: [None; 8],
             ground_check: [None; 8],
             ground_start: [0; 8],
+            jab_part_boxes: Vec::new(),
+            jab_combo: Vec::new(),
+            jab_string: None,
         };
         // `key=value` words of a `gmotion`, `gcheck` or `gstart` line, by ground move (others passed over: the angled moves).
         let per_move = |r: &[&str], n: usize| -> Result<Vec<(usize, String)>, String> {
@@ -859,11 +935,17 @@ impl FighterKit {
                     kit.name = rest.first().ok_or("no name")?.to_string();
                     kit.kind = number(rest, "kind")?;
                 }
+                "gbox" if matches!(rest.first().copied(), Some("jab2" | "jab3")) => {
+                    let part = if rest[0] == "jab2" { 2 } else { 3 };
+                    let data = parse_box_data(rest).map_err(|e| format!("line {}: {e}", n + 1))?;
+                    kit.jab_part_boxes.push((part, BoxData { ground: true, ..data }));
+                }
                 "gbox" => {
                     if let Some(b) = parse_ground_box(rest).map_err(|e| format!("line {}: {e}", n + 1))? {
                         kit.ground_boxes.push(b);
                     }
                 }
+                "gcombo" => kit.jab_combo.push(parse_combo(rest).map_err(|e| format!("line {}: {e}", n + 1))?),
                 "groot" => {
                     if let Some(g) = rest.first().and_then(|m| GroundMove::parse(m)) {
                         let up = list_of(rest, "up").map_err(|e| format!("line {}: {e}", n + 1))?;
@@ -1001,6 +1083,7 @@ impl FighterKit {
             kit.ground_holds[g.index()] = holds_of(&air);
         }
         kit.work_out_hits();
+        kit.jab_string = kit.work_out_jab_string();
         Ok(kit)
     }
 
@@ -1062,6 +1145,67 @@ impl FighterKit {
         if mean.abs() < 0.05 { 0.0 } else { mean.signum() }
     }
 
+    /// The jab string (`JabString`), from jab 1's window and the later parts' boxes: none without a jab 2.
+    fn work_out_jab_string(&self) -> Option<JabString> {
+        let window = |part: u32| self.jab_combo.iter().find(|w| w.part == part);
+        let first = window(1).filter(|w| w.next)?;
+        let part_boxes = |part: u32| -> Vec<&BoxData> {
+            if part == 1 {
+                self.ground_boxes.iter().filter(|b| b.mv == GroundMove::Jab && b.hits_air()).map(|b| &b.data).collect()
+            } else {
+                self.jab_part_boxes.iter().filter(|(p, b)| *p == part && b.sit & SIT_AIR != 0).map(|(_, b)| b).collect()
+            }
+        };
+        if part_boxes(1).is_empty() || part_boxes(2).is_empty() {
+            return None;
+        }
+        // The mod presses once a part's own frame reaches its window (`JabString::press_on`), so the next part starts a frame after.
+        let mut starts = vec![JabString::press_on(first) + 1];
+        if let Some(w) = window(2).filter(|w| w.next && !part_boxes(3).is_empty()) {
+            starts.push(starts[0] + JabString::press_on(w) + 1);
+        }
+        let last = starts.len() as u32 + 1;
+        let (mut boxes, mut holds, mut chosen) = (Vec::new(), Vec::new(), Vec::new());
+        let mut damage = (f32::MAX, 0.0f32);
+        let mut ways: Vec<Sends> = Vec::new();
+        for part in 1..=last {
+            let shift = if part == 1 { 0 } else { starts[part as usize - 2] };
+            for b in part_boxes(part) {
+                let hb = Hitbox { frame: b.hitbox.frame + shift, ..b.hitbox };
+                boxes.push(hb);
+                if part == last {
+                    chosen.push((hb.frame, hb.id));
+                    damage = (damage.0.min(hb.damage), damage.1.max(hb.damage));
+                    if let Some(w) = b.sends() {
+                        ways.push(w);
+                    }
+                } else {
+                    holds.push(Hold { frame: hb.frame, id: hb.id, fkb: b.fkb, angle: b.angle, lr: b.lr() });
+                }
+            }
+        }
+        boxes.sort_by_key(|b| (b.frame, b.id));
+        holds.sort_by_key(|h| (h.frame, h.id));
+        chosen.sort_unstable();
+        chosen.dedup();
+        // The way most of the last part's boxes send.
+        let sends = *ways.iter().max_by_key(|w| ways.iter().filter(|x| x == w).count())?;
+        let hit = GroundHit {
+            mv: GroundMove::Jab,
+            sends,
+            tier: 0,
+            tiers: 1,
+            damage,
+            wanted_from: damage.0,
+            wanted_below: f32::MAX,
+            dealt_clear: true,
+            split: false,
+            string: true,
+        };
+        let windows = (1..last).filter_map(|p| window(p).copied()).collect();
+        Some(JabString { windows, starts, boxes, holds, chosen, hit })
+    }
+
     /// The hits of one ground move, by the way they send, then tier.
     pub fn ground_hits_of(&self, mv: GroundMove) -> impl Iterator<Item = &GroundHit> {
         self.ground_hits.iter().filter(move |h| h.mv == mv)
@@ -1078,6 +1222,20 @@ impl FighterKit {
     /// The planner's move for a ground hit: its boxes, the range it wants, its root motion and holds.
     pub fn ground_attack(&self, hit: &GroundHit) -> Move<'_> {
         let [up, along] = &self.ground_root[hit.mv.index()];
+        if let (true, Some(s)) = (hit.string, &self.jab_string) {
+            return Move {
+                boxes: &s.boxes,
+                wanted_from: hit.wanted_from,
+                wanted_below: hit.wanted_below,
+                sends: hit.sends,
+                root_up: up,
+                root_along: along,
+                holds: &s.holds,
+                chosen: &s.chosen,
+                through: true,
+                then_clear: false,
+            };
+        }
         Move {
             boxes: self.ground_air_boxes(hit.mv),
             wanted_from: hit.wanted_from,
@@ -1194,6 +1352,7 @@ impl FighterKit {
                 wanted_below: t.wanted_below,
                 dealt_clear: t.dealt_clear,
                 split: t.split,
+                string: false,
             }));
             self.ground_skipped.extend(skipped.into_iter().map(|why| (g, why)));
             self.ground_chosen.extend(chosen.into_iter().map(|(way, own)| (g, way, own)));
@@ -1331,6 +1490,32 @@ double_jump shows=2 status=12 2 3.5 5.5 7.25 8.75 10 11 11.75 12.25 12.5 12.5
         assert_eq!(b(SendMode::Pos, 75), Some(Sends::Up));
         assert_eq!(b(SendMode::Forward, 280), Some(Sends::Down));
         assert_eq!(b(SendMode::Lr, 45), None);
+    }
+
+    #[test]
+    fn the_jab_string_shifts_each_part_by_when_it_starts_and_wants_the_last() {
+        // Captain Falcon's (cast_ground.py, 2026-11-22): jab 1 on frame 3, jab 2 on 5, jab 3 on 6; jab 2 pressed from frame 4 of jab 1,
+        // jab 3 from 7 of jab 2 but past the rapid jab's window (7 to 10).
+        let b = |mv: &str, f: u32, id: u32, dmg: f32, bkb: u32| {
+            format!("gbox {mv} f={f} mf={} id={id} x=10 y=10 to=0,0 z=0,0 r=3 dmg={dmg} ang=361 kbg=25 fkb=0 bkb={bkb} send=forward sit=0x3\n", f - 1)
+        };
+        let text = format!(
+            "{TINY}\n{}{}{}{}gcombo jab next=jab2 from=4 nohit=0 rapid=-\ngcombo jab2 next=jab3 from=7 nohit=0 rapid=7-10\n",
+            b("jab", 3, 0, 1.5, 20), b("jab2", 5, 0, 1.5, 20), b("jab3", 6, 0, 5.0, 70), b("jab3", 6, 1, 5.0, 70)
+        );
+        let k = FighterKit::parse(&text).unwrap();
+        let s = k.jab_string.as_ref().expect("a jab string");
+        assert_eq!(s.starts, [5, 16]);
+        assert_eq!(s.boxes.iter().map(|b| b.frame).collect::<Vec<_>>(), [3, 10, 22, 22]);
+        assert_eq!(s.holds.iter().map(|h| h.frame).collect::<Vec<_>>(), [3, 10]);
+        assert_eq!(s.chosen, [(22, 0), (22, 1)]);
+        assert!(s.hit.string && s.hit.sends == Sends::Ahead && s.hit.damage == (5.0, 5.0));
+        let m = k.ground_attack(&s.hit);
+        assert!(m.through && m.boxes.len() == 4);
+        // Without jab 3, the string ends with jab 2 (Fox's: jab 2 leads into the rapid jab).
+        let text = format!("{TINY}\n{}{}gcombo jab next=jab2 from=4 nohit=0 rapid=-\n", b("jab", 3, 0, 1.5, 20), b("jab2", 5, 0, 1.5, 20));
+        let k = FighterKit::parse(&text).unwrap();
+        assert_eq!(k.jab_string.unwrap().starts, [5]);
     }
 
     #[test]

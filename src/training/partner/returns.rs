@@ -112,6 +112,12 @@ const NO_STIMULUS_FRAMES: u32 = 240;
 const SENT_WAIT_FRAMES: u32 = 30;
 // After the move's last active frame (the forward air's 10th, the down air's 24th), room for the hit to show.
 const ATTACK_DONE_AFTER: u32 = 3;
+/// How close a dealt damage, unscaled, may come to a ground hit's range edge and count as in it (`ground_outcome`).
+const DEALT_WITHIN: f32 = 0.01;
+/// Frames between taps for a jab string's next part while it hasn't come out (`jab_string_press`).
+const JAB_STRING_RETAP: u32 = 5;
+/// Frames more a jab string's rep runs before its outcome (`ground_frame`).
+const JAB_STRING_SLACK: u32 = 8;
 const MAX_FRAMES: u32 = 420;
 // At The Hit, a plan that says no is tried again this many frames later: the partner's AI may have moved it into reach.
 const PLAN_EVERY: u32 = 3;
@@ -520,6 +526,12 @@ struct Rep {
     multi_hits: u32,
     // Frames the partner spent in hitlag since her aerial started: a multi-hit's holds put its last hit that much later.
     attack_stopped: u32,
+    /// The jab string's parts pressed for so far (follow-through, `jab_string_press`): the last part pressed from.
+    string_pressed: u32,
+    /// Frames `jab_string_press` has run in a window (it taps on every other one), and each tap's part and the part's frame, for
+    /// the log (`string_taps`).
+    string_last_tap: u32,
+    string_taps: Vec<(u32, u32)>,
     floor: (f32, f32),
     // Auto: how long planning its specials took.
     special_us: u32,
@@ -686,6 +698,9 @@ impl Rep {
             special_plan: None,
             multi_hits: 0,
             attack_stopped: 0,
+            string_pressed: 0,
+            string_last_tap: 0,
+            string_taps: Vec::new(),
             floor: (0.0, 0.0),
             special_us: 0,
             over_air: false,
@@ -2861,6 +2876,13 @@ fn chosen_slice(pairs: Vec<(u32, u32)>) -> &'static [(u32, u32)] {
 /// option's wanted boxes (its way and damage tiers), only the chosen hits' (`hit_choice::chosen_boxes`). An option with none of
 /// them wants nothing: it makes no plan, and the options leave it out (`first_frame`). Nothing chosen (Auto): the option as it
 /// was. Also each chosen hit's name and damage, for the result.
+/// A ground hit's attack with the hit-choice menu's choices, except the jab string's (follow-through): the menu's jab choices are
+/// jab 1's boxes, which the string plans through as holds.
+fn ground_with_choice(hit: &GroundHit) -> (Move<'static>, Vec<super::hit_choice::Chosen>) {
+    let attack = partner_kit().ground_attack(hit);
+    if hit.string { (attack, Vec::new()) } else { with_choice(attack, HitMove::Ground(hit.mv)) }
+}
+
 fn with_choice(attack: Move<'static>, mv: HitMove) -> (Move<'static>, Vec<super::hit_choice::Chosen>) {
     let Some((pairs, named)) = super::hit_choice::chosen_boxes(PARTNER_KIND.load(Relaxed), mv) else {
         return (attack, Vec::new());
@@ -3636,7 +3658,7 @@ pub fn detail() -> String {
          fan_hit={} hitlag_read={} hitlag_end={} fan_checks={} fan_last={} early={} early_mode={} fan_us={} fan_plan_us={} fan_err20={:.3} fan_di={} \
          special={} press_on={} second_on={} steer={} age_charge={} special_hit_on={} special_id={} special_damage={:.2} \
          special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} \
-         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} choice={} after_hits={} result={}",
+         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} string_taps={} choice={} after_hits={} result={}",
         r.planning as i32,
         r.start_x,
         match r.stimulus {
@@ -3808,6 +3830,7 @@ pub fn detail() -> String {
         r.ground_plan.map_or("none".to_string(), |p| ground_plan_text(&p)),
         r.ground_us,
         r.ground_status,
+        if r.string_taps.is_empty() { "-".to_string() } else { r.string_taps.iter().map(|(p, f)| format!("{p}:{f}")).collect::<Vec<_>>().join(",") },
         if r.choice.is_empty() { "-".to_string() } else { r.choice.iter().map(|c| c.name.replace(' ', "_")).collect::<Vec<_>>().join("|") },
         r.after_hits,
         r.result,
@@ -3830,6 +3853,17 @@ fn ground_options(mv: GroundMove, toward: f32) -> Vec<(GroundHit, Option<f32>)> 
     let kit = partner_kit();
     if !kit.ground_planned(mv) {
         return Vec::new();
+    }
+    // Follow-through on (the Partner tab's row, SSBU Reversing Agent docs/PARTNER_FOLLOW_THROUGH.md): the jab is its whole string,
+    // launching with its last part (`kit::JabString`).
+    if mv == GroundMove::Jab && read_with(&MENU, |m| m.partner_follow_through) == PartnerFollowThrough::ON {
+        let Some(s) = &kit.jab_string else { return Vec::new() };
+        let faces = match s.hit.sends {
+            Sends::Ahead => Some(toward),
+            Sends::Behind => Some(-toward),
+            _ => None,
+        };
+        return vec![(s.hit, faces)];
     }
     let mut ways: Vec<Sends> = Vec::new();
     for h in kit.ground_hits_of(mv) {
@@ -3866,7 +3900,13 @@ fn ground_no_move(mv: GroundMove) -> String {
     let kit = partner_kit();
     let i = GROUND_MOVES.iter().position(|&g| g == mv).unwrap_or(0);
     if mv == GroundMove::Jab {
-        return "No return: the jab isn't planned yet (its first hit only links)".to_string();
+        return if read_with(&MENU, |m| m.partner_follow_through) != PartnerFollowThrough::ON {
+            "No return: the jab's first hit only links; turn Follow-through on for its whole string".to_string()
+        } else if kit.jab_string.is_none() {
+            "No return: its jab has no string to follow through".to_string()
+        } else {
+            "No return: its jab string can't reach the hit".to_string()
+        };
     }
     if let Some((_, why)) = kit.ground_skipped.iter().find(|(g, _)| *g == mv) {
         return format!("No return: its {} can't be planned yet ({why})", mv.name());
@@ -3965,7 +4005,7 @@ unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     for &(hit, faces) in &options {
         let motion = partner_kit().ground_motion(mv);
         let p = {
-            let kit = Kit { attack: with_choice(partner_kit().ground_attack(&hit), HitMove::Ground(mv)).0, jostle: NO_JOSTLE, ..base_kit() };
+            let kit = Kit { attack: ground_with_choice(&hit).0, jostle: NO_JOSTLE, ..base_kit() };
             plan_ground(&kit, &motion, x, y, lr, room, runs, faces, &r.target_from(now), 1)
         };
         if lands(&p).map_or(false, |m| m >= THIN_MARGIN) {
@@ -4007,7 +4047,7 @@ unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     };
     r.ground_hit = Some(hit);
     r.ground_plan = Some(planned.plan);
-    (r.attack, r.choice) = with_choice(partner_kit().ground_attack(&hit), HitMove::Ground(hit.mv));
+    (r.attack, r.choice) = ground_with_choice(&hit);
     r.plan_miss = None;
     r.plan_frame = now;
     r.start_vx = vx;
@@ -4044,7 +4084,9 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         r.attack_seen = Some(now);
         r.ground_status = status;
     }
-    if on > press_on + last_box + ATTACK_DONE_AFTER + r.attack_stopped {
+    // The jab string's parts can each start a frame or two after the plan has them (`jab_string_press`'s taps): a little slack.
+    let slack = if hit.string { JAB_STRING_SLACK } else { 0 };
+    if on > press_on + last_box + ATTACK_DONE_AFTER + r.attack_stopped + slack {
         partner::publish(MappedInputs::empty(), None);
         return Some(outcome(r));
     }
@@ -4085,6 +4127,9 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
             GroundMove::Usmash => pad_xy(SMASH, 0, STICK),
             GroundMove::Dsmash => pad_xy(SMASH, 0, -STICK),
         }
+    } else if hit.string && on > press_on && jab_string_press(boma, r) {
+        // The jab string's next part (follow-through, `kit::JabString::press_on`).
+        pad(ATTACK, 0)
     } else if lead > 0 && !p.turn_run && on + lead >= press_on && on < press_on {
         // The down tilt's crouch (not out of the run's turnaround: the stick is flicked there, and the capture's down tilt pressed on
         // the turnaround's frame 2 came out with no crouch first).
@@ -4094,6 +4139,33 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     };
     publish(input, None, r, now);
     None
+}
+
+/// Whether to press for the jab string's next part now: once per part, when the part's own frame (its motion's, which stops in
+/// hitstop as the plan's clock doesn't: pressed by the plan's clock, Captain Falcon's jab 3 never came out on the PC lane, ft1,
+/// 2026-11-22) reaches its window (`kit::JabString::press_on`).
+fn jab_string_press(boma: *mut BattleObjectModuleAccessor, r: &mut Rep) -> bool {
+    let Some(s) = &partner_kit().jab_string else { return false };
+    let motion = unsafe { MotionModule::motion_kind(boma) };
+    let part = if motion == hash40("attack_11") { 1 } else if motion == hash40("attack_12") { 2 } else { return false };
+    let Some(w) = s.windows.iter().find(|w| w.part == part) else { return false };
+    let frame = unsafe { MotionModule::frame(boma) } as u32 + 1;
+    if frame < training_mod_partner::kit::JabString::press_on(w) {
+        return false;
+    }
+    // Tapped once, and again every `JAB_STRING_RETAP` frames while the part hasn't changed (one press didn't always take: Mario's
+    // jab 3 came out in 1 of 6 reps on the PC lane, ft2; a tap every other frame put a second one into Captain Falcon's jab 2,
+    // which brought out the rapid jab, ft3, 2026-11-22).
+    let since = if r.string_pressed == part { r.string_last_tap.wrapping_add(1) } else { JAB_STRING_RETAP };
+    r.string_pressed = part;
+    r.string_last_tap = since;
+    if since >= JAB_STRING_RETAP {
+        r.string_last_tap = 0;
+        r.string_taps.push((part, frame));
+        true
+    } else {
+        false
+    }
 }
 
 /// The status a ground move's attack starts in: the first attack status `ground_frame` sees (`Rep::ground_status`). The sweep's
@@ -4154,7 +4226,9 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
         if wrong_move {
             ("wrong_move", format!("Wrong move: status {} came out, not the {}", r.ground_status, hit.mv.name()))
         } else if (if r.choice.is_empty() {
-            dealt / FRESH_DAMAGE < r.attack.wanted_from || dealt / FRESH_DAMAGE >= r.attack.wanted_below
+            // Within a hundredth: Mario's jab 3 (4%) dealt 4.2 fresh, which divides back to 4 or a hair under it (the jab string's
+            // first PC-lane run, ft3, 2026-11-22: 2 of 4 jab 3 hits counted another box).
+            dealt / FRESH_DAMAGE < r.attack.wanted_from - DEALT_WITHIN || dealt / FRESH_DAMAGE >= r.attack.wanted_below - DEALT_WITHIN
         } else {
             chosen_landed(&r.choice, dealt, false, r.hit.and_then(|(frame, _)| hit_attack_frame(r, frame)), r.multi_hits).is_none()
         }) || wrong_way_sent

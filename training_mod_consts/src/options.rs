@@ -895,6 +895,18 @@ byteflags! {
 
 impl_submenutrait!(PartnerFastFall);
 
+// Follow-through (2026-11-22, the user: "a follow-through toggle (e.g. if there's a followup where you press A to get another
+// different hit like Sora Nair1 into Nair2, or falcon gentleman)"): whether the partner presses again in a move's follow-up window
+// (SSBU Reversing Agent docs/PARTNER_FOLLOW_THROUGH.md).
+byteflags! {
+    pub struct PartnerFollowThrough {
+        pub OFF = "Off",
+        pub ON = "On",
+    }
+}
+
+impl_submenutrait!(PartnerFollowThrough);
+
 byteflags! {
     pub struct PartnerMove {
         pub AUTO = "Auto",

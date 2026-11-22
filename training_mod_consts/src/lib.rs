@@ -122,6 +122,8 @@ pub struct TrainingModpackMenu {
     // Added 2026-11-20 as partner_fast_fall (Auto/Always); Auto/Yes/No under its own key since 2026-11-21: a settings file
     // without it loads with Auto (serde(default)).
     pub partner_ff_use: PartnerFastFall,
+    // Added 2026-11-22 under its own key: a settings file without it loads with Off (serde(default)).
+    pub partner_follow_through: PartnerFollowThrough,
     #[serde(default)]
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
 }
@@ -267,6 +269,7 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_jump: PartnerJump::AUTO,
     partner_return_attacks: PartnerMove::AUTO,
     partner_ff_use: PartnerFastFall::AUTO,
+    partner_follow_through: PartnerFollowThrough::OFF,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
 };
 
@@ -1222,6 +1225,14 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         "Fast Fall",
         "partner_ff_use",
         "Fast Fall (Return): Whether the partner fast falls, with whichever jump Return Jump allows.\nAuto: when that reaches the hit sooner or surer. Yes: whenever its jump can fast fall, and without one only\nwhen no fast fall reaches. No: never.",
+        ToggleSingle,
+        false,
+    ));
+    partner_tab_submenus.push(PartnerFollowThrough::to_submenu(
+        "Follow-through",
+        "partner_follow_through",
+        "Follow-through (Return): Whether the partner presses again for a move's follow-up. On: the jab is its whole string
+(Captain Falcon's jab 1, 2, 3), launching with the last part. Off: only the first part (the jab isn't planned).",
         ToggleSingle,
         false,
     ));
