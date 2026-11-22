@@ -2925,6 +2925,17 @@ fn with_choice(attack: Move<'static>, mv: HitMove) -> (Move<'static>, Vec<super:
     keep.sort_unstable();
     keep.dedup();
     if keep.is_empty() {
+        // A ground move's Hit 1 (Captain Falcon's up smash: its early boxes, which its late hit plans through as holds, `kit::late_hit`):
+        // those boxes wanted, any damage, no holds; whatever lands after it no longer matters (the user, 2026-11-22: "the hit1/2/full").
+        if matches!(mv, HitMove::Ground(_)) {
+            let mut own: Vec<(u32, u32)> =
+                attack.boxes.iter().map(|b| (b.frame, b.id)).filter(|p| pairs.binary_search(p).is_ok() && !early.contains(p)).collect();
+            own.sort_unstable();
+            own.dedup();
+            if !own.is_empty() {
+                return (Move { wanted_from: 0.0, wanted_below: f32::MAX, chosen: chosen_slice(own), holds: &[], through: false, then_clear: false, ..attack }, named);
+            }
+        }
         return (Move { wanted_from: f32::MAX, wanted_below: f32::MAX, chosen: &[], ..attack }, named);
     }
     let full = named.iter().any(|c| !c.full_early.is_empty() && c.pairs.iter().any(|p| keep.contains(p)));
@@ -2932,6 +2943,10 @@ fn with_choice(attack: Move<'static>, mv: HitMove) -> (Move<'static>, Vec<super:
         let last = keep.iter().map(|p| p.0).max().unwrap_or(0);
         let then_clear = attack.holds.is_empty() && attack.boxes.iter().any(|b| b.frame > last);
         let holds = if then_clear { full_holds(mv, attack.holds, &keep) } else { attack.holds };
+        // A ground hit chosen to land alone (Captain Falcon's up smash Hit 2): its earlier boxes are other hits to keep clear of, not
+        // holds to come through (planned through them, Hit 1 landed first in 20 of 32 reps: PC lane us5, 2026-11-22).
+        let alone = matches!(mv, HitMove::Ground(_)) && named.iter().all(|c| !c.windows.is_empty());
+        let holds = if alone { &[][..] } else { holds };
         return (Move { chosen: chosen_slice(keep), holds, then_clear, ..attack }, named);
     }
     let holds = full_holds(mv, attack.holds, &early);
@@ -4241,7 +4256,7 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     // tilt, which is pressed on `press` - 2 (`plan::TURN_RUN_PRESS`).
     let turn_pressed = p.start_on + p.press + TURN_RUN_PRESS - TURN_RUN_FRAMES;
     let flicked = p.turn_run && t >= p.hold as i64 && on < turn_pressed;
-    let press_on = if p.turn_run { turn_pressed } else { press_on };
+    let press_on = if p.turn_run && !p.jc { turn_pressed } else { press_on };
     // A turned plan (`GroundPlan::turns`) dashes against the facing its attack has.
     let stick_x = if flicked {
         lr * STICK

@@ -1275,6 +1275,9 @@ pub const JC_SQUAT: u32 = 2;
 /// Out of a dash (not a dash back), the jump turned against it keeps this share of the dash's speed: Fox 2.09 -> 1.400, Captain Falcon
 /// 1.98 -> 1.327, Mario 1.936 -> 1.297 (jc4).
 pub const JC_TURN_KEEP: f32 = 0.67;
+/// A jump-canceled up smash out of a run's turnaround moves by the turnaround's table (`Kit::turn_run`) for this many frames: the
+/// turnaround's one, the jump squat's two and the up smash's first.
+pub const JC_RUN_FRAMES: usize = 4;
 
 /// Where a jump-canceled up smash turned against its dash has the partner on the up smash's first frame, and how it moves on
 /// (`ground_attack_path`'s x1, v1 along `way`, and motion), from the dash's last frame at `x0` moving `v0` (jc4, Fox, Captain Falcon,
@@ -1626,6 +1629,26 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 let (x1, v1, mm) = jc_slide(kit, m, held.x, held.speed, way, back);
                 if inside(x1) {
                     attack(GroundPlan { hold: t, press: t + JC_SQUAT, lr: -way, turns: true, jc: true, ..dashed }, x1, way * v1, &mm);
+                }
+            }
+        }
+        // Out of a run (`turn_run` and `jc` both): the stick flicked against the run on its frame `hold` (one frame of the run's
+        // turnaround), the jump on `hold` + 1, the up smash on `hold` + 2. Until the up smash's first frame the partner moves as the
+        // run's turnaround does (`Kit::turn_run`): Mario's capture 1.6062, 1.7822, 1.6802, 1.5782 (his table's frames 1 to 4), then the
+        // start's double brake (jc4; Captain Falcon's alike where nothing pushed him).
+        let jc_table = kit.turn_run;
+        if m.kind == GroundKind::UpSmash && jc_table.len() > JC_RUN_FRAMES && faces_ok(-way) {
+            let path = ground_path(kit, x, way, back, GROUND_MAX_HOLD + 2, GROUND_MAX_HOLD + 3);
+            for hold in 1..=GROUND_MAX_HOLD {
+                let last = path[hold as usize + 1];
+                if last.state != Ground::Run || !inside(last.x) {
+                    continue;
+                }
+                let off = last.speed - jc_table[0];
+                let gx = last.x + way * jc_table[1..=JC_RUN_FRAMES].iter().map(|d| d + off).sum::<f32>();
+                let v1 = (jc_table[JC_RUN_FRAMES] + off).max(0.0);
+                if inside(gx) {
+                    attack(GroundPlan { hold, press: hold + JC_SQUAT + 1, lr: -way, turns: true, turn_run: true, jc: true, ..dashed }, gx, way * v1, m);
                 }
             }
         }
