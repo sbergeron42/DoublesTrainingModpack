@@ -614,6 +614,9 @@ pub struct FighterKit {
     pub walk: Vec<f32>,
     pub run_hold: f32,
     pub run_lerp: f32,
+    /// The move line's `turn_run` (`plan::Kit::turn_run`): the run's speed, then its turnaround's frames.
+    pub turn_run: Vec<f32>,
+    pub turn_run_f: Vec<f32>,
     /// `plan::DoubleAnim`, from the move line: `double_up`, `double_along` and `double_root` (forward; `_back` for the back one,
     /// comma separated), `double_lift=1` and `double_air_vy` (SSBU Reversing Agent `.lab/partner/hurtfiles/gen_jumps.py`).
     pub double_up: [Vec<f32>; 2],
@@ -810,6 +813,8 @@ impl FighterKit {
             walk: Vec::new(),
             run_hold: 0.0,
             run_lerp: 0.0,
+            turn_run: Vec::new(),
+            turn_run_f: Vec::new(),
             double_up: Default::default(),
             double_along: Default::default(),
             double_root: Default::default(),
@@ -934,6 +939,8 @@ impl FighterKit {
                     kit.walk = list("walk")?;
                     kit.run_hold = number::<f32>(rest, "run_hold").unwrap_or(0.0);
                     kit.run_lerp = number::<f32>(rest, "run_lerp").unwrap_or(0.0);
+                    kit.turn_run = list("turn_run")?;
+                    kit.turn_run_f = list("turn_run_f")?;
                     kit.double_up = [list("double_up")?, list("double_up_back")?];
                     kit.double_along = [list("double_along")?, list("double_along_back")?];
                     kit.double_root = [list("double_root")?, list("double_root_back")?];
@@ -1131,6 +1138,8 @@ impl FighterKit {
                 run_start: &self.run_start,
                 run_hold: self.run_hold,
                 run_lerp: self.run_lerp,
+                turn_run: &self.turn_run,
+                turn_run_f: &self.turn_run_f,
                 walk: if self.walk.is_empty() { rest.walk } else { &self.walk },
                 double_anim: DoubleAnim {
                     up: [&self.double_up[0], &self.double_up[1]],

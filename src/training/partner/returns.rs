@@ -53,7 +53,7 @@ use training_mod_partner::plan::{plan_run_at, MAX_RUN, FastFall,
 use training_mod_partner::kit::{generated_kit_file, ground_kit_file, kit_file, Aerial, FighterKit, GroundHit, GroundMove, Hit, AERIALS, FRESH_DAMAGE, GROUND_MOVES, KIT_SD, SHORT_HOP_DAMAGE};
 use training_mod_partner::hits::HitMove;
 use training_mod_partner::knockback::{hitlag_keep, launch_at_hitlag_end, Target as KbTarget};
-use training_mod_partner::plan::{ground_path, ground_walk_path, run_frame_for, Ground};
+use training_mod_partner::plan::{ground_path, ground_walk_path, run_frame_for, Ground, TURN_RUN_FRAMES, TURN_RUN_PRESS};
 use training_mod_partner::prepos::{predict_hit, Scene as PreScene};
 use training_mod_partner::knockback::{hitlag_end_from_hit, DI_FAN};
 use training_mod_partner::predict::{predict, Contact, Point};
@@ -3814,12 +3814,12 @@ pub fn detail() -> String {
     )
 }
 
-/// A ground plan for the log: start_on,dash,back,hold,press,lr,hit_on,hit_frame,margin,robust,deep.
+/// A ground plan for the log: start_on,dash,back,hold,press,lr,hit_on,hit_frame,margin,robust,deep,walk,turns,turn_run.
 fn ground_plan_text(p: &GroundPlan) -> String {
     format!(
-        "{},{},{},{},{},{},{},{},{:.3},{},{},{},{}",
+        "{},{},{},{},{},{},{},{},{:.3},{},{},{},{},{}",
         p.start_on, p.dash as u8, p.back as u8, p.hold, p.press, p.lr, p.hit_on, p.hit_frame, p.margin, p.robust as u8, p.deep as u8,
-        p.walk as u8, p.turns as u8
+        p.walk as u8, p.turns as u8, p.turn_run as u8
     )
 }
 
@@ -4054,8 +4054,15 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     let dashing = p.dash && t >= 0 && t < p.hold as i64;
     // A walk's stick: just under the dash's for its first frames, then full (`plan::WALK_FIRST_STICK`).
     let walking = p.walk && t >= 0 && t < p.hold as i64;
+    // Out of the run's turnaround (`GroundPlan::turn_run`): the stick flicked to the attack's facing for the 2 frames before the
+    // tilt, which is pressed on `press` - 2 (`plan::TURN_RUN_PRESS`).
+    let turn_pressed = p.start_on + p.press + TURN_RUN_PRESS - TURN_RUN_FRAMES;
+    let flicked = p.turn_run && t >= p.hold as i64 && on < turn_pressed;
+    let press_on = if p.turn_run { turn_pressed } else { press_on };
     // A turned plan (`GroundPlan::turns`) dashes against the facing its attack has.
-    let stick_x = if dashing {
+    let stick_x = if flicked {
+        lr * STICK
+    } else if dashing {
         if p.turns { -lr * STICK } else { lr * STICK }
     } else if walking {
         lr * if t < WALK_FULL_ON as i64 { WALK_FIRST_STICK } else { STICK }
@@ -4074,8 +4081,9 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
             GroundMove::Usmash => pad_xy(SMASH, 0, STICK),
             GroundMove::Dsmash => pad_xy(SMASH, 0, -STICK),
         }
-    } else if lead > 0 && on + lead >= press_on && on < press_on {
-        // The down tilt's crouch.
+    } else if lead > 0 && !p.turn_run && on + lead >= press_on && on < press_on {
+        // The down tilt's crouch (not out of the run's turnaround: the stick is flicked there, and the capture's down tilt pressed on
+        // the turnaround's frame 2 came out with no crouch first).
         pad_xy(NEUTRAL, 0, -GROUND_TILT_Y)
     } else {
         pad(NEUTRAL, stick_x)

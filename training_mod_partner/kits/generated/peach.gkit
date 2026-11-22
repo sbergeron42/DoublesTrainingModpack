@@ -1,6 +1,6 @@
 # Peach's ground attacks for the practice partner's planner (milestone 3), worked out from the game's files by SSBU
 # Reversing Agent .lab/partner/hurtfiles/cast_ground.py: boxes as a kit's, by game frame `f` and motion frame `mf`;
-# groot: the root motion along the facing and up, each motion frame from 1, of a move whose motion moves the fighter.
+# groot: the root motion along the facing and up by game frame (following the script motion rate), of a move whose motion moves the fighter.
 fighter peach
 skipped fsmash_hi: animation c03attacks4s.nuanmb doesn't spell attack_s4_hi
 skipped fsmash_lw: animation c03attacks4s.nuanmb doesn't spell attack_s4_lw

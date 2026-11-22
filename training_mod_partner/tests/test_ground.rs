@@ -99,11 +99,17 @@ fn the_partner_attacks_where_it_stands_or_dashes_there_first() {
     let p = plan(GroundMove::Ftilt, &hovering(-30.0, 3.0)).unwrap();
     assert_eq!(p.miss, None, "{p:?}");
     assert!(p.plan.dash && p.plan.back && p.plan.lr == -1.0, "{p:?}");
-    // Asked to face right (it sends ahead, toward you there): no dash back, so nothing reaches.
+    // Asked to face right (it sends ahead, toward you there): no dash back, but a run back past it and the run's turnaround
+    // (2026-11-22, Mario's turn_run): the forward tilt facing right, out of the turn.
     let hit = *k.ground_hits_of(GroundMove::Ftilt).last().unwrap();
     let kit = k.kit(k.ground_attack(&hit), &ZELDA_KIT);
     let behind = hovering(-30.0, 3.0);
     let p = plan_ground(&kit, &k.ground_motion(GroundMove::Ftilt), 10.0, 0.0, 1.0, (200.0, 200.0), (200.0, 200.0), Some(1.0), &target(&behind), 1);
+    let p = p.unwrap();
+    assert!(p.miss.is_none() && p.plan.turn_run && p.plan.back && p.plan.lr == 1.0, "{p:?}");
+    // Without the turnaround table: nothing reaches, as before.
+    let plain = training_mod_partner::plan::Kit { turn_run: &[], turn_run_f: &[], ..kit };
+    let p = plan_ground(&plain, &k.ground_motion(GroundMove::Ftilt), 10.0, 0.0, 1.0, (200.0, 200.0), (200.0, 200.0), Some(1.0), &target(&behind), 1);
     assert!(p.map_or(true, |p| p.miss.is_some() && p.plan.lr == 1.0), "{p:?}");
     // Out of the stage's room: no dash that far.
     let hit = *k.ground_hits_of(GroundMove::DashAttack).last().unwrap();

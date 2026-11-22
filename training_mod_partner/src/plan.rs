@@ -533,6 +533,12 @@ pub struct Kit<'a> {
     pub run_start: &'a [f32],
     pub run_hold: f32,
     pub run_lerp: f32,
+    /// The run's turnaround (TURN_RUN, `plan_ground`'s run-turn tilts): the captured run's speed, then how far each of the turn's
+    /// `TURN_RUN_FRAMES` frames moves along the run's way (the tilt pressed on its second frame, so turned). Empty: none planned.
+    pub turn_run: &'a [f32],
+    /// The same for the forward tilt (`GroundMotion::reverses`), whose stick points ahead through the turnaround: on the frame after
+    /// the press it slows Captain Falcon 0.041 more than the neutral stick of the up and down tilts (Mario 0.0025, Fox none).
+    pub turn_run_f: &'a [f32],
     /// The walk (milestone 3, `ground_walk_path`): its speed on each frame it moves, from the walk's second, with the stick just under
     /// the dash's for 2 frames and then full (`WALK_FIRST_STICK`; the ground capture's gm_walk_opt3, 2026-11-20); empty: no walk
     /// planned. A captured table: Mario's follows his walk animations, past his walk_speed_max (1.41 against 1.155).
@@ -1269,6 +1275,15 @@ pub const DASH_TILT_FROM: u32 = 14;
 /// stick with A is the smash (`plan_ground` keeps a held dash attack out of it).
 pub const DASH_SMASH_TO: u32 = 3;
 
+/// The run's turnaround (TURN_RUN) lasts this many frames, and a tilt pressed on any of its first three comes out on the frame after
+/// it (the third ground capture, 2026-11-21: Mario and Fox, the up, down and forward tilts pressed on turn frames 1, 2 and 3). Pressed
+/// on its second or third, the tilt faces the turn's way; an up or down tilt on its first keeps the run's facing. The flick and the
+/// tilt on one frame gave a dash attack. Each frame moves as the fighter's own table (`Kit::turn_run`: Fox's animation carries him
+/// 0.35 a frame less than his speed); the tilt's first frame moves the last of them less `ground_brake`.
+pub const TURN_RUN_FRAMES: u32 = 4;
+/// The turnaround's frame the plan presses its tilt on (`TURN_RUN_FRAMES`): the second, so it faces the turn's way.
+pub const TURN_RUN_PRESS: u32 = 2;
+
 /// What an attack input on a frame in `state` brings out. In the captures, for all 12 fighters:
 /// - standing: everything;
 /// - in a dash: the dash attack on any frame (a tilt input too, until `DASH_TILT_FROM` in a dash let go), the up smash on any frame,
@@ -1361,6 +1376,10 @@ pub struct GroundPlan {
     /// Out of the dash, the attack faces against it (`GroundMotion::reverses`): the dash goes the other way from `lr`.
     pub turns: bool,
     pub back: bool,
+    /// Out of the run's turnaround (`TURN_RUN_FRAMES`): the stick flicked against the run on ground_path's frame `hold`, and the tilt
+    /// pressed on `press` - 2 (the turnaround's `TURN_RUN_PRESS`th frame). `press` is still the frame its timing counts from: the
+    /// attack's frame k shows on start_on + press + k as ever. `lr` is the turned facing, so `turns` is set too.
+    pub turn_run: bool,
     pub hold: u32,
     /// The attack's input, published on ground_path's frame `press`.
     pub press: u32,
@@ -1470,6 +1489,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         walk: false,
         turns: false,
         back: false,
+        turn_run: false,
         hold: 0,
         press: 0,
         lr: facing,
@@ -1523,11 +1543,35 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         // comes out of the dash let go (`Ground::Dash { n >= DASH_TILT_FROM }`).
         let along = faces_ok(way);
         let turned = m.reverses && faces_ok(-way);
+        let dashed = GroundPlan { dash: true, back, lr: way, ..plain };
+        let inside = |gx: f32| (gx - x) * way <= room;
+        // Out of the run's turnaround (the user, 2026-11-21: "on frame 1 of running turnaround you can utilt", and the down and
+        // forward tilts): the stick held `hold` frames into the run, flicked back on frame `hold`, the tilt on the turnaround's
+        // `TURN_RUN_PRESS`th frame. The run's last frame is ground_path's hold + 1, the turnaround's hold + 2 to hold + 5, the tilt's
+        // first hold + 6 (Mario's and Fox's captures): facing against the run, sliding on the run's way. Any tilt, the up and down
+        // ones too: they face back after it, which no other dash plan gives them.
+        let table = if m.reverses && !kit.turn_run_f.is_empty() { kit.turn_run_f } else { kit.turn_run };
+        if m.kind == GroundKind::Tilt && table.len() == 1 + TURN_RUN_FRAMES as usize && faces_ok(-way) {
+            let path = ground_path(kit, x, way, back, GROUND_MAX_HOLD + 2, GROUND_MAX_HOLD + 3);
+            for hold in 1..=GROUND_MAX_HOLD {
+                let last = path[hold as usize + 1];
+                if last.state != Ground::Run || !inside(last.x) {
+                    continue;
+                }
+                // The table's run speed against this run's (a run not yet at its own): the difference carried through.
+                let off = last.speed - table[0];
+                let mut gx = last.x;
+                for d in &table[1..] {
+                    gx += way * (d + off);
+                }
+                let v1 = (table[TURN_RUN_FRAMES as usize] + off - kit.ground_brake).max(0.0);
+                let x1 = gx + way * v1;
+                attack(GroundPlan { hold, press: hold + TURN_RUN_FRAMES, lr: -way, turns: true, turn_run: true, ..dashed }, x1, way * v1, m);
+            }
+        }
         if !along && !turned {
             continue;
         }
-        let dashed = GroundPlan { dash: true, back, lr: way, ..plain };
-        let inside = |gx: f32| (gx - x) * way <= room;
         if m.kind.holds_stick() && along {
             let path = ground_path(kit, x, way, back, u32::MAX / 2, GROUND_MAX_HOLD + 3);
             for press in 2..=GROUND_MAX_HOLD {

@@ -4084,8 +4084,12 @@ static SAVED_CSS_SLOT_COUNT: AtomicUsize = AtomicUsize::new(0);
 static CSS_SHOWN_SLOTS: AtomicUsize = AtomicUsize::new(0);
 static SAVED_CSS_SHOWN: AtomicUsize = AtomicUsize::new(0);
 /// Panels shown when Team mode opens with none saved (the user, 2026-11-21: "the default should probably be 3": a team of two
-/// and one opponent; a 4th can still be added).
+/// and one opponent; a 4th can still be added). Test builds keep 4: the lanes' menu input sequences (the recomp's `--seq` files) press
+/// on a four-panel layout, and the ground capture stalled at the character select on 3 (2026-11-21).
+#[cfg(not(feature = "partner_test"))]
 const TEAM_DEFAULT_SLOTS: u32 = 3;
+#[cfg(feature = "partner_test")]
+const TEAM_DEFAULT_SLOTS: u32 = 4;
 
 /// The entries restored on returning to the character select: those saved, up to the panels shown then.
 fn saved_restore_count() -> usize {

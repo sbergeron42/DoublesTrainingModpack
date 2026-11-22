@@ -1,6 +1,6 @@
 # Fox's ground attacks for the practice partner's planner (milestone 3), worked out from the game's files by SSBU
 # Reversing Agent .lab/partner/hurtfiles/cast_ground.py: boxes as a kit's, by game frame `f` and motion frame `mf`;
-# groot: the root motion along the facing and up, each motion frame from 1, of a move whose motion moves the fighter.
+# groot: the root motion along the facing and up by game frame (following the script motion rate), of a move whose motion moves the fighter.
 fighter fox
 gbox jab f=2 mf=1 id=0 x=6.48 y=10.044 to=0,0 z=0,0 r=2 dmg=1.8 ang=361 kbg=35 fkb=0 bkb=20 send=forward sit=0x3
 gbox jab f=2 mf=1 id=1 x=9.18 y=10.044 to=0,0 z=0,0 r=2.5 dmg=1.8 ang=361 kbg=33 fkb=0 bkb=20 send=forward sit=0x3

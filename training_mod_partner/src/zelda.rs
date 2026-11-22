@@ -318,6 +318,8 @@ pub const ZELDA_KIT: Kit<'static> = Kit {
     run_start: &[],
     run_hold: 0.0,
     run_lerp: 0.0,
+    turn_run: &[],
+    turn_run_f: &[],
     walk: &ZELDA_WALK,
     // Her fighter_param dive_speed_y: 1.6 times her fall speed.
     dive_speed: 2.16,
