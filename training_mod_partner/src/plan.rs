@@ -534,10 +534,12 @@ pub struct Kit<'a> {
     pub run_hold: f32,
     pub run_lerp: f32,
     /// The run's turnaround (TURN_RUN, `plan_ground`'s run-turn tilts): the captured run's speed, then how far each of the turn's
-    /// `TURN_RUN_FRAMES` frames moves along the run's way (the tilt pressed on its second frame, so turned). Empty: none planned.
+    /// `TURN_RUN_FRAMES` frames moves along the run's way (the tilt pressed on its second frame, so turned), then optionally how far
+    /// the up tilt's first frame moves and the down tilt's (without them, the last turn frame less `ground_brake`). Empty: none planned.
     pub turn_run: &'a [f32],
     /// The same for the forward tilt (`GroundMotion::reverses`), whose stick points ahead through the turnaround: on the frame after
-    /// the press it slows Captain Falcon 0.041 more than the neutral stick of the up and down tilts (Mario 0.0025, Fox none).
+    /// the press it slows Captain Falcon 0.041 more than the neutral stick of the up and down tilts (Mario 0.0025, Fox none). Its
+    /// optional value after the frames is the forward tilt's first frame.
     pub turn_run_f: &'a [f32],
     /// The walk (milestone 3, `ground_walk_path`): its speed on each frame it moves, from the walk's second, with the stick just under
     /// the dash's for 2 frames and then full (`WALK_FIRST_STICK`; the ground capture's gm_walk_opt3, 2026-11-20); empty: no walk
@@ -1279,7 +1281,9 @@ pub const DASH_SMASH_TO: u32 = 3;
 /// it (the third ground capture, 2026-11-21: Mario and Fox, the up, down and forward tilts pressed on turn frames 1, 2 and 3). Pressed
 /// on its second or third, the tilt faces the turn's way; an up or down tilt on its first keeps the run's facing. The flick and the
 /// tilt on one frame gave a dash attack. Each frame moves as the fighter's own table (`Kit::turn_run`: Fox's animation carries him
-/// 0.35 a frame less than his speed); the tilt's first frame moves the last of them less `ground_brake`.
+/// 0.35 a frame less than his speed); the tilt's first frame moves the last of them less `ground_brake`, or for 20 of the cast its
+/// own measured value, which the table carries after its frames (the cast capture, 2026-11-22: Little Mac's animation holds him 0.7 a
+/// frame back, so his tilt's first frame is 0.7 past the rule; Diddy's, Palutena's and Dedede's 0.15 to 0.22 short).
 pub const TURN_RUN_FRAMES: u32 = 4;
 /// The turnaround's frame the plan presses its tilt on (`TURN_RUN_FRAMES`): the second, so it faces the turn's way.
 pub const TURN_RUN_PRESS: u32 = 2;
@@ -1551,7 +1555,11 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         // first hold + 6 (Mario's and Fox's captures): facing against the run, sliding on the run's way. Any tilt, the up and down
         // ones too: they face back after it, which no other dash plan gives them.
         let table = if m.reverses && !kit.turn_run_f.is_empty() { kit.turn_run_f } else { kit.turn_run };
-        if m.kind == GroundKind::Tilt && table.len() == 1 + TURN_RUN_FRAMES as usize && faces_ok(-way) {
+        let frames = 1 + TURN_RUN_FRAMES as usize;
+        // The tilt's first frame as measured (`Kit::turn_run`'s values after the turnaround's): the up tilt's then the down tilt's
+        // (the down tilt alone has a lead), the forward tilt's on `turn_run_f`. Without them, the rule (d4 less ground_brake).
+        let first = if m.reverses { table.get(frames) } else { table.get(frames + (m.lead > 0) as usize).or(table.get(frames)) };
+        if m.kind == GroundKind::Tilt && table.len() >= frames && faces_ok(-way) {
             let path = ground_path(kit, x, way, back, GROUND_MAX_HOLD + 2, GROUND_MAX_HOLD + 3);
             for hold in 1..=GROUND_MAX_HOLD {
                 let last = path[hold as usize + 1];
@@ -1561,10 +1569,10 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 // The table's run speed against this run's (a run not yet at its own): the difference carried through.
                 let off = last.speed - table[0];
                 let mut gx = last.x;
-                for d in &table[1..] {
+                for d in &table[1..frames] {
                     gx += way * (d + off);
                 }
-                let v1 = (table[TURN_RUN_FRAMES as usize] + off - kit.ground_brake).max(0.0);
+                let v1 = (first.copied().unwrap_or(table[TURN_RUN_FRAMES as usize] - kit.ground_brake) + off).max(0.0);
                 let x1 = gx + way * v1;
                 attack(GroundPlan { hold, press: hold + TURN_RUN_FRAMES, lr: -way, turns: true, turn_run: true, ..dashed }, x1, way * v1, m);
             }
