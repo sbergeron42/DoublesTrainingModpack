@@ -46,7 +46,7 @@ use once_cell::sync::Lazy;
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
-use training_mod_partner::plan::{plan_run_at, plan_steps_after, steps, FastFall, 
+use training_mod_partner::plan::{plan_run_at, MAX_RUN, FastFall, 
     fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, Hold, Step, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
@@ -1386,88 +1386,56 @@ unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
                 }
                 other => other,
             };
-            let mut least = f32::MAX;
-            let mut keep: Option<Plan> = None;
-            let mut starts = Vec::new();
-            for (path, stun, lands, shapes, jostle) in &flights {
-                let target = Target {
-                    path,
-                    lands: *lands,
-                    you_x: r.p1_x,
-                    stun,
-                    percent,
-                    weight: r.target_weight.max(1.0),
-                    gravity: r.target_gravity,
-                    shapes,
-                    hurt: DEFAULT_HURT,
-                    grow: 0.0,
-                    jostle,
-                };
-                let got = plan_steps_after(&kit, run_from, facing, &target, turn_here + 1, l, &[Step::Run], &mut cost)
-                    .filter(|p| p.miss.is_none() && p.plan.run > 0)
-                    .map(|p| p.plan);
-                let Some(p) = got else {
-                    let room = match run_from {
-                        Partner::Moving { run_room, vx, .. } => format!("{run_room:.0},{vx:.2}"),
-                        Partner::Running { run_room, .. } => format!("R{run_room:.0}"),
-                        _ => "-".to_string(),
+            // One run start for every DI, before the launch (`plan_run_at`): each start from the latest down, every DI planned with
+            // its run from there; the start whose least margin is best. Cheap (2026-11-21, the user: "yes, cut it", 11 s on the PC for
+            // rep 3): a start is dropped at the first DI that can't beat the best so far, and the DI that held the last start back
+            // goes first.
+            let mut found: Option<(u32, Plan, f32)> = None;
+            let (mut hard, mut tried) = (0usize, 0u32);
+            let n = flights.len();
+            for at in (l.saturating_sub(MAX_RUN).max(turn_here + 1)..l).rev() {
+                let mut least = f32::MAX;
+                let mut keep: Option<Plan> = None;
+                let mut all = true;
+                for k in 0..n {
+                    let di = (hard + k) % n;
+                    let (path, stun, lands, shapes, jostle) = &flights[di];
+                    let target = Target {
+                        path,
+                        lands: *lands,
+                        you_x: r.p1_x,
+                        stun,
+                        percent,
+                        weight: r.target_weight.max(1.0),
+                        gravity: r.target_gravity,
+                        shapes,
+                        hurt: DEFAULT_HURT,
+                        grow: 0.0,
+                        jostle,
                     };
-                    marks.push_str(&format!("n[{room},{status},{:?}]", steps(&kit, run_from)));
-                    starts.clear();
-                    break;
-                };
-                marks.push(if p.margin >= WANTED_MARGIN { 'R' } else { 'r' });
-                starts.push(p.jump_on - p.run);
-                least = least.min(p.margin);
-                if keep.map_or(true, |k| p.margin > k.margin) {
-                    keep = Some(p);
+                    tried += 1;
+                    let got = plan_run_at(&kit, run_from, facing, &target, turn_here + 1, l, at, &mut cost).filter(|p| p.miss.is_none()).map(|p| p.plan);
+                    let Some(p) = got.filter(|p| found.map_or(true, |f| p.margin > f.2)) else {
+                        hard = di;
+                        all = false;
+                        break;
+                    };
+                    if p.margin < least {
+                        least = p.margin;
+                        hard = di;
+                    }
+                    if keep.map_or(true, |k| p.margin > k.margin) {
+                        keep = Some(p);
+                    }
+                }
+                if let (true, Some(k)) = (all, keep) {
+                    found = Some((at, k, least));
                 }
             }
-            marks.push_str(&format!("{}/", keep.map_or(String::new(), |k| format!("[{}:{}..{}]", k.jump_on, starts.iter().min().unwrap_or(&0), starts.iter().max().unwrap_or(&0)))));
-            // One run start for all: each start from the soonest DI's to the latest's, every DI planned with its run from there; the
-            // start whose least margin is best.
-            if starts.len() == flights.len() {
-                let (lo, hi) = (*starts.iter().min().unwrap(), *starts.iter().max().unwrap());
-                let mut found: Option<(u32, Plan, f32)> = None;
-                for at in lo..=hi {
-                    let mut least = f32::MAX;
-                    let mut keep: Option<Plan> = None;
-                    let mut all = true;
-                    for (path, stun, lands, shapes, jostle) in &flights {
-                        let target = Target {
-                            path,
-                            lands: *lands,
-                            you_x: r.p1_x,
-                            stun,
-                            percent,
-                            weight: r.target_weight.max(1.0),
-                            gravity: r.target_gravity,
-                            shapes,
-                            hurt: DEFAULT_HURT,
-                            grow: 0.0,
-                            jostle,
-                        };
-                        let got = plan_run_at(&kit, run_from, facing, &target, turn_here + 1, l, at, &mut cost).filter(|p| p.miss.is_none()).map(|p| p.plan);
-                        let Some(p) = got else {
-                            all = false;
-                            break;
-                        };
-                        least = least.min(p.margin);
-                        if keep.map_or(true, |k| p.margin > k.margin) {
-                            keep = Some(p);
-                        }
-                    }
-                    if let (true, Some(k)) = (all, keep) {
-                        if found.map_or(true, |f| least > f.2) {
-                            found = Some((at, k, least));
-                        }
-                    }
-                }
-                marks.push_str(&found.map_or("[none]/".to_string(), |f| format!("[at={}:least={:.2}]/", f.0, f.2)));
-                if let Some((_, k, least)) = found {
-                    if moving.map_or(true, |m| least > m.5) {
-                        moving = Some((hit, turns, turn_here, facing, k, least));
-                    }
+            marks.push_str(&found.map_or(format!("[none:{tried}]/"), |f| format!("[at={}:least={:.2}:{tried}]/", f.0, f.2)));
+            if let Some((_, k, least)) = found {
+                if moving.map_or(true, |m| least > m.5) {
+                    moving = Some((hit, turns, turn_here, facing, k, least));
                 }
             }
         }
