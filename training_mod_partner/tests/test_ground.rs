@@ -283,3 +283,37 @@ fn a_walk_reaches_a_down_smash_that_standing_cannot() {
     assert_eq!(walked.miss, None, "{walked:?}");
     assert!(walked.plan.walk && !walked.plan.dash, "{walked:?}");
 }
+
+/// Captain Falcon's up smash: Hit 1's 12% boxes (one launching, one of set knockback 10) used to leave its up tier skipped. Hit 2
+/// (frames 28-29) is now a hit of its own, through Hit 1's boxes as holds (`kit::late_hit`).
+#[test]
+fn falcons_up_smash_plans_hit_2_through_hit_1() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../SSBU Reversing Agent/.lab/partner/airs/box/stage/m3t-in/kit-ft2/11.kit");
+    let Ok(text) = std::fs::read_to_string(&dir) else { return };
+    let k = FighterKit::parse(&text).unwrap();
+    let late: Vec<_> = k.ground_hits_of(GroundMove::Usmash).filter(|h| h.late).collect();
+    assert_eq!(late.len(), 1, "{:?}", k.ground_hits_of(GroundMove::Usmash).collect::<Vec<_>>());
+    let h = late[0];
+    assert_eq!((h.damage, h.wanted_from), ((13.0, 14.0), 12.5));
+    let m = k.ground_attack(h);
+    assert!(m.chosen.iter().all(|&(f, _)| f >= 28) && m.holds.iter().all(|h| h.frame < 28) && m.holds.len() == 7, "{:?} {:?}", m.chosen, m.holds);
+}
+
+/// A jump-canceled up smash turned against a dash back and a dash (`plan::jc_slide`) moves as Fox's capture has it (jc4, 2026-11-22):
+/// out of a dash back at 2.09, 1.975 and 1.860 in the jump squat, then 1.630 on the up smash's first frame; out of a dash, 1.285,
+/// 1.170, then 1.055.
+#[test]
+fn a_jump_canceled_up_smash_slides_as_foxs_capture() {
+    use training_mod_partner::plan::{jc_slide, GroundKind, GroundMotion};
+    let fox = kit_of(7);
+    let hit = fox.ground_hits_of(GroundMove::Usmash).next().unwrap();
+    let k = fox.kit(fox.ground_attack(hit), &ZELDA_KIT);
+    assert!((k.ground_brake - 0.115).abs() < 1e-4, "{}", k.ground_brake);
+    let m = GroundMotion { kind: GroundKind::UpSmash, moves: false, start: 2, start_brake: 2.0, lead: 0, reverses: false };
+    let (x1, v1, mm) = jc_slide(&k, &m, 0.0, 2.09, 1.0, true);
+    assert!((v1 - 1.630).abs() < 0.002 && (x1 - (1.975 + 1.860 + 1.630)).abs() < 0.005, "{x1} {v1}");
+    assert_eq!((mm.start, mm.start_brake), (1, 2.0));
+    let (x1, v1, mm) = jc_slide(&k, &m, 0.0, 2.09, 1.0, false);
+    assert!((v1 - 1.055).abs() < 0.003 && (x1 - (1.285 + 1.170 + 1.055)).abs() < 0.008, "{x1} {v1}");
+    assert_eq!(mm.start_brake, 1.0);
+}

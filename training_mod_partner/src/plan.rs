@@ -1267,6 +1267,34 @@ pub fn ground_attack_path(kit: &Kit, m: &GroundMotion, lr: f32, x1: f32, v1: f32
     out
 }
 
+/// A jump-canceled up smash: the jump published on ground_path's frame t shows the jump squat on t + 2 and t + 3, the up smash (the
+/// C-stick up, published on t + 1) on t + 4: the press counted as `JC_SQUAT` after the jump (attack frame k on start_on + press + k).
+/// Two jump squat frames for Fox, Captain Falcon and Mario alike (jump squats of 3 and 4); the up smash on the jump squat's third
+/// frame was too late: Fox jumped (the jump-cancel capture, PC lane jc4, 2026-11-22).
+pub const JC_SQUAT: u32 = 2;
+/// Out of a dash (not a dash back), the jump turned against it keeps this share of the dash's speed: Fox 2.09 -> 1.400, Captain Falcon
+/// 1.98 -> 1.327, Mario 1.936 -> 1.297 (jc4).
+pub const JC_TURN_KEEP: f32 = 0.67;
+
+/// Where a jump-canceled up smash turned against its dash has the partner on the up smash's first frame, and how it moves on
+/// (`ground_attack_path`'s x1, v1 along `way`, and motion), from the dash's last frame at `x0` moving `v0` (jc4, Fox, Captain Falcon,
+/// Mario):
+/// - the two jump squat frames lose `ground_brake` each, from the dash's speed (a dash back) or `JC_TURN_KEEP` of it (a dash);
+/// - out of a dash back the up smash's start then brakes as out of a dash (`SMASH_START_BRAKE`, its first frame included: Fox 1.975,
+///   1.860, then 1.630, 1.400, then 1.285); out of a dash, once (Fox 1.285, 1.170, 1.055, 0.940; Mario alike; Captain Falcon braked
+///   twice there, 0.907, 0.697: open).
+pub fn jc_slide(kit: &Kit, m: &GroundMotion, x0: f32, v0: f32, way: f32, back: bool) -> (f32, f32, GroundMotion) {
+    let b = kit.ground_brake;
+    let slows = |v: f32, by: f32| (v - by).max(0.0);
+    let s1 = slows(if back { v0 } else { v0 * JC_TURN_KEEP }, b);
+    let s2 = slows(s1, b);
+    let start_brake = if back { SMASH_START_BRAKE } else { 1.0 };
+    let v1 = slows(s2, start_brake * b);
+    let x1 = x0 + way * (s1 + s2 + v1);
+    // Its first frame braked here, so the start has one frame less to brake in `ground_attack_path`.
+    (x1, v1, GroundMotion { start: m.start.saturating_sub(1), start_brake, ..*m })
+}
+
 /// The dash frame from which a tilt input in a dash let go brings out the tilt: common.prc dash_enable_attack_frame (13) + 1.
 pub const DASH_TILT_FROM: u32 = 14;
 /// The last dash frame a smash input brings out the forward smash on (common.prc dash_s4_frame 6). The ground captures pressed it on
@@ -1384,6 +1412,10 @@ pub struct GroundPlan {
     /// pressed on `press` - 2 (the turnaround's `TURN_RUN_PRESS`th frame). `press` is still the frame its timing counts from: the
     /// attack's frame k shows on start_on + press + k as ever. `lr` is the turned facing, so `turns` is set too.
     pub turn_run: bool,
+    /// A jump-canceled up smash (`JC_SQUAT`): the dash's stick held to ground_path's frame `hold`, the jump published on `press` - 2
+    /// with the stick against the dash (the jump squat turns the partner round), the up smash (the C-stick up) on `press` - 1. `lr`
+    /// is the turned facing; `turns` is set too.
+    pub jc: bool,
     pub hold: u32,
     /// The attack's input, published on ground_path's frame `press`.
     pub press: u32,
@@ -1494,6 +1526,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         turns: false,
         back: false,
         turn_run: false,
+        jc: false,
         hold: 0,
         press: 0,
         lr: facing,
@@ -1575,6 +1608,25 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 let v1 = (first.copied().unwrap_or(table[TURN_RUN_FRAMES as usize] - kit.ground_brake) + off).max(0.0);
                 let x1 = gx + way * v1;
                 attack(GroundPlan { hold, press: hold + TURN_RUN_FRAMES, lr: -way, turns: true, turn_run: true, ..dashed }, x1, way * v1, m);
+            }
+        }
+        // A jump-canceled up smash turned against the dash (the user, 2026-11-22: "teach the planner about jump cancel upsmash ...
+        // useful for moving backwards to space a forward-facing Usmash"): the jump on the dash's frame `t` with the stick against it,
+        // the up smash on the next. Out of a dash back the partner faces you again sliding on away at the dash's speed; out of a dash
+        // it faces back sliding on at `JC_TURN_KEEP` of it (`jc_slide`). Not out of a run: there the jump doesn't turn (the stick
+        // must flick a frame before it, a run's turnaround, not modelled yet).
+        if m.kind == GroundKind::UpSmash && faces_ok(-way) {
+            let path = ground_path(kit, x, way, back, GROUND_MAX_HOLD + 1, GROUND_MAX_HOLD + 3);
+            for t in 1..=GROUND_MAX_HOLD {
+                let Some(last) = path.get(t as usize + 1) else { break };
+                if !matches!(last.state, Ground::Dash { .. }) {
+                    break;
+                }
+                let held = ground_path(kit, x, way, back, t, t + 2)[t as usize + 1];
+                let (x1, v1, mm) = jc_slide(kit, m, held.x, held.speed, way, back);
+                if inside(x1) {
+                    attack(GroundPlan { hold: t, press: t + JC_SQUAT, lr: -way, turns: true, jc: true, ..dashed }, x1, way * v1, &mm);
+                }
             }
         }
         if !along && !turned {

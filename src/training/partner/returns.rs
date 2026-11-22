@@ -53,7 +53,7 @@ use training_mod_partner::plan::{plan_run_at, MAX_RUN, FastFall,
 use training_mod_partner::kit::{generated_kit_file, ground_kit_file, kit_file, Aerial, FighterKit, GroundHit, GroundMove, Hit, AERIALS, FRESH_DAMAGE, GROUND_MOVES, KIT_SD, SHORT_HOP_DAMAGE};
 use training_mod_partner::hits::HitMove;
 use training_mod_partner::knockback::{hitlag_keep, launch_at_hitlag_end, Target as KbTarget};
-use training_mod_partner::plan::{ground_path, ground_walk_path, run_frame_for, Ground, TURN_RUN_FRAMES, TURN_RUN_PRESS};
+use training_mod_partner::plan::{ground_path, ground_walk_path, run_frame_for, Ground, JC_SQUAT, TURN_RUN_FRAMES, TURN_RUN_PRESS};
 use training_mod_partner::prepos::{predict_hit, Scene as PreScene};
 use training_mod_partner::knockback::{hitlag_end_from_hit, DI_FAN};
 use training_mod_partner::predict::{predict, Contact, Point};
@@ -535,6 +535,8 @@ struct Rep {
     multi_hits: u32,
     // Frames the partner spent in hitlag since her aerial started: a multi-hit's holds put its last hit that much later.
     attack_stopped: u32,
+    // A ground attack's motion frame on the frame before (`ground_frame`): a frame it didn't move on is hitlag.
+    ground_last_mf: f32,
     /// The jab string's parts pressed for so far (follow-through, `jab_string_press`): the last part pressed from.
     string_pressed: u32,
     /// Frames `jab_string_press` has run in a window (it taps on every other one), and each tap's part and the part's frame, for
@@ -709,6 +711,7 @@ impl Rep {
             special_plan: None,
             multi_hits: 0,
             attack_stopped: 0,
+            ground_last_mf: -1.0,
             string_pressed: 0,
             string_last_tap: 0,
             string_taps: Vec::new(),
@@ -3938,9 +3941,9 @@ pub fn detail() -> String {
 /// A ground plan for the log: start_on,dash,back,hold,press,lr,hit_on,hit_frame,margin,robust,deep,walk,turns,turn_run.
 fn ground_plan_text(p: &GroundPlan) -> String {
     format!(
-        "{},{},{},{},{},{},{},{},{:.3},{},{},{},{},{}",
+        "{},{},{},{},{},{},{},{},{:.3},{},{},{},{},{},{}",
         p.start_on, p.dash as u8, p.back as u8, p.hold, p.press, p.lr, p.hit_on, p.hit_frame, p.margin, p.robust as u8, p.deep as u8,
-        p.walk as u8, p.turns as u8, p.turn_run as u8
+        p.walk as u8, p.turns as u8, p.turn_run as u8, p.jc as u8
     )
 }
 
@@ -4043,6 +4046,9 @@ fn ground_move_title(mv: GroundMove) -> &'static str {
 
 /// `with_tiers_above` for a ground move.
 fn ground_with_tiers_above(hit: GroundHit) -> GroundHit {
+    if hit.late {
+        return hit; // its own window and holds (`kit::late_hit`): not one of the way's tiers
+    }
     let mut tiers: Vec<GroundHit> = partner_kit().ground_hits_of(hit.mv).copied().filter(|h| h.sends == hit.sends).collect();
     tiers.sort_by(|x, y| x.wanted_from.total_cmp(&y.wanted_from));
     let mut out = hit;
@@ -4194,10 +4200,18 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     let on = (now + 1).wrapping_sub(r.plan_frame);
     let press_on = p.start_on + p.press;
     let last_box = r.attack.boxes.iter().map(|b| b.frame).max().unwrap_or(0);
-    if r.attack_frame.is_some() && StopModule::is_stop(boma) {
-        r.attack_stopped += 1;
-    }
     let status = StatusModule::status_kind(boma);
+    // The attack's hitlag, so its later boxes still count: a frame its motion moved less than half a frame on. StopModule::is_stop
+    // stays false for a ground attacker in hitlag, and its motion creeps (21.0, 21.0, 21.0, 21.1 ...: Captain Falcon's up smash Hit
+    // 1, 9 frames, PC lane us1/us2, 2026-11-22: the watcher ended the rep at frame 745, before Hit 2's frames at about 750, and filed
+    // every such rep `multi_only`).
+    if r.attack_seen.is_some() && (*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status) {
+        let mf = MotionModule::frame(boma);
+        if StopModule::is_stop(boma) || (r.ground_last_mf >= 0.0 && mf >= r.ground_last_mf && mf - r.ground_last_mf < 0.5) {
+            r.attack_stopped += 1;
+        }
+        r.ground_last_mf = mf;
+    }
     if r.attack_frame.is_some() && r.attack_seen.is_none() && (*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status) {
         r.attack_seen = Some(now);
         r.ground_status = status;
@@ -4238,7 +4252,18 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     } else {
         0
     };
-    let input = if on == press_on {
+    // A jump-canceled up smash (`GroundPlan::jc`): the jump with the stick against the dash, then the C-stick up in the jump squat (the
+    // game's mapping of it: Attack | Smash | CStickOn with the main stick up; the main stick held sideways read as a jump, jc4).
+    let input = if p.jc && on == press_on - JC_SQUAT {
+        pad(JUMP, lr * STICK)
+    } else if p.jc && on == press_on - JC_SQUAT + 1 {
+        r.attack_frame = Some(now + 1);
+        let mut i = pad_xy(Buttons::from_bits_truncate(SMASH.bits() | Buttons::CSTICK_ON.bits()), 0, STICK);
+        i.rstick_y = STICK;
+        i
+    } else if p.jc && on >= press_on - JC_SQUAT && on <= press_on {
+        pad(NEUTRAL, 0)
+    } else if on == press_on {
         r.attack_frame = Some(now + 1);
         match hit.mv {
             GroundMove::Jab => pad(ATTACK, 0),

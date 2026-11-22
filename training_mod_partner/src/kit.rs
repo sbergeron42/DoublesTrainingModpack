@@ -515,6 +515,9 @@ pub struct GroundHit {
     pub split: bool,
     /// The jab's whole string (follow-through, `FighterKit::jab_string`): its last part launches, the earlier parts hold.
     pub string: bool,
+    /// The move's last hit window, wanted, with every box before it planned as a hold (`late_hit`): Captain Falcon's up smash Hit 2
+    /// (frames 28-29), its Hit 1 (frames 22-23) being boxes of 12% that launch and that only lift alike.
+    pub late: bool,
 }
 
 /// One way-and-damage tier of a move's launching boxes: what `tiers` works out, for an aerial's `Hit` or a ground attack's
@@ -534,6 +537,51 @@ impl Tier {
     fn wants(&self, damage: f32) -> bool {
         damage >= self.wanted_from && damage < self.wanted_below
     }
+}
+
+/// A ground move's last hit window as a hit of its own (`GroundHit::late`), with every box before that window as a hold: where the
+/// move's air boxes come in two or more windows, the last window's all launch one way, and each deals more than any earlier box (so
+/// the damage dealt tells it from them). Captain Falcon's up smash: Hit 2 (frames 28-29, 13-14%, up) over Hit 1 (frames 22-23: 7%
+/// boxes of set knockback 150 and 80, a 12% box of set knockback 10, and a 12% box that launches), whose up tier was otherwise
+/// skipped (two 12% boxes at 80 degrees, one launching and one not). Hit 1 links into Hit 2 unless the target already flies at
+/// `damage_speed_composition_speed` (2) or more and Hit 1's knockback is at most 0.9 of its flight's (`knockback::compose`): then it
+/// keeps its speed and only turns.
+fn late_hit(mv: GroundMove, air: &[&BoxData]) -> Option<(GroundHit, Vec<(u32, u32)>, Vec<Hold>)> {
+    let mut frames: Vec<u32> = air.iter().map(|b| b.hitbox.frame).collect();
+    frames.sort_unstable();
+    frames.dedup();
+    let late_from = frames.windows(2).filter(|w| w[1] > w[0] + 1).map(|w| w[1]).last()?;
+    let (late, early): (Vec<&BoxData>, Vec<&BoxData>) = air.iter().copied().partition(|b| b.hitbox.frame >= late_from);
+    let way = late.first()?.sends()?;
+    if late.iter().any(|b| b.holds() || b.sends() != Some(way)) {
+        return None;
+    }
+    let lo = late.iter().map(|b| b.hitbox.damage).fold(f32::MAX, f32::min);
+    let hi = late.iter().map(|b| b.hitbox.damage).fold(0.0, f32::max);
+    let early_max = early.iter().map(|b| b.hitbox.damage).fold(0.0, f32::max);
+    if early.is_empty() || lo <= early_max {
+        return None;
+    }
+    let mut own: Vec<(u32, u32)> = late.iter().map(|b| (b.hitbox.frame, b.hitbox.id)).collect();
+    own.sort_unstable();
+    own.dedup();
+    let mut holds: Vec<Hold> = early.iter().map(|b| Hold { frame: b.hitbox.frame, id: b.hitbox.id, fkb: b.fkb, angle: b.angle, lr: b.lr() }).collect();
+    holds.sort_by_key(|h| (h.frame, h.id));
+    holds.dedup_by_key(|h| (h.frame, h.id));
+    let hit = GroundHit {
+        mv,
+        sends: way,
+        tier: 0,
+        tiers: 1,
+        damage: (lo, hi),
+        wanted_from: (early_max + lo) / 2.0,
+        wanted_below: f32::MAX,
+        dealt_clear: true,
+        split: false,
+        string: false,
+        late: true,
+    };
+    Some((hit, own, holds))
 }
 
 /// A move's hits from its boxes that can hit a target in the air (`air`), by the rule in this file's head: its tiers, why boxes are
@@ -684,6 +732,8 @@ pub struct FighterKit {
     pub ground_hits: Vec<GroundHit>,
     pub ground_skipped: Vec<(GroundMove, String)>,
     ground_chosen: Vec<(GroundMove, Sends, Vec<(u32, u32)>)>,
+    /// Each late hit's (`GroundHit::late`) wanted boxes and its holds: every box of the move's earlier windows.
+    ground_late: Vec<(GroundMove, Sends, Vec<(u32, u32)>, Vec<Hold>)>,
     /// Each move's root motion (`groot`), [up, along] by motion frame from 1: empty for none.
     ground_root: [[Vec<f32>; 2]; GROUND_MOVE_COUNT],
     /// How each move moves the partner (the `.gatk` lines, SSBU Reversing Agent `.lab/partner/hurtfiles/gm_attack.py`): whether its
@@ -986,6 +1036,7 @@ impl FighterKit {
             ground_hits: Vec::new(),
             ground_skipped: Vec::new(),
             ground_chosen: Vec::new(),
+            ground_late: Vec::new(),
             ground_root: Default::default(),
             ground_moves: [None; GROUND_MOVE_COUNT],
             ground_check: [None; GROUND_MOVE_COUNT],
@@ -1393,6 +1444,7 @@ impl FighterKit {
             dealt_clear: true,
             split: false,
             string: true,
+            late: false,
         };
         let windows = (1..last).filter_map(|p| window(p).copied()).collect();
         Some(JabString { windows, starts, boxes, holds, chosen, hit })
@@ -1427,6 +1479,24 @@ impl FighterKit {
                 through: true,
                 then_clear: false,
             };
+        }
+        if hit.late {
+            if let Some((_, _, own, holds)) = self.ground_late.iter().find(|(g, w, _, _)| *g == hit.mv && *w == hit.sends) {
+                return Move {
+                    boxes: self.ground_air_boxes(hit.mv),
+                    wanted_from: hit.wanted_from,
+                    wanted_below: hit.wanted_below,
+                    sends: hit.sends,
+                    root_up: up,
+                    root_along: along,
+                    holds,
+                    chosen: own,
+                    // Hit 2 alone counts too: hit 1 is a hold it may come through (`plan::held`, with the game's rule for a hit on a
+                    // target already flying, `knockback::compose`), or miss.
+                    through: false,
+                    then_clear: false,
+                };
+            }
         }
         Move {
             boxes: self.ground_air_boxes(hit.mv),
@@ -1547,9 +1617,18 @@ impl FighterKit {
                 dealt_clear: t.dealt_clear,
                 split: t.split,
                 string: false,
+                late: false,
             }));
             self.ground_skipped.extend(skipped.into_iter().map(|why| (g, why)));
             self.ground_chosen.extend(chosen.into_iter().map(|(way, own)| (g, way, own)));
+            if let Some((hit, own, holds)) = late_hit(g, &air) {
+                // Only where its way's tiers didn't already plan the last window (they were skipped, as Captain Falcon's up smash's).
+                let planned = self.ground_hits.iter().any(|h| h.mv == g && h.sends == hit.sends && !h.late && hit.damage.0 >= h.wanted_from && hit.damage.0 < h.wanted_below);
+                if !planned {
+                    self.ground_late.push((g, hit.sends, own, holds));
+                    self.ground_hits.push(hit);
+                }
+            }
         }
     }
 }

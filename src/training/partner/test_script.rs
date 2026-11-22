@@ -290,7 +290,36 @@ const KIT_GM_JAB_STRING_5: u32 = 347;
 const KIT_GM_JAB_STRING_6: u32 = 348;
 const KIT_GM_JAB_STRING_8: u32 = 349;
 const KIT_GM_JAB_STRING_10: u32 = 350;
-const KIT_GM2_ITEMS: [u32; 80] = [KIT_GM_JAB_STRING_3, KIT_GM_JAB_STRING_4, KIT_GM_JAB_STRING_5, KIT_GM_JAB_STRING_6, KIT_GM_JAB_STRING_8, KIT_GM_JAB_STRING_10, KIT_GM_RUN_TURN_UTILT_1, KIT_GM_RUN_TURN_UTILT_2, KIT_GM_RUN_TURN_UTILT_3, KIT_GM_RUN_TURN_DTILT_1, KIT_GM_RUN_TURN_DTILT_2, KIT_GM_RUN_TURN_DTILT_3, KIT_GM_RUN_TURN_FTILT_0, KIT_GM_RUN_TURN_FTILT_1, KIT_GM_RUN_TURN_FTILT_2, KIT_GM_RUN_TURN_FTILT_3, KIT_GM_WALK_OPT2, KIT_GM_WALK_OPT3, KIT_GM_WALK_OPT4, KIT_GM_WALK_107, KIT_GM_WALK_OPT3_100, KIT_GM_WALK_JAB, KIT_GM_WALK_FTILT, KIT_GM_WALK_UTILT, KIT_GM_WALK_DTILT, KIT_GM_WALK_FSMASH, KIT_GM_WALK_USMASH, KIT_GM_WALK_DSMASH, KIT_GM_DBACK_TURN_SMASHIN_0, KIT_GM_DBACK_TURN_FTILT_1, KIT_GM_DBACK_TURN_FTILT_2, KIT_GM_DBACK_TURN_FTILT_3, KIT_GM_DBACK_TURN_DSMASH_1, KIT_GM_SBACK_FTILT_1, KIT_GM_BRAKE_JAB_BACK, KIT_GM_BRAKE_DSMASH_BACK, KIT_GM_BRAKE_FSMASH_BACK, KIT_GM_BRAKE_USMASH_BACK, KIT_GM_BRAKE_DTILT_BACK, KIT_GM_RUN_FTILT_BACK, KIT_GM_RUN_UTILT_BACK, KIT_GM_RUN_DTILT_BACK, KIT_GM_RUN_CROUCH_DTILT_BACK, KIT_GM_RUN_FSMASH_BACK, KIT_GM_RUN_DSMASH_BACK, KIT_GM_RUN_JAB_BACK, KIT_GM_RUN_FSMASH_TURN, KIT_GM_RUN_C_DOWN, KIT_GM_RUN_C_DOWN_ATK, KIT_GM_RUN_C_BACK, KIT_GM_RUN_C_FWD, KIT_GM_RUN_C_UP, KIT_GM_RUN_FLICK_DSMASH, KIT_GM_RUN_GAP1_FTILT, KIT_GM_RUN_GAP1_DTILT, KIT_GM_RUN_GAP1_DSMASH, KIT_GM_RUN_DIAG_DTILT, KIT_GM_DASH_C_UP_3, KIT_GM_DASH_C_DOWN_3, KIT_GM_DBACK_FTILT_FWD_1, KIT_GM_DBACK_FTILT_FWD_2, KIT_GM_DBACK_FTILT_FWD_4, KIT_GM_DBACK_FTILT_FWD_8, KIT_GM_DBACK_C_FWD_1, KIT_GM_RUN_CS_DOWN, KIT_GM_RUN_CS_BACK, KIT_GM_RUN_CS_FWD, KIT_GM_RUN_CS_UP, KIT_GM_RUN_CT_DOWN, KIT_GM_RUN_CT_BACK, KIT_GM_DASH_CS_UP_3, KIT_GM_DASH_CS_DOWN_3, KIT_GM_DBACK_CS_FWD_1, KIT_GM_WALK_CS_DOWN, KIT_GM_DASH_TILTA_1, KIT_GM_DASH_TILTA_2, KIT_GM_DASH_TILTA_3, KIT_GM_DASH_CT_UP_1, KIT_GM_DASH_CT_UP_3, KIT_GM_DASH_A_UP_1];
+// Jump-canceled up smashes (the user, 2026-11-22: "teach the planner about jump cancel upsmash ... useful for moving backwards to space
+// a forward-facing Usmash ... you can input a turnaround jumpsquat almost immediately out of any grounded movement, including
+// dashback, initial dash, and running"): the jump pressed, then the up smash in the jump squat (the C-stick up in Smash mode, or
+// Smash with the stick up). Standing; three frames into a dash with the stick forward, back or up-back at the jump; a dash back's
+// second frame with the stick back, forward or neutral; a run back's 31st frame, the stick back or forward; and the up smash on the
+// jump squat's second frame.
+const KIT_GM_JC_STAND: u32 = 351;
+const KIT_GM_JC_STAND_A: u32 = 352;
+const KIT_GM_JC_DASH_3: u32 = 353;
+const KIT_GM_JC_DASH_3_BACK: u32 = 354;
+const KIT_GM_JC_DASH_3_UPBACK: u32 = 355;
+const KIT_GM_JC_DBACK_1: u32 = 356;
+const KIT_GM_JC_DBACK_1_FWD: u32 = 357;
+const KIT_GM_JC_RUN_BACK: u32 = 358;
+const KIT_GM_JC_RUN_BACK_FWD: u32 = 359;
+const KIT_GM_JC_DASH_3_LATE: u32 = 360;
+const KIT_GM_JC_DBACK_1_NEUTRAL: u32 = 361;
+// Out of a run and a moving dash back (jc1: a run's jump with the stick forward on the jump's frame only didn't turn Fox): the stick
+// forward a frame before the jump; held forward through the jump squat (the up smash with the C-stick only, the main stick forward);
+// a run turned (the stick forward 2 frames, then the jump); a dash back held 6 frames then the jump forward, back, or forward held;
+// a walk back for 12 frames then the jump forward.
+const KIT_GM_JC_RUN_FLICK_FWD: u32 = 362;
+const KIT_GM_JC_RUN_HOLD_FWD: u32 = 363;
+const KIT_GM_JC_RUN_TURN_FWD: u32 = 364;
+const KIT_GM_JC_DBACK_6_FWD: u32 = 365;
+const KIT_GM_JC_DBACK_6_BACK: u32 = 366;
+const KIT_GM_JC_DBACK_6_HOLD_FWD: u32 = 367;
+const KIT_GM_JC_WALK_BACK_FWD: u32 = 368;
+const KIT_GM_JC_ITEMS: [u32; 18] = [KIT_GM_JC_RUN_FLICK_FWD, KIT_GM_JC_RUN_HOLD_FWD, KIT_GM_JC_RUN_TURN_FWD, KIT_GM_JC_DBACK_6_FWD, KIT_GM_JC_DBACK_6_BACK, KIT_GM_JC_DBACK_6_HOLD_FWD, KIT_GM_JC_WALK_BACK_FWD, KIT_GM_JC_STAND, KIT_GM_JC_STAND_A, KIT_GM_JC_DASH_3, KIT_GM_JC_DASH_3_BACK, KIT_GM_JC_DASH_3_UPBACK, KIT_GM_JC_DBACK_1, KIT_GM_JC_DBACK_1_FWD, KIT_GM_JC_RUN_BACK, KIT_GM_JC_RUN_BACK_FWD, KIT_GM_JC_DASH_3_LATE, KIT_GM_JC_DBACK_1_NEUTRAL];
+const KIT_GM2_ITEMS: [u32; 98] = [KIT_GM_JC_RUN_FLICK_FWD, KIT_GM_JC_RUN_HOLD_FWD, KIT_GM_JC_RUN_TURN_FWD, KIT_GM_JC_DBACK_6_FWD, KIT_GM_JC_DBACK_6_BACK, KIT_GM_JC_DBACK_6_HOLD_FWD, KIT_GM_JC_WALK_BACK_FWD, KIT_GM_JC_STAND, KIT_GM_JC_STAND_A, KIT_GM_JC_DASH_3, KIT_GM_JC_DASH_3_BACK, KIT_GM_JC_DASH_3_UPBACK, KIT_GM_JC_DBACK_1, KIT_GM_JC_DBACK_1_FWD, KIT_GM_JC_RUN_BACK, KIT_GM_JC_RUN_BACK_FWD, KIT_GM_JC_DASH_3_LATE, KIT_GM_JC_DBACK_1_NEUTRAL, KIT_GM_JAB_STRING_3, KIT_GM_JAB_STRING_4, KIT_GM_JAB_STRING_5, KIT_GM_JAB_STRING_6, KIT_GM_JAB_STRING_8, KIT_GM_JAB_STRING_10, KIT_GM_RUN_TURN_UTILT_1, KIT_GM_RUN_TURN_UTILT_2, KIT_GM_RUN_TURN_UTILT_3, KIT_GM_RUN_TURN_DTILT_1, KIT_GM_RUN_TURN_DTILT_2, KIT_GM_RUN_TURN_DTILT_3, KIT_GM_RUN_TURN_FTILT_0, KIT_GM_RUN_TURN_FTILT_1, KIT_GM_RUN_TURN_FTILT_2, KIT_GM_RUN_TURN_FTILT_3, KIT_GM_WALK_OPT2, KIT_GM_WALK_OPT3, KIT_GM_WALK_OPT4, KIT_GM_WALK_107, KIT_GM_WALK_OPT3_100, KIT_GM_WALK_JAB, KIT_GM_WALK_FTILT, KIT_GM_WALK_UTILT, KIT_GM_WALK_DTILT, KIT_GM_WALK_FSMASH, KIT_GM_WALK_USMASH, KIT_GM_WALK_DSMASH, KIT_GM_DBACK_TURN_SMASHIN_0, KIT_GM_DBACK_TURN_FTILT_1, KIT_GM_DBACK_TURN_FTILT_2, KIT_GM_DBACK_TURN_FTILT_3, KIT_GM_DBACK_TURN_DSMASH_1, KIT_GM_SBACK_FTILT_1, KIT_GM_BRAKE_JAB_BACK, KIT_GM_BRAKE_DSMASH_BACK, KIT_GM_BRAKE_FSMASH_BACK, KIT_GM_BRAKE_USMASH_BACK, KIT_GM_BRAKE_DTILT_BACK, KIT_GM_RUN_FTILT_BACK, KIT_GM_RUN_UTILT_BACK, KIT_GM_RUN_DTILT_BACK, KIT_GM_RUN_CROUCH_DTILT_BACK, KIT_GM_RUN_FSMASH_BACK, KIT_GM_RUN_DSMASH_BACK, KIT_GM_RUN_JAB_BACK, KIT_GM_RUN_FSMASH_TURN, KIT_GM_RUN_C_DOWN, KIT_GM_RUN_C_DOWN_ATK, KIT_GM_RUN_C_BACK, KIT_GM_RUN_C_FWD, KIT_GM_RUN_C_UP, KIT_GM_RUN_FLICK_DSMASH, KIT_GM_RUN_GAP1_FTILT, KIT_GM_RUN_GAP1_DTILT, KIT_GM_RUN_GAP1_DSMASH, KIT_GM_RUN_DIAG_DTILT, KIT_GM_DASH_C_UP_3, KIT_GM_DASH_C_DOWN_3, KIT_GM_DBACK_FTILT_FWD_1, KIT_GM_DBACK_FTILT_FWD_2, KIT_GM_DBACK_FTILT_FWD_4, KIT_GM_DBACK_FTILT_FWD_8, KIT_GM_DBACK_C_FWD_1, KIT_GM_RUN_CS_DOWN, KIT_GM_RUN_CS_BACK, KIT_GM_RUN_CS_FWD, KIT_GM_RUN_CS_UP, KIT_GM_RUN_CT_DOWN, KIT_GM_RUN_CT_BACK, KIT_GM_DASH_CS_UP_3, KIT_GM_DASH_CS_DOWN_3, KIT_GM_DBACK_CS_FWD_1, KIT_GM_WALK_CS_DOWN, KIT_GM_DASH_TILTA_1, KIT_GM_DASH_TILTA_2, KIT_GM_DASH_TILTA_3, KIT_GM_DASH_CT_UP_1, KIT_GM_DASH_CT_UP_3, KIT_GM_DASH_A_UP_1];
 const KIT_GM_ITEMS: [u32; 21] = [
     KIT_GM_WALK_SLOW, KIT_GM_WALK_MID, KIT_GM_WALK_RAMP, KIT_GM_DASH_3, KIT_GM_DASH_9, KIT_GM_DASH_20, KIT_GM_RUN_BACK,
     KIT_GM_DASH_BACK_5, KIT_GM_PIVOT_FTILT, KIT_GM_TURN, KIT_GM_TURN_FTILT, KIT_GM_DASH_USMASH_2, KIT_GM_DASH_USMASH_8,
@@ -299,7 +328,9 @@ const KIT_GM_ITEMS: [u32; 21] = [
 ];
 // KIT_GROUND's cycle: the attacks, then the ground movement.
 // The walk first (each fighter's walk table, hurtfiles/gm_walk.py), then its attacks, so a short capture of the cast has them.
-const KIT_GROUND_CYCLE: [u32; 119] = [
+const KIT_GROUND_CYCLE: [u32; 137] = [
+    KIT_GM_JC_STAND, KIT_GM_JC_STAND_A, KIT_GM_JC_DASH_3, KIT_GM_JC_DASH_3_BACK, KIT_GM_JC_DASH_3_UPBACK, KIT_GM_JC_DBACK_1, KIT_GM_JC_DBACK_1_FWD, KIT_GM_JC_RUN_BACK, KIT_GM_JC_RUN_BACK_FWD, KIT_GM_JC_DASH_3_LATE, KIT_GM_JC_DBACK_1_NEUTRAL,
+    KIT_GM_JC_RUN_FLICK_FWD, KIT_GM_JC_RUN_HOLD_FWD, KIT_GM_JC_RUN_TURN_FWD, KIT_GM_JC_DBACK_6_FWD, KIT_GM_JC_DBACK_6_BACK, KIT_GM_JC_DBACK_6_HOLD_FWD, KIT_GM_JC_WALK_BACK_FWD,
     KIT_GM_JAB_STRING_3, KIT_GM_JAB_STRING_4, KIT_GM_JAB_STRING_5, KIT_GM_JAB_STRING_6, KIT_GM_JAB_STRING_8, KIT_GM_JAB_STRING_10,
     KIT_GM_RUN_TURN_UTILT_1, KIT_GM_RUN_TURN_UTILT_2, KIT_GM_RUN_TURN_UTILT_3, KIT_GM_RUN_TURN_DTILT_1, KIT_GM_RUN_TURN_DTILT_2, KIT_GM_RUN_TURN_DTILT_3, KIT_GM_RUN_TURN_FTILT_0, KIT_GM_RUN_TURN_FTILT_1, KIT_GM_RUN_TURN_FTILT_2, KIT_GM_RUN_TURN_FTILT_3,
     KIT_GM_DASH_TILTA_1, KIT_GM_DASH_TILTA_2, KIT_GM_DASH_TILTA_3, KIT_GM_DASH_CT_UP_1, KIT_GM_DASH_CT_UP_3, KIT_GM_DASH_A_UP_1,
@@ -1022,6 +1053,54 @@ fn kit_ground_move2(scenario: u32, f: u32, forward: i32, back: i32) -> Option<(M
                 (KIT_GM_RUN_CS_UP, 30) => cs(0, STICK),
                 (KIT_GM_RUN_CT_DOWN, 30) => ct(0, -STICK),
                 (KIT_GM_RUN_CT_BACK, 30) => ct(back, 0),
+                _ => stick(0),
+            }
+        }
+        _ if KIT_GM_JC_ITEMS.contains(&scenario) => {
+            let jump = |x: i32| inputs(JUMP, x);
+            let up = cs(0, STICK);
+            match (scenario, f) {
+                (KIT_GM_JC_STAND, 0) | (KIT_GM_JC_STAND_A, 0) => jump(0),
+                (KIT_GM_JC_STAND, 1) => up,
+                (KIT_GM_JC_STAND_A, 1) => inputs_xy(smash, 0, STICK),
+                (KIT_GM_JC_DASH_3 | KIT_GM_JC_DASH_3_BACK | KIT_GM_JC_DASH_3_UPBACK | KIT_GM_JC_DASH_3_LATE, 0..=2) => stick(forward),
+                (KIT_GM_JC_DASH_3 | KIT_GM_JC_DASH_3_LATE, 3) => jump(forward),
+                (KIT_GM_JC_DASH_3_BACK | KIT_GM_JC_DASH_3_UPBACK, 3) => jump(back),
+                (KIT_GM_JC_DASH_3 | KIT_GM_JC_DASH_3_BACK, 4) => up,
+                (KIT_GM_JC_DASH_3_UPBACK, 4) => cs(back, STICK),
+                (KIT_GM_JC_DASH_3_LATE, 5) => up,
+                (KIT_GM_JC_DBACK_1 | KIT_GM_JC_DBACK_1_FWD | KIT_GM_JC_DBACK_1_NEUTRAL, 0) => stick(back),
+                (KIT_GM_JC_DBACK_1, 1) => jump(back),
+                (KIT_GM_JC_DBACK_1_FWD, 1) => jump(forward),
+                (KIT_GM_JC_DBACK_1_NEUTRAL, 1) => jump(0),
+                (KIT_GM_JC_DBACK_1 | KIT_GM_JC_DBACK_1_FWD | KIT_GM_JC_DBACK_1_NEUTRAL, 2) => up,
+                (KIT_GM_JC_RUN_BACK | KIT_GM_JC_RUN_BACK_FWD, 0..=29) => stick(back),
+                (KIT_GM_JC_RUN_BACK, 30) => jump(back),
+                (KIT_GM_JC_RUN_BACK_FWD, 30) => jump(forward),
+                (KIT_GM_JC_RUN_BACK | KIT_GM_JC_RUN_BACK_FWD, 31) => up,
+                // The C-stick up with the main stick held forward (the game's mapping sets the main stick to the C-stick's way; here
+                // the main stick is left forward, the right stick up).
+                (KIT_GM_JC_RUN_FLICK_FWD | KIT_GM_JC_RUN_HOLD_FWD | KIT_GM_JC_RUN_TURN_FWD, 0..=28) => stick(back),
+                (KIT_GM_JC_RUN_FLICK_FWD, 29) => stick(forward),
+                (KIT_GM_JC_RUN_FLICK_FWD, 30) => jump(forward),
+                (KIT_GM_JC_RUN_FLICK_FWD, 31) => up,
+                (KIT_GM_JC_RUN_HOLD_FWD, 29) => stick(back),
+                (KIT_GM_JC_RUN_HOLD_FWD, 30) => jump(forward),
+                (KIT_GM_JC_RUN_HOLD_FWD, 31) => { let mut i = cs(0, STICK); i.lstick_x = forward as i8; i.lstick_y = 0; i }
+                (KIT_GM_JC_RUN_HOLD_FWD, 32..=34) => stick(forward),
+                (KIT_GM_JC_RUN_TURN_FWD, 29..=30) => stick(forward),
+                (KIT_GM_JC_RUN_TURN_FWD, 31) => jump(forward),
+                (KIT_GM_JC_RUN_TURN_FWD, 32) => up,
+                (KIT_GM_JC_DBACK_6_FWD | KIT_GM_JC_DBACK_6_BACK | KIT_GM_JC_DBACK_6_HOLD_FWD, 0..=5) => stick(back),
+                (KIT_GM_JC_DBACK_6_FWD | KIT_GM_JC_DBACK_6_HOLD_FWD, 6) => jump(forward),
+                (KIT_GM_JC_DBACK_6_BACK, 6) => jump(back),
+                (KIT_GM_JC_DBACK_6_FWD | KIT_GM_JC_DBACK_6_BACK, 7) => up,
+                (KIT_GM_JC_DBACK_6_HOLD_FWD, 7) => { let mut i = cs(0, STICK); i.lstick_x = forward as i8; i.lstick_y = 0; i }
+                (KIT_GM_JC_DBACK_6_HOLD_FWD, 8..=10) => stick(forward),
+                (KIT_GM_JC_WALK_BACK_FWD, 0..=1) => stick(-107 * fw),
+                (KIT_GM_JC_WALK_BACK_FWD, 2..=11) => stick(back),
+                (KIT_GM_JC_WALK_BACK_FWD, 12) => jump(forward),
+                (KIT_GM_JC_WALK_BACK_FWD, 13) => up,
                 _ => stick(0),
             }
         }
@@ -3028,6 +3107,24 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
                             KIT_GM_BRAKE_FSMASH_BACK => "gm_brake_fsmash_back",
                             KIT_GM_BRAKE_USMASH_BACK => "gm_brake_usmash_back",
                             KIT_GM_BRAKE_DTILT_BACK => "gm_brake_dtilt_back",
+                            KIT_GM_JC_STAND => "gm_jc_stand",
+                            KIT_GM_JC_STAND_A => "gm_jc_stand_a",
+                            KIT_GM_JC_DASH_3 => "gm_jc_dash_3",
+                            KIT_GM_JC_DASH_3_BACK => "gm_jc_dash_3_back",
+                            KIT_GM_JC_DASH_3_UPBACK => "gm_jc_dash_3_upback",
+                            KIT_GM_JC_DBACK_1 => "gm_jc_dback_1",
+                            KIT_GM_JC_DBACK_1_FWD => "gm_jc_dback_1_fwd",
+                            KIT_GM_JC_RUN_BACK => "gm_jc_run_back",
+                            KIT_GM_JC_RUN_BACK_FWD => "gm_jc_run_back_fwd",
+                            KIT_GM_JC_DASH_3_LATE => "gm_jc_dash_3_late",
+                            KIT_GM_JC_DBACK_1_NEUTRAL => "gm_jc_dback_1_neutral",
+                            KIT_GM_JC_RUN_FLICK_FWD => "gm_jc_run_flick_fwd",
+                            KIT_GM_JC_RUN_HOLD_FWD => "gm_jc_run_hold_fwd",
+                            KIT_GM_JC_RUN_TURN_FWD => "gm_jc_run_turn_fwd",
+                            KIT_GM_JC_DBACK_6_FWD => "gm_jc_dback_6_fwd",
+                            KIT_GM_JC_DBACK_6_BACK => "gm_jc_dback_6_back",
+                            KIT_GM_JC_DBACK_6_HOLD_FWD => "gm_jc_dback_6_hold_fwd",
+                            KIT_GM_JC_WALK_BACK_FWD => "gm_jc_walk_back_fwd",
                             KIT_GM_JAB_STRING_3 => "gm_jab_string_3",
                             KIT_GM_JAB_STRING_4 => "gm_jab_string_4",
                             KIT_GM_JAB_STRING_5 => "gm_jab_string_5",
