@@ -478,6 +478,10 @@ fn finish(result: &'static str, message: Option<&str>) {
 }
 
 /// At The Hit: an exchange is over. The partner goes back to being a CPU.
+/// At The Hit with Auto Reset on: the frame to load the save state on after an exchange (0: none due). Auto Reset decides resets
+/// in both Takeover modes (the user, 2026-11-22: "the reset feature in Whole Drill should be moved into the Auto Reset feature").
+static WATCH_RESET_AT: AtomicU32 = AtomicU32::new(0);
+
 fn finish_watch(result: &'static str, message: &str) {
     human_log(result, message);
     log_detail();
@@ -486,6 +490,11 @@ fn finish_watch(result: &'static str, message: &str) {
     partner::set_owner(None);
     if !message.is_empty() {
         notice(message, NOTICE_FRAMES);
+    }
+    // Auto Reset on and a save state that fits this match: load it once the notice has been read (the load restarts the watch).
+    if read_with(&MENU, |m| m.partner_auto_reset) == OnOff::ON && unsafe { slot_fits_match() } {
+        let pause = if message.is_empty() { 0 } else { AFTER_NOTICE_FRAMES };
+        WATCH_RESET_AT.store(frame_counter::ingame_frames().wrapping_add(pause).max(1), Relaxed);
     }
     start_watching();
 }
@@ -506,6 +515,14 @@ unsafe fn on_frame(boma: *mut BattleObjectModuleAccessor) {
     }
     P1_X.store(PostureModule::pos_x(boma).to_bits(), Relaxed);
     if watching {
+        let reset_at = WATCH_RESET_AT.load(Relaxed);
+        if reset_at != 0 && save_states::is_loading() {
+            // Loaded already (your Load State, or a test cycle's): nothing left to reset.
+            WATCH_RESET_AT.store(0, Relaxed);
+        } else if reset_at != 0 && frame_counter::ingame_frames().wrapping_sub(reset_at) < u32::MAX / 2 {
+            WATCH_RESET_AT.store(0, Relaxed);
+            save_states::request_load();
+        }
         if arrange::active() || read(&VANILLA_MENU_ACTIVE) || read(&QUICK_MENU_ACTIVE) || save_states::is_loading() {
             stop_rep("paused");
             partner::set_owner(None);

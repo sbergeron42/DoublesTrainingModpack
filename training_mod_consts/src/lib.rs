@@ -1161,7 +1161,7 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     partner_tab_submenus.push(PartnerTakeover::to_submenu(
         "Takeover",
         "partner_takeover",
-        "Takeover (Return): Whole Drill: the mod plays the partner all the time, and resets the scene each rep.\nAt The Hit: she plays as a normal CPU, with no resets. When your hit connects she stops starting new moves, and if she's free in time and can face you, the mod takes her for the return. Otherwise she goes back to being a CPU.",
+        "Takeover (Return): Whole Drill: the mod plays the partner all the time.\nAt The Hit: she plays as a normal CPU. When your hit connects she stops starting new moves, and if she's free in time and can face you, the mod takes her for the return. Otherwise she goes back to being a CPU.",
         ToggleSingle,
         false,
     ));
@@ -1196,7 +1196,7 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     partner_tab_submenus.push(OnOff::to_submenu(
         "Auto Reset",
         "partner_auto_reset",
-        "Auto Reset: On: the scene resets when the followup is over.\nOff: it waits for your Load State.",
+        "Auto Reset: On: the scene resets (your save state loads) when the exchange is over, in either Takeover mode.\nOff: it waits for your Load State.",
         ToggleSingle,
         false,
     ));
