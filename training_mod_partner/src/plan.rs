@@ -367,6 +367,10 @@ pub enum Sends {
     /// Straight up, or down, whichever side it's on (the up air at 90, the down air at 270 and 275): no side to check.
     Up,
     Down,
+    /// A grab: no launch of its own (the throw decides the way), but it takes the target only with the target's centre in front of
+    /// the partner. On the PC lane (gr2, 2026-11-22) every missed grab of Captain Falcon's had the target 0.3 to 7 units behind his
+    /// centre on the grab's frames, its hurtbox over the grab box, and every grab that took it had it 1 to 13 in front.
+    Front,
 }
 
 /// The attack the partner returns with: its hitboxes, which of them are wanted, and which way a hit sends the target.
@@ -2126,6 +2130,7 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
                     // Sent away from her, which is toward you only from between the two of you.
                     Sends::Away => (tx - px) * (target.you_x - tx).signum(),
                     Sends::Up | Sends::Down => f32::MAX,
+                    Sends::Front => (tx - px) * lr,
                 };
                 first = Some((b, g, past, ti));
             }

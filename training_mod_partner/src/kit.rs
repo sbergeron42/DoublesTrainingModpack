@@ -1651,6 +1651,12 @@ impl FighterKit {
             }));
             self.ground_skipped.extend(skipped.into_iter().map(|why| (g, why)));
             self.ground_chosen.extend(chosen.into_iter().map(|(way, own)| (g, way, own)));
+            // A grab's hit: the target in front of the partner (`Sends::Front`), whatever way its stand-in launch reads.
+            if matches!(g, GroundMove::Grab | GroundMove::DashGrab) {
+                for h in self.ground_hits.iter_mut().filter(|h| h.mv == g) {
+                    h.sends = Sends::Front;
+                }
+            }
             if let Some((hit, own, holds)) = late_hit(g, &air) {
                 // Only where its way's tiers didn't already plan the last window (they were skipped, as Captain Falcon's up smash's).
                 let planned = self.ground_hits.iter().any(|h| h.mv == g && h.sends == hit.sends && !h.late && hit.damage.0 >= h.wanted_from && hit.damage.0 < h.wanted_below);
