@@ -938,6 +938,7 @@ byteflags! {
         // Grab returns (2026-11-22): the partner grabs the target as it lands and throws it toward you.
         pub GRAB = "Grab",
         pub DASH_GRAB = "Dash Grab",
+        pub PIVOT_GRAB = "Pivot Grab",
     }
 }
 

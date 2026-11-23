@@ -1188,6 +1188,9 @@ impl GroundStarts {
             GroundKind::UpSmash => self.up_smash,
             GroundKind::DownSmash => self.down_smash,
             GroundKind::DashAttack => self.dash_attack,
+            // A grab comes out where a jab does; the pivot grab only from its own search (`plan_ground`).
+            GroundKind::Grab => self.jab,
+            GroundKind::PivotGrab => false,
         }
     }
 }
@@ -1203,6 +1206,10 @@ pub enum GroundKind {
     UpSmash,
     DownSmash,
     DashAttack,
+    /// The standing grab (as a jab, and turned round out of a standing turn: `GroundPlan::stand_turn`).
+    Grab,
+    /// The pivot grab (CATCH_TURN): out of a dash, the stick back with the grab.
+    PivotGrab,
 }
 
 impl GroundKind {
@@ -1426,6 +1433,9 @@ pub struct GroundPlan {
     /// with the stick against the dash (the jump squat turns the partner round), the up smash (the C-stick up) on `press` - 1. `lr`
     /// is the turned facing; `turns` is set too.
     pub jc: bool,
+    /// A standing grab turned round (the user, 2026-11-22: "you can standing grab out of turnaround"): the stick back at turn range
+    /// (`STAND_TURN_STICK`) on `start_on`, the grab on `start_on + press` (1 frame later); `lr` the turned facing.
+    pub stand_turn: bool,
     pub hold: u32,
     /// The attack's input, published on ground_path's frame `press`.
     pub press: u32,
@@ -1537,6 +1547,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         back: false,
         turn_run: false,
         jc: false,
+        stand_turn: false,
         hold: 0,
         press: 0,
         lr: facing,
@@ -1551,6 +1562,13 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
     if ground_starts(Ground::Wait).allows(m.kind) && faces_ok(facing) {
         for a in earliest + m.lead..=earliest + m.lead + MAX_WAIT {
             attack(GroundPlan { start_on: a, ..plain }, x, 0.0, m);
+        }
+    }
+    // A standing grab turned round: the stick back at turn range, the grab on the next frame; the turn hardly moves the partner
+    // (Captain Falcon and Mario: under 0.3 units through the grab's boxes, pg2, 2026-11-22).
+    if m.kind == GroundKind::Grab && faces_ok(-facing) {
+        for a in earliest..=earliest + MAX_WAIT {
+            attack(GroundPlan { start_on: a, press: 1, lr: -facing, turns: true, stand_turn: true, ..plain }, x, 0.0, m);
         }
     }
     // Out of a walk along its facing, for 2 to `MAX_WALK` frames (the user's audit, 2026-11-20: from standing Mario's down tilt and
@@ -1636,6 +1654,24 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 let (x1, v1, mm) = jc_slide(kit, m, held.x, held.speed, way, back);
                 if inside(x1) {
                     attack(GroundPlan { hold: t, press: t + JC_SQUAT, lr: -way, turns: true, jc: true, ..dashed }, x1, way * v1, &mm);
+                }
+            }
+        }
+        // A pivot grab out of the dash (the user, 2026-11-22): the stick back with the grab on its frame `press` turns the partner
+        // round (facing against the dash) with its grab boxes behind it, along the dash. It slides on: its first frame the dash's
+        // speed less `ground_brake`, then `JC_TURN_KEEP` of that less the brake, then the brake a frame (Captain Falcon 2.16, 2.05,
+        // 1.27, 1.16 ...; Mario 1.83, 1.73, 1.06, 0.96 ...: pg1).
+        if m.kind == GroundKind::PivotGrab && faces_ok(-way) {
+            let path = ground_path(kit, x, way, back, u32::MAX / 2, GROUND_MAX_HOLD + 3);
+            for press in 2..=GROUND_MAX_HOLD {
+                let Some(&f) = path.get(press as usize + 1) else { break };
+                if !matches!(f.state, Ground::Dash { .. } | Ground::Run) || f.speed <= 0.0 {
+                    continue;
+                }
+                let v1 = (f.speed - kit.ground_brake).max(0.0);
+                let x1 = f.x + way * v1;
+                if inside(x1) {
+                    attack(GroundPlan { hold: press, press, lr: -way, turns: true, ..dashed }, x1, way * v1 * JC_TURN_KEEP, m);
                 }
             }
         }
@@ -2130,7 +2166,8 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
                     // Sent away from her, which is toward you only from between the two of you.
                     Sends::Away => (tx - px) * (target.you_x - tx).signum(),
                     Sends::Up | Sends::Down => f32::MAX,
-                    Sends::Front => (tx - px) * lr,
+                    // Toward the grab box's own side: the pivot grab's reach behind its facing.
+                    Sends::Front => (tx - px) * lr * (b.forward + b.to.0 / 2.0).signum(),
                 };
                 first = Some((b, g, past, ti));
             }

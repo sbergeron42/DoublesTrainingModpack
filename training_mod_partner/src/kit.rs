@@ -211,10 +211,12 @@ pub enum GroundMove {
     /// `.lab/partner/hurtfiles/cast_grab.py`): boxes for contact only, the throw toward you after.
     Grab,
     DashGrab,
+    /// The pivot grab (CATCH_TURN): out of a dash, the stick back with the grab.
+    PivotGrab,
 }
 
 /// How many ground moves there are (`GROUND_MOVES`).
-pub const GROUND_MOVE_COUNT: usize = 14;
+pub const GROUND_MOVE_COUNT: usize = 15;
 
 pub const GROUND_MOVES: [GroundMove; GROUND_MOVE_COUNT] = [
     GroundMove::Jab,
@@ -231,6 +233,7 @@ pub const GROUND_MOVES: [GroundMove; GROUND_MOVE_COUNT] = [
     GroundMove::FsmashLw,
     GroundMove::Grab,
     GroundMove::DashGrab,
+    GroundMove::PivotGrab,
 ];
 
 impl GroundMove {
@@ -250,6 +253,7 @@ impl GroundMove {
             GroundMove::FsmashLw => "fsmash_lw",
             GroundMove::Grab => "grab",
             GroundMove::DashGrab => "dash_grab",
+            GroundMove::PivotGrab => "pivot_grab",
         }
     }
 
@@ -288,8 +292,9 @@ impl GroundMove {
             GroundMove::Fsmash | GroundMove::FsmashHi | GroundMove::FsmashLw => GroundKind::ForwardSmash,
             // A grab input comes out where a jab's would (standing, walking, braking); in a dash or a run it's the dash grab, with
             // the stick held as a dash attack's.
-            GroundMove::Grab => GroundKind::Jab,
+            GroundMove::Grab => GroundKind::Grab,
             GroundMove::DashGrab => GroundKind::DashAttack,
+            GroundMove::PivotGrab => GroundKind::PivotGrab,
             GroundMove::Usmash => GroundKind::UpSmash,
             GroundMove::Dsmash => GroundKind::DownSmash,
         }
@@ -1652,7 +1657,7 @@ impl FighterKit {
             self.ground_skipped.extend(skipped.into_iter().map(|why| (g, why)));
             self.ground_chosen.extend(chosen.into_iter().map(|(way, own)| (g, way, own)));
             // A grab's hit: the target in front of the partner (`Sends::Front`), whatever way its stand-in launch reads.
-            if matches!(g, GroundMove::Grab | GroundMove::DashGrab) {
+            if matches!(g, GroundMove::Grab | GroundMove::DashGrab | GroundMove::PivotGrab) {
                 for h in self.ground_hits.iter_mut().filter(|h| h.mv == g) {
                     h.sends = Sends::Front;
                 }

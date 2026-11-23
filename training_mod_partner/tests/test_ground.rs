@@ -23,7 +23,7 @@ fn the_built_in_kits_read_their_ground_moves() {
             // Every straight move of these five was captured, and the movement rule had all of them exactly. An angled one is
             // planned wherever the fighter has it (Fox's forward smash doesn't angle: no boxes).
             let has = k.ground_boxes.iter().any(|b| b.mv == g);
-            let grab = matches!(g, GroundMove::Grab | GroundMove::DashGrab);
+            let grab = matches!(g, GroundMove::Grab | GroundMove::DashGrab | GroundMove::PivotGrab);
             assert!(k.ground_planned(g) == ((g.angle() == 0 && !grab) || has), "{} {}: {:?} {:?}", k.name, g.name(), k.ground_check, k.ground_moves);
         }
         // Mario's and Kirby's forward tilts angle (Fox's and Peach's don't).
@@ -327,7 +327,7 @@ fn falcons_grabs_read_as_ground_moves() {
     let (Ok(kit), Ok(grab)) = (std::fs::read_to_string(base.join("airs/box/stage/m3t-in/kit-ft2/11.kit")),
                                std::fs::read_to_string(base.join("hurtfiles/cast_kit/ground/captain.ggrab"))) else { return };
     let k = FighterKit::parse(&format!("{kit}{grab}")).unwrap();
-    for g in [GroundMove::Grab, GroundMove::DashGrab] {
+    for g in [GroundMove::Grab, GroundMove::DashGrab, GroundMove::PivotGrab] {
         assert!(k.ground_planned(g), "{}", g.name());
         let hits: Vec<_> = k.ground_hits_of(g).collect();
         assert_eq!(hits.len(), 1, "{} {:?}", g.name(), hits);

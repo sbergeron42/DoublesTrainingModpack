@@ -96,6 +96,9 @@ const ANGLED_SMASH_XY: (i8, i8) = (110, 64);
 const SMASH: Buttons = Buttons::from_bits_truncate(ATTACK.bits() | Buttons::SMASH.bits());
 /// What a controller's grab button gives (the throw feeder's `GRAB`: the grab bit alone comes out a jab).
 const GRAB: Buttons = Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::GUARD.bits() | Buttons::CATCH.bits());
+/// A standing turn's stick (`GroundPlan::stand_turn`): past common.prc's turn_stick_x (0.2), under its dash_stick_x (0.85): 60 of 127
+/// turned Captain Falcon and Mario (pg2, 2026-11-22).
+const STAND_TURN_STICK: i8 = 60;
 /// A grab return's hold ends if it hasn't thrown by then (`ground_frame`).
 const GRAB_HOLD_MAX: u32 = 90;
 // Held through the jump squat, for a full hop: its jump_squat_frame + 3 (6 for the 3 of every fighter but one), at least
@@ -1645,6 +1648,7 @@ fn ground_move_of(moves: PartnerMove) -> Option<GroundMove> {
         PartnerMove::FSMASH_DOWN => Some(GroundMove::FsmashLw),
         PartnerMove::GRAB => Some(GroundMove::Grab),
         PartnerMove::DASH_GRAB => Some(GroundMove::DashGrab),
+        PartnerMove::PIVOT_GRAB => Some(GroundMove::PivotGrab),
         _ => None,
     }
 }
@@ -3970,9 +3974,9 @@ pub fn detail() -> String {
 /// A ground plan for the log: start_on,dash,back,hold,press,lr,hit_on,hit_frame,margin,robust,deep,walk,turns,turn_run.
 fn ground_plan_text(p: &GroundPlan) -> String {
     format!(
-        "{},{},{},{},{},{},{},{},{:.3},{},{},{},{},{},{}",
+        "{},{},{},{},{},{},{},{},{:.3},{},{},{},{},{},{},{}",
         p.start_on, p.dash as u8, p.back as u8, p.hold, p.press, p.lr, p.hit_on, p.hit_frame, p.margin, p.robust as u8, p.deep as u8,
-        p.walk as u8, p.turns as u8, p.turn_run as u8, p.jc as u8
+        p.walk as u8, p.turns as u8, p.turn_run as u8, p.jc as u8, p.stand_turn as u8
     )
 }
 
@@ -4072,6 +4076,7 @@ fn ground_move_title(mv: GroundMove) -> &'static str {
         GroundMove::FsmashLw => "forward smash down",
         GroundMove::Grab => "grab",
         GroundMove::DashGrab => "dash grab",
+        GroundMove::PivotGrab => "pivot grab",
     }
 }
 
@@ -4251,7 +4256,7 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     }
     // A grab that took the target: hold it, then throw toward you as soon as the throw is allowed (the throw feeder's input), and
     // end once the throw is over. The hold and the throw outlast the grab's boxes.
-    if matches!(hit.mv, GroundMove::Grab | GroundMove::DashGrab) && r.attack_seen.is_some() {
+    if matches!(hit.mv, GroundMove::Grab | GroundMove::DashGrab | GroundMove::PivotGrab) && r.attack_seen.is_some() {
         if is_holding(status) || status == *FIGHTER_STATUS_KIND_THROW {
             let since = *r.grabbed.get_or_insert(now);
             if status == *FIGHTER_STATUS_KIND_THROW {
@@ -4311,6 +4316,9 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         if p.turns { -lr * STICK } else { lr * STICK }
     } else if walking {
         lr * if t < WALK_FULL_ON as i64 { WALK_FIRST_STICK } else { STICK }
+    } else if p.stand_turn && t == 0 {
+        // A standing turn: the stick at turn range, toward the turned facing (a full stick is a dash back, pg1).
+        lr * STAND_TURN_STICK
     } else {
         0
     };
@@ -4342,6 +4350,8 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
             GroundMove::Grab => pad(GRAB, 0),
             // With the dash's stick still held, as a dash attack's.
             GroundMove::DashGrab => pad(GRAB, stick_x),
+            // The stick back against the dash with the grab: its turned facing (`lr`).
+            GroundMove::PivotGrab => pad(GRAB, lr * STICK),
             GroundMove::FsmashHi | GroundMove::FsmashLw => {
                 pad_xy(SMASH, lr * ANGLED_SMASH_XY.0, hit.mv.angle() * ANGLED_SMASH_XY.1)
             }
@@ -4417,6 +4427,7 @@ fn ground_move_status(mv: GroundMove) -> i32 {
         GroundMove::FtiltHi | GroundMove::FtiltLw => *FIGHTER_STATUS_KIND_ATTACK_S3,
         GroundMove::Grab => *FIGHTER_STATUS_KIND_CATCH,
         GroundMove::DashGrab => *FIGHTER_STATUS_KIND_CATCH_DASH,
+        GroundMove::PivotGrab => *FIGHTER_STATUS_KIND_CATCH_TURN,
     }
 }
 
@@ -4457,7 +4468,7 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
         _ => String::new(),
     };
     // A grab return: the grab took the target, and the throw sent it toward you (`Rep::throw_dir` against where you are).
-    if matches!(hit.mv, GroundMove::Grab | GroundMove::DashGrab) {
+    if matches!(hit.mv, GroundMove::Grab | GroundMove::DashGrab | GroundMove::PivotGrab) {
         let wrong = r.ground_status >= 0 && r.ground_status != ground_move_status(hit.mv);
         return match r.grabbed {
             _ if wrong => ("wrong_move", format!("Wrong move: status {} came out, not the {}", r.ground_status, hit.mv.name())),
