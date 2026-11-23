@@ -529,6 +529,8 @@ pub struct Kit<'a> {
     pub dash_len: u32,
     pub turn_dash_len: u32,
     pub turn_len: u32,
+    /// Whether ground plans may start with a dash dance or a fox trot (`ground_leads`).
+    pub lead_dashes: bool,
     pub dash_brake: f32,
     pub dash_brake_from: u32,
     /// A run that isn't `held_run_step`'s (milestone 3, from the fighter's ground capture: `ground_path`): its speeds on its first
@@ -1111,6 +1113,102 @@ pub struct GroundFrame {
 ///   (0.0217) a frame after a bump on its first frames, to 0.0002. Luigi's brake starts from 1.627, 0.0014 over the run's speed:
 ///   not modelled.
 pub fn ground_path(kit: &Kit, x: f32, way: f32, back: bool, hold: u32, frames: u32) -> Vec<GroundFrame> {
+    ground_path_led(kit, x, way, back, hold, frames, None)
+}
+
+/// Dash dances and fox trots (the user, 2026-11-23: "the planner doesnt know how to dash dance ... one where you cancel an initial
+/// dash into a backdash, roughly a 6f window ... and one where you dash back out of initial dash on around frame 15", "the planner
+/// doesnt know how to fox trot, where they cancel an initial dash into another initial dash"). PC lane captures dd1 of Captain
+/// Falcon, Mario, Inkling and Donkey Kong (mod test_script.rs kit_dash_dance; the agent repo's docs/PARTNER_GROUND.md "Dash dances
+/// and fox trots"), the same for all four, as common.prc has them (turn_dash_frame 5, retry_turn_dash_frame 13, re_dash_frame 15):
+/// - the stick back on the dash's frame 1 to `TURN_DASH_NOW`: the turn dash shows on the next frame;
+/// - the stick back (held) on its frame 6 to 14: the turn dash shows on frame `TURN_DASH_RETRY`; on frame 15 (a fighter still in its
+///   dash then: Captain Falcon's and Donkey Kong's dash_run 15) on 16. Only if the dash hasn't become a run: by then the stick must
+///   have left forward on its frame `dash_run` at the latest (Mario's and Inkling's 10);
+/// - the turn dash's frame 1 moves the dash's speed that frame v (let go: braked), its next two `TURN_DASH_KEEP` v less
+///   `ground_brake` once and twice, still along the first dash's way, then it moves the dash speed less that last slide the other
+///   way, keeps it `dash_holds` + 1 frames and goes on as a dash back from standing does (`ground_path`'s back);
+/// - a fox trot: the stick let go one frame, on the dash's frame `TROT_FROM` to 14 (and its `dash_run` at the latest), and full
+///   along again from the next: a new dash shows on frame `RE_DASH` (let go on 15: on 17), moving that frame as the first did, then
+///   as a dash from standing. Let go on frame 6 (the stick back along on 7) the dash went on and ended in a walk: no new dash.
+pub const TURN_DASH_NOW: u32 = 5;
+pub const TURN_DASH_RETRY: u32 = 15;
+pub const RE_DASH: u32 = 16;
+pub const TROT_FROM: u32 = 10;
+/// common.prc dash_end_speed_mul.
+pub const TURN_DASH_KEEP: f32 = 0.67;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LeadKind {
+    #[default]
+    None,
+    Dance,
+    Trot,
+}
+
+/// A first dash before the plan's own (`GroundPlan::lead`): a dash dance or a fox trot into it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lead {
+    pub kind: LeadKind,
+    /// The first dash's stick, from `pre` frames before the plan's dash: along its way for `k` frames, then against it (a dance, on
+    /// into the plan's dash), or let go one frame and along again (a trot).
+    pub k: u32,
+    pub pre: u32,
+    /// The first dash is a dash back from standing.
+    pub back: bool,
+    /// Where the partner is the frame before the plan's dash's frame 0.
+    pub x: f32,
+    /// The first dash's moves (world x) on the plan's dash's frames 0 to 4.
+    pub carry: [f32; 5],
+    /// The plan's dash's speed: a dance's, `dash_speed` less the slide.
+    pub dash_speed: f32,
+    /// How far the first dash goes along its way, from where it started.
+    pub reach: f32,
+}
+
+/// The dash dances and fox trots out of standing at `x` facing `facing` (`TURN_DASH_NOW` ...): each with the way the plan's dash
+/// goes and whether it turns (a dash back's lag: a dance).
+pub fn ground_leads(kit: &Kit, x: f32, facing: f32) -> Vec<(f32, bool, Lead)> {
+    let mut out = Vec::new();
+    let b = kit.ground_brake;
+    for back1 in [false, true] {
+        let way1 = if back1 { -facing } else { facing };
+        let run1 = if back1 { kit.turn_dash_run } else { kit.dash_run };
+        // Dances: the stick back on frame k (published on ground_path's k: the dash's frame k reads it).
+        let ks = (2..=TURN_DASH_NOW).chain([6, 10, 14, 15].into_iter().filter(|&k| k <= run1));
+        for k in ks {
+            let start = if k <= TURN_DASH_NOW { k } else { k.max(TURN_DASH_RETRY - 1) };
+            let first = ground_path(kit, x, way1, back1, k, start + 3);
+            let v = first[start as usize + 2].speed;
+            let (s1, s2) = ((TURN_DASH_KEEP * v - b).max(0.0), (TURN_DASH_KEEP * v - 2.0 * b).max(0.0));
+            let mv = |t: u32| first[t as usize].x - first[t as usize - 1].x;
+            let carry = [mv(start), mv(start + 1), mv(start + 2), way1 * s1, way1 * s2];
+            let reach = (first[start as usize + 2].x - x) * way1 + s1 + s2;
+            let lead = Lead { kind: LeadKind::Dance, k, pre: start, back: back1, x: first[start as usize - 1].x, carry, dash_speed: kit.dash_speed - s2, reach };
+            out.push((-way1, true, lead));
+        }
+        // Trots: let go on frame k, the stick along again from k + 1.
+        for k in (TROT_FROM..=15).filter(|&k| k <= run1 && (k == TROT_FROM || k == 14 || k == 15)) {
+            let start = (k + 1).max(RE_DASH - 1);
+            let mut path = ground_path(kit, x, way1, back1, k, k + 3);
+            while path.len() < start as usize + 3 {
+                let last = *path.last().unwrap();
+                let speed = held_run_step(kit, last.speed).min(DASH_SPEED_CAP);
+                path.push(GroundFrame { x: last.x + way1 * speed, speed, state: last.state });
+            }
+            let mv = |t: u32| path[t as usize].x - path[t as usize - 1].x;
+            let carry = [mv(start), mv(start + 1), mv(start + 2), 0.0, 0.0];
+            let reach = (path[start as usize + 2].x - x) * way1;
+            let lead = Lead { kind: LeadKind::Trot, k, pre: start, back: back1, x: path[start as usize - 1].x, carry, dash_speed: kit.dash_speed, reach };
+            out.push((way1, false, lead));
+        }
+    }
+    out
+}
+
+/// `ground_path` after a first dash (`Lead`): from its `x`, the first dash's moves added on frames 0 to 4, at its `dash_speed`.
+pub fn ground_path_led(kit: &Kit, x: f32, way: f32, back: bool, hold: u32, frames: u32, lead: Option<&Lead>) -> Vec<GroundFrame> {
+    let ds = lead.map_or(kit.dash_speed, |l| l.dash_speed);
     let lag = if back { kit.turn_dash_lag as i64 } else { 0 };
     let (run_from, dash_len) = if back { (kit.turn_dash_run, kit.turn_dash_len) } else { (kit.dash_run, kit.dash_len) };
     let (mut x, mut speed, mut state, mut ran) = (x, 0.0f32, Ground::Wait, 0usize);
@@ -1131,7 +1229,7 @@ pub fn ground_path(kit: &Kit, x: f32, way: f32, back: bool, hold: u32, frames: u
         speed = match state {
             Ground::Wait => 0.0,
             Ground::Dash { .. } if moving < 2 => 0.0,
-            Ground::Dash { .. } if moving == 2 => kit.dash_speed,
+            Ground::Dash { .. } if moving == 2 => ds,
             Ground::Dash { .. } if moving <= 2 + kit.dash_holds as i64 => speed,
             Ground::Dash { let_go: false, .. } => held_run_step(kit, speed).min(DASH_SPEED_CAP),
             Ground::Run => {
@@ -1161,6 +1259,9 @@ pub fn ground_path(kit: &Kit, x: f32, way: f32, back: bool, hold: u32, frames: u
         // The frame the dash gets moving shows its speed; the partner moves from the next.
         if !matches!(state, Ground::Dash { .. } if moving <= 2) {
             x += way * speed;
+        }
+        if let Some(l) = lead.filter(|_| t < 5) {
+            x += l.carry[t as usize];
         }
         out.push(GroundFrame { x, speed, state });
     }
@@ -1436,6 +1537,14 @@ pub struct GroundPlan {
     /// A standing grab turned round (the user, 2026-11-22: "you can standing grab out of turnaround"): the stick back at turn range
     /// (`STAND_TURN_STICK`) on `start_on`, the grab on `start_on + press` (1 frame later); `lr` the turned facing.
     pub stand_turn: bool,
+    /// A first dash before this one (`Lead`, `ground_leads`): a dash dance (its stick along the first dash's way for `lead_k`
+    /// frames from `start_on - lead_pre`, then against it into this dash's) or a fox trot (along `lead_k` frames, let go one, along
+    /// again into this dash's). `lead_back`: the first dash is a dash back from standing; `back` is then whether this one goes against
+    /// the facing the partner started with.
+    pub lead: LeadKind,
+    pub lead_k: u32,
+    pub lead_pre: u32,
+    pub lead_back: bool,
     pub hold: u32,
     /// The attack's input, published on ground_path's frame `press`.
     pub press: u32,
@@ -1492,6 +1601,8 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
     let (mut wrong_box, mut wrong_way, mut earliest_window) = (false, false, u32::MAX);
     let rank = |q: &GroundPlan| (2 - q.robust as u8 - q.deep as u8, !q.robust as u8, -q.margin.min(WANTED_MARGIN), q.hit_on, -q.margin);
     // One attack: applied on offset `applied`, its first frame at x1 moving v1, facing lr.
+    // Whether `best` is robust and deep yet (`best` itself is borrowed by `attack`).
+    let good = core::cell::Cell::new(false);
     let mut attack = |p: GroundPlan, x1: f32, v1: f32, mm: &GroundMotion| {
         let applied = p.start_on + p.press;
         if applied + first_box > horizon && earliest_window != u32::MAX {
@@ -1528,6 +1639,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 let q = GroundPlan { robust, deep, ..q };
                 if beats(&q) {
                     best = Some(q);
+                    good.set(good.get() || (q.robust && q.deep));
                 }
             }
             Some((_, _, _, Hit::WrongHitbox)) => wrong_box = true,
@@ -1548,6 +1660,10 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         turn_run: false,
         jc: false,
         stand_turn: false,
+        lead: LeadKind::None,
+        lead_k: 0,
+        lead_pre: 0,
+        lead_back: false,
         hold: 0,
         press: 0,
         lr: facing,
@@ -1601,14 +1717,41 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
     }
     // Out of a dash: ground_path's frame t + 2 is the attack's first (its input published on t shows two frames later).
     let tail = GROUND_MAX_HOLD + GROUND_LET_GO_WAIT + DASH_TILT_FROM + 3;
-    for back in [false, true] {
-        let way = if back { -facing } else { facing };
-        let room = if back { run_room.1.min(room.1) } else { run_room.0.min(room.0) };
+    let ways = |w: f32| if w * facing > 0.0 { run_room.0.min(room.0) } else { run_room.1.min(room.1) };
+    let mut legs: Vec<(f32, bool, Option<Lead>)> = vec![(facing, false, None), (-facing, true, None)];
+    if kit.lead_dashes {
+        for (w, b, l) in ground_leads(kit, x, facing) {
+            let way1 = if l.kind == LeadKind::Dance { -w } else { w };
+            if l.reach <= ways(way1) && earliest + l.pre + 4 < horizon + 30 {
+                legs.push((w, b, Some(l)));
+            }
+        }
+    }
+    for (way, back, lead) in legs {
+        // A dance or trot only where nothing without one is robust and deep: they take 3 to 7 times as long to plan (Captain
+        // Falcon's kit on the PC, 2026-11-23: an up smash's worst 0.65 ms without, 2.6 ms with).
+        if lead.is_some() && good.get() {
+            break;
+        }
+        let lead = lead.as_ref();
+        let x0 = lead.map_or(x, |l| l.x);
+        let gp = |hold: u32, frames: u32| ground_path_led(kit, x0, way, back, hold, frames, lead);
+        let room = ways(way);
+        // A dance's or trot's first presses are on the first dash's moves: not modelled, so none before the plan's dash's frame 5.
+        let min_press = if lead.is_some() { 5 } else { 0 };
+        let mut attack = |p: GroundPlan, x1: f32, v1: f32, mm: &GroundMotion| {
+            if p.press >= min_press {
+                attack(p, x1, v1, mm)
+            }
+        };
         // Facing the dash's way, or (a move whose input points its facing, the forward tilt) turned round against it once a tilt
         // comes out of the dash let go (`Ground::Dash { n >= DASH_TILT_FROM }`).
         let along = faces_ok(way);
         let turned = m.reverses && faces_ok(-way);
-        let dashed = GroundPlan { dash: true, back, lr: way, ..plain };
+        let dashed = match lead {
+            Some(l) => GroundPlan { dash: true, back: way * facing < 0.0, lr: way, start_on: earliest + l.pre, lead: l.kind, lead_k: l.k, lead_pre: l.pre, lead_back: l.back, ..plain },
+            None => GroundPlan { dash: true, back, lr: way, ..plain },
+        };
         let inside = |gx: f32| (gx - x) * way <= room;
         // Out of the run's turnaround (the user, 2026-11-21: "on frame 1 of running turnaround you can utilt", and the down and
         // forward tilts): the stick held `hold` frames into the run, flicked back on frame `hold`, the tilt on the turnaround's
@@ -1621,7 +1764,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         // (the down tilt alone has a lead), the forward tilt's on `turn_run_f`. Without them, the rule (d4 less ground_brake).
         let first = if m.reverses { table.get(frames) } else { table.get(frames + (m.lead > 0) as usize).or(table.get(frames)) };
         if m.kind == GroundKind::Tilt && table.len() >= frames && faces_ok(-way) {
-            let path = ground_path(kit, x, way, back, GROUND_MAX_HOLD + 2, GROUND_MAX_HOLD + 3);
+            let path = gp(GROUND_MAX_HOLD + 2, GROUND_MAX_HOLD + 3);
             for hold in 1..=GROUND_MAX_HOLD {
                 let last = path[hold as usize + 1];
                 if last.state != Ground::Run || !inside(last.x) {
@@ -1644,13 +1787,13 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         // it faces back sliding on at `JC_TURN_KEEP` of it (`jc_slide`). Not out of a run: there the jump doesn't turn (the stick
         // must flick a frame before it, a run's turnaround, not modelled yet).
         if m.kind == GroundKind::UpSmash && faces_ok(-way) {
-            let path = ground_path(kit, x, way, back, GROUND_MAX_HOLD + 1, GROUND_MAX_HOLD + 3);
+            let path = gp(GROUND_MAX_HOLD + 1, GROUND_MAX_HOLD + 3);
             for t in 1..=GROUND_MAX_HOLD {
                 let Some(last) = path.get(t as usize + 1) else { break };
                 if !matches!(last.state, Ground::Dash { .. }) {
                     break;
                 }
-                let held = ground_path(kit, x, way, back, t, t + 2)[t as usize + 1];
+                let held = gp(t, t + 2)[t as usize + 1];
                 let (x1, v1, mm) = jc_slide(kit, m, held.x, held.speed, way, back);
                 if inside(x1) {
                     attack(GroundPlan { hold: t, press: t + JC_SQUAT, lr: -way, turns: true, jc: true, ..dashed }, x1, way * v1, &mm);
@@ -1662,7 +1805,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         // speed less `ground_brake`, then `JC_TURN_KEEP` of that less the brake, then the brake a frame (Captain Falcon 2.16, 2.05,
         // 1.27, 1.16 ...; Mario 1.83, 1.73, 1.06, 0.96 ...: pg1).
         if m.kind == GroundKind::PivotGrab && faces_ok(-way) {
-            let path = ground_path(kit, x, way, back, u32::MAX / 2, GROUND_MAX_HOLD + 3);
+            let path = gp(u32::MAX / 2, GROUND_MAX_HOLD + 3);
             for press in 2..=GROUND_MAX_HOLD {
                 let Some(&f) = path.get(press as usize + 1) else { break };
                 if !matches!(f.state, Ground::Dash { .. } | Ground::Run) || f.speed <= 0.0 {
@@ -1681,7 +1824,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         // start's double brake (jc4; Captain Falcon's alike where nothing pushed him).
         let jc_table = kit.turn_run;
         if m.kind == GroundKind::UpSmash && jc_table.len() > JC_RUN_FRAMES && faces_ok(-way) {
-            let path = ground_path(kit, x, way, back, GROUND_MAX_HOLD + 2, GROUND_MAX_HOLD + 3);
+            let path = gp(GROUND_MAX_HOLD + 2, GROUND_MAX_HOLD + 3);
             for hold in 1..=GROUND_MAX_HOLD {
                 let last = path[hold as usize + 1];
                 if last.state != Ground::Run || !inside(last.x) {
@@ -1699,7 +1842,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
             continue;
         }
         if m.kind.holds_stick() && along {
-            let path = ground_path(kit, x, way, back, u32::MAX / 2, GROUND_MAX_HOLD + 3);
+            let path = gp(u32::MAX / 2, GROUND_MAX_HOLD + 3);
             for press in 2..=GROUND_MAX_HOLD {
                 let Some(&f) = path.get(press as usize + 2) else { break };
                 // A move that sets its own first step (`GroundMotion::first_step`) moves that from the frame before.
@@ -1722,7 +1865,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         // 1.148, 1.046 out of Mario's brake, 1.658, 1.454, 1.250 out of his dash).
         let slid_m = GroundMotion { start_brake: 1.0, ..*m };
         for hold in (1..=GROUND_MAX_HOLD).filter(|_| m.kind != GroundKind::DashAttack) {
-            let path = ground_path(kit, x, way, back, hold, tail);
+            let path = gp(hold, tail);
             // After the dash's stick, and its lead (published from press - lead on, after the dash's last at hold - 1).
             let Some(from) = (hold + m.lead.max(1)..tail - 2).find(|&t| ground_starts(path[t as usize].state).allows(m.kind)) else { continue };
             for press in from..=(from + GROUND_LET_GO_WAIT).min(tail - 3) {
@@ -3987,6 +4130,7 @@ mod tests {
             dash_len: 29,
             turn_dash_len: 31,
             turn_len: 15,
+            lead_dashes: true,
             ..kit()
         }
     }

@@ -313,6 +313,7 @@ pub const ZELDA_KIT: Kit<'static> = Kit {
     dash_len: 37,
     turn_dash_len: 39,
     turn_len: 11,
+    lead_dashes: true,
     dash_brake: 0.116,
     dash_brake_from: 0,
     run_start: &[],

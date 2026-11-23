@@ -335,3 +335,29 @@ fn falcons_grabs_read_as_ground_moves() {
         assert!(k.ground_air_boxes(g).iter().all(|b| b.id == 1), "{:?}", k.ground_air_boxes(g));
     }
 }
+
+#[test]
+fn dash_dances_and_fox_trots_move_as_captured() {
+    // Mario (PC lane dd1, 2026-11-23): the stick back on his dash's frame 3, then a fox trot let go on frame 10.
+    let k = kit_of(0);
+    let hit = *k.ground_hits_of(GroundMove::Ftilt).last().unwrap();
+    let kit = k.kit(k.ground_attack(&hit), &ZELDA_KIT);
+    let leads = ground_leads(&kit, 0.0, 1.0);
+    let (way, back, d) = *leads.iter().find(|(_, _, l)| l.kind == LeadKind::Dance && l.k == 3 && !l.back).unwrap();
+    assert!(way == -1.0 && back && d.pre == 3, "{d:?}");
+    // The turn dash's frame moves the dash's 1.936, then 0.67 of it less his brake (0.102) once and twice, then 1.936 less that
+    // last slide the other way.
+    let path = ground_path_led(&kit, d.x, way, back, 20, 10, Some(&d));
+    let moves: Vec<f32> = (2..7).map(|t| path[t].x - path[t - 1].x).collect();
+    for (got, want) in moves.iter().zip([1.936, 1.1951, 1.0931, -0.8429, -0.8429]) {
+        assert!((got - want).abs() < 0.001, "{moves:?}");
+    }
+    // Back on frame 6: the turn waits for frame 15 (the plan's dash starts 14 frames in).
+    assert!(leads.iter().any(|(_, _, l)| l.kind == LeadKind::Dance && l.k == 6 && l.pre == 14));
+    // His dash is a run from frame 11: no dance from frame 14 and no trot let go after 10.
+    assert!(!leads.iter().any(|(_, _, l)| l.kind == LeadKind::Dance && l.k == 14 && !l.back));
+    let trots: Vec<u32> = leads.iter().filter(|(_, _, l)| l.kind == LeadKind::Trot && !l.back).map(|(_, _, l)| l.k).collect();
+    assert_eq!(trots, vec![10]);
+    let (_, _, t) = *leads.iter().find(|(_, _, l)| l.kind == LeadKind::Trot && !l.back).unwrap();
+    assert_eq!(t.pre, 15);
+}

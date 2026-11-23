@@ -53,7 +53,7 @@ use training_mod_partner::plan::{plan_run_at, MAX_RUN, FastFall,
 use training_mod_partner::kit::{generated_kit_file, ground_kit_file, kit_file, Aerial, FighterKit, GroundHit, GroundMove, Hit, AERIALS, FRESH_DAMAGE, GROUND_MOVES, KIT_SD, SHORT_HOP_DAMAGE};
 use training_mod_partner::hits::HitMove;
 use training_mod_partner::knockback::{hitlag_keep, launch_at_hitlag_end, Target as KbTarget};
-use training_mod_partner::plan::{ground_path, ground_walk_path, run_frame_for, Ground, JC_SQUAT, TURN_RUN_FRAMES, TURN_RUN_PRESS};
+use training_mod_partner::plan::{ground_path, ground_walk_path, run_frame_for, Ground, LeadKind, JC_SQUAT, TURN_RUN_FRAMES, TURN_RUN_PRESS};
 use training_mod_partner::prepos::{predict_hit, Scene as PreScene};
 use training_mod_partner::knockback::{hitlag_end_from_hit, DI_FAN};
 use training_mod_partner::predict::{predict, Contact, Point};
@@ -3971,12 +3971,13 @@ pub fn detail() -> String {
     )
 }
 
-/// A ground plan for the log: start_on,dash,back,hold,press,lr,hit_on,hit_frame,margin,robust,deep,walk,turns,turn_run.
+/// A ground plan for the log: start_on,dash,back,hold,press,lr,hit_on,hit_frame,margin,robust,deep,walk,turns,turn_run,jc,stand_turn,
+/// lead (0 none, 1 dance, 2 trot),lead_k,lead_pre,lead_back.
 fn ground_plan_text(p: &GroundPlan) -> String {
     format!(
-        "{},{},{},{},{},{},{},{},{:.3},{},{},{},{},{},{},{}",
+        "{},{},{},{},{},{},{},{},{:.3},{},{},{},{},{},{},{},{},{},{},{}",
         p.start_on, p.dash as u8, p.back as u8, p.hold, p.press, p.lr, p.hit_on, p.hit_frame, p.margin, p.robust as u8, p.deep as u8,
-        p.walk as u8, p.turns as u8, p.turn_run as u8, p.jc as u8, p.stand_turn as u8
+        p.walk as u8, p.turns as u8, p.turn_run as u8, p.jc as u8, p.stand_turn as u8, p.lead as u8, p.lead_k, p.lead_pre, p.lead_back as u8
     )
 }
 
@@ -4309,8 +4310,28 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     let turn_pressed = p.start_on + p.press + TURN_RUN_PRESS - TURN_RUN_FRAMES;
     let flicked = p.turn_run && t >= p.hold as i64 && on < turn_pressed;
     let press_on = if p.turn_run && !p.jc { turn_pressed } else { press_on };
+    // A dash dance or fox trot first (`GroundPlan::lead`, the user, 2026-11-23): from `start_on - lead_pre`, the first dash's stick
+    // for `lead_k` frames, then against it into this dash's (a dance), or let go one frame and along again (a trot).
+    let way2 = if p.turns { -lr } else { lr };
+    let lt = on as i64 - (p.start_on as i64 - p.lead_pre as i64);
+    let lead_stick = if p.lead != LeadKind::None && lt >= 0 && t < 0 {
+        let way1 = if p.lead == LeadKind::Dance { -way2 } else { way2 };
+        Some(if lt < p.lead_k as i64 {
+            way1 * STICK
+        } else if p.lead == LeadKind::Dance {
+            way2 * STICK
+        } else if lt == p.lead_k as i64 {
+            0
+        } else {
+            way1 * STICK
+        })
+    } else {
+        None
+    };
     // A turned plan (`GroundPlan::turns`) dashes against the facing its attack has.
-    let stick_x = if flicked {
+    let stick_x = if let Some(x) = lead_stick {
+        x
+    } else if flicked {
         lr * STICK
     } else if dashing {
         if p.turns { -lr * STICK } else { lr * STICK }

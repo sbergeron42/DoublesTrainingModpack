@@ -1602,6 +1602,7 @@ impl FighterKit {
                 dash_len: m.ground.dash_len.unwrap_or(rest.dash_len),
                 turn_dash_len: m.ground.turn_dash_len.unwrap_or(rest.turn_dash_len),
                 turn_len: m.ground.turn_len.unwrap_or(rest.turn_len),
+                lead_dashes: rest.lead_dashes,
                 dash_brake: m.ground.dash_brake.unwrap_or(m.ground_brake),
                 dash_brake_from: m.ground.dash_brake_from.unwrap_or(0),
                 turn_dash_lag: m.ground.turn_dash_lag.unwrap_or(rest.turn_dash_lag),

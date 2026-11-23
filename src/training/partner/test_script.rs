@@ -345,6 +345,58 @@ const KIT_GM_PG_RUN_TURN_3: u32 = 387;
 const KIT_GM_PG_WALK_GRAB: u32 = 388;
 const KIT_GM_PG_WALK_GRAB_NEUTRAL: u32 = 389;
 const KIT_GM_PG_ITEMS: [u32; 21] = [KIT_GM_PG_TURN_1, KIT_GM_PG_TURN_2, KIT_GM_PG_TURN_3, KIT_GM_PG_TURN_4, KIT_GM_PG_TURN_5, KIT_GM_PG_TURN_6, KIT_GM_PG_TURN_NEUTRAL_8, KIT_GM_PG_DASH_FLICK_0, KIT_GM_PG_DASH_FLICK_1, KIT_GM_PG_DASH_FLICK_2, KIT_GM_PG_DASH_FLICK_3, KIT_GM_PG_DBACK_1, KIT_GM_PG_DBACK_2, KIT_GM_PG_DBACK_3, KIT_GM_PG_DBACK_4, KIT_GM_PG_RUN_TURN_0, KIT_GM_PG_RUN_TURN_1, KIT_GM_PG_RUN_TURN_2, KIT_GM_PG_RUN_TURN_3, KIT_GM_PG_WALK_GRAB, KIT_GM_PG_WALK_GRAB_NEUTRAL];
+// Dash dances and fox trots (the user, 2026-11-23: "the planner doesnt know how to dash dance ... one where you cancel an initial
+// dash into a backdash, roughly a 6f window ... and one where you dash back out of initial dash on around frame 15", "fox trot,
+// where they cancel an initial dash into another initial dash", "control the distance of the initial dash by controlling the X
+// value of the L stick"). A dash (stick full forward from frame 0), the stick full back from frame k held 25 frames; the stick
+// let go on frame k (two frames for trot2) and full forward again held 25; the stick flicked straight to x and held 50 frames
+// (flick_hold: full for 3 frames, then 110; trot_hold: 110 throughout with a let-go on frame 15). common.prc: turn_dash_frame 5,
+// retry_turn_dash_frame 13, re_dash_frame 15, dash_stick_x 0.85 (107.95 of 127).
+const KIT_GM_DD_BACK_3: u32 = 390;
+const KIT_GM_DD_BACK_5: u32 = 391;
+const KIT_GM_DD_BACK_6: u32 = 392;
+const KIT_GM_DD_BACK_7: u32 = 393;
+const KIT_GM_DD_BACK_8: u32 = 394;
+const KIT_GM_DD_BACK_10: u32 = 395;
+const KIT_GM_DD_BACK_12: u32 = 396;
+const KIT_GM_DD_BACK_13: u32 = 397;
+const KIT_GM_DD_BACK_14: u32 = 398;
+const KIT_GM_DD_BACK_15: u32 = 399;
+const KIT_GM_DD_BACK_16: u32 = 400;
+const KIT_GM_DD_BACK_18: u32 = 401;
+const KIT_GM_DD_BACK_22: u32 = 402;
+const KIT_GM_DD_TROT_6: u32 = 403;
+const KIT_GM_DD_TROT_10: u32 = 404;
+const KIT_GM_DD_TROT_12: u32 = 405;
+const KIT_GM_DD_TROT_13: u32 = 406;
+const KIT_GM_DD_TROT_14: u32 = 407;
+const KIT_GM_DD_TROT_15: u32 = 408;
+const KIT_GM_DD_TROT_16: u32 = 409;
+const KIT_GM_DD_TROT_18: u32 = 410;
+const KIT_GM_DD_TROT_24: u32 = 411;
+const KIT_GM_DD_TROT2_15: u32 = 412;
+const KIT_GM_DD_HOLD_127: u32 = 413;
+const KIT_GM_DD_HOLD_120: u32 = 414;
+const KIT_GM_DD_HOLD_114: u32 = 415;
+const KIT_GM_DD_HOLD_110: u32 = 416;
+const KIT_GM_DD_HOLD_108: u32 = 417;
+const KIT_GM_DD_FLICK_HOLD_110: u32 = 418;
+const KIT_GM_DD_TROT_HOLD_110_15: u32 = 419;
+const KIT_GM_DD_BB_3: u32 = 420;
+const KIT_GM_DD_BB_5: u32 = 421;
+const KIT_GM_DD_BB_6: u32 = 422;
+const KIT_GM_DD_BB_10: u32 = 423;
+const KIT_GM_DD_BB_12: u32 = 424;
+const KIT_GM_DD_BB_14: u32 = 425;
+const KIT_GM_DD_BB_15: u32 = 426;
+const KIT_GM_DD_BB_17: u32 = 427;
+const KIT_GM_DD_BB_18: u32 = 428;
+const KIT_GM_DD_BTROT_10: u32 = 429;
+const KIT_GM_DD_BTROT_12: u32 = 430;
+const KIT_GM_DD_BTROT_14: u32 = 431;
+const KIT_GM_DD_BTROT_15: u32 = 432;
+const KIT_GM_DD_BTROT_17: u32 = 433;
+const KIT_GM_DD_ITEMS: [u32; 44] = [KIT_GM_DD_BACK_3, KIT_GM_DD_BACK_5, KIT_GM_DD_BACK_6, KIT_GM_DD_BACK_7, KIT_GM_DD_BACK_8, KIT_GM_DD_BACK_10, KIT_GM_DD_BACK_12, KIT_GM_DD_BACK_13, KIT_GM_DD_BACK_14, KIT_GM_DD_BACK_15, KIT_GM_DD_BACK_16, KIT_GM_DD_BACK_18, KIT_GM_DD_BACK_22, KIT_GM_DD_TROT_6, KIT_GM_DD_TROT_10, KIT_GM_DD_TROT_12, KIT_GM_DD_TROT_13, KIT_GM_DD_TROT_14, KIT_GM_DD_TROT_15, KIT_GM_DD_TROT_16, KIT_GM_DD_TROT_18, KIT_GM_DD_TROT_24, KIT_GM_DD_TROT2_15, KIT_GM_DD_HOLD_127, KIT_GM_DD_HOLD_120, KIT_GM_DD_HOLD_114, KIT_GM_DD_HOLD_110, KIT_GM_DD_HOLD_108, KIT_GM_DD_FLICK_HOLD_110, KIT_GM_DD_TROT_HOLD_110_15, KIT_GM_DD_BB_3, KIT_GM_DD_BB_5, KIT_GM_DD_BB_6, KIT_GM_DD_BB_10, KIT_GM_DD_BB_12, KIT_GM_DD_BB_14, KIT_GM_DD_BB_15, KIT_GM_DD_BB_17, KIT_GM_DD_BB_18, KIT_GM_DD_BTROT_10, KIT_GM_DD_BTROT_12, KIT_GM_DD_BTROT_14, KIT_GM_DD_BTROT_15, KIT_GM_DD_BTROT_17];
 const KIT_GM2_ITEMS: [u32; 119] = [KIT_GM_PG_TURN_1, KIT_GM_PG_TURN_2, KIT_GM_PG_TURN_3, KIT_GM_PG_TURN_4, KIT_GM_PG_TURN_5, KIT_GM_PG_TURN_6, KIT_GM_PG_TURN_NEUTRAL_8, KIT_GM_PG_DASH_FLICK_0, KIT_GM_PG_DASH_FLICK_1, KIT_GM_PG_DASH_FLICK_2, KIT_GM_PG_DASH_FLICK_3, KIT_GM_PG_DBACK_1, KIT_GM_PG_DBACK_2, KIT_GM_PG_DBACK_3, KIT_GM_PG_DBACK_4, KIT_GM_PG_RUN_TURN_0, KIT_GM_PG_RUN_TURN_1, KIT_GM_PG_RUN_TURN_2, KIT_GM_PG_RUN_TURN_3, KIT_GM_PG_WALK_GRAB, KIT_GM_PG_WALK_GRAB_NEUTRAL, KIT_GM_JC_RUN_FLICK_FWD, KIT_GM_JC_RUN_HOLD_FWD, KIT_GM_JC_RUN_TURN_FWD, KIT_GM_JC_DBACK_6_FWD, KIT_GM_JC_DBACK_6_BACK, KIT_GM_JC_DBACK_6_HOLD_FWD, KIT_GM_JC_WALK_BACK_FWD, KIT_GM_JC_STAND, KIT_GM_JC_STAND_A, KIT_GM_JC_DASH_3, KIT_GM_JC_DASH_3_BACK, KIT_GM_JC_DASH_3_UPBACK, KIT_GM_JC_DBACK_1, KIT_GM_JC_DBACK_1_FWD, KIT_GM_JC_RUN_BACK, KIT_GM_JC_RUN_BACK_FWD, KIT_GM_JC_DASH_3_LATE, KIT_GM_JC_DBACK_1_NEUTRAL, KIT_GM_JAB_STRING_3, KIT_GM_JAB_STRING_4, KIT_GM_JAB_STRING_5, KIT_GM_JAB_STRING_6, KIT_GM_JAB_STRING_8, KIT_GM_JAB_STRING_10, KIT_GM_RUN_TURN_UTILT_1, KIT_GM_RUN_TURN_UTILT_2, KIT_GM_RUN_TURN_UTILT_3, KIT_GM_RUN_TURN_DTILT_1, KIT_GM_RUN_TURN_DTILT_2, KIT_GM_RUN_TURN_DTILT_3, KIT_GM_RUN_TURN_FTILT_0, KIT_GM_RUN_TURN_FTILT_1, KIT_GM_RUN_TURN_FTILT_2, KIT_GM_RUN_TURN_FTILT_3, KIT_GM_WALK_OPT2, KIT_GM_WALK_OPT3, KIT_GM_WALK_OPT4, KIT_GM_WALK_107, KIT_GM_WALK_OPT3_100, KIT_GM_WALK_JAB, KIT_GM_WALK_FTILT, KIT_GM_WALK_UTILT, KIT_GM_WALK_DTILT, KIT_GM_WALK_FSMASH, KIT_GM_WALK_USMASH, KIT_GM_WALK_DSMASH, KIT_GM_DBACK_TURN_SMASHIN_0, KIT_GM_DBACK_TURN_FTILT_1, KIT_GM_DBACK_TURN_FTILT_2, KIT_GM_DBACK_TURN_FTILT_3, KIT_GM_DBACK_TURN_DSMASH_1, KIT_GM_SBACK_FTILT_1, KIT_GM_BRAKE_JAB_BACK, KIT_GM_BRAKE_DSMASH_BACK, KIT_GM_BRAKE_FSMASH_BACK, KIT_GM_BRAKE_USMASH_BACK, KIT_GM_BRAKE_DTILT_BACK, KIT_GM_RUN_FTILT_BACK, KIT_GM_RUN_UTILT_BACK, KIT_GM_RUN_DTILT_BACK, KIT_GM_RUN_CROUCH_DTILT_BACK, KIT_GM_RUN_FSMASH_BACK, KIT_GM_RUN_DSMASH_BACK, KIT_GM_RUN_JAB_BACK, KIT_GM_RUN_FSMASH_TURN, KIT_GM_RUN_C_DOWN, KIT_GM_RUN_C_DOWN_ATK, KIT_GM_RUN_C_BACK, KIT_GM_RUN_C_FWD, KIT_GM_RUN_C_UP, KIT_GM_RUN_FLICK_DSMASH, KIT_GM_RUN_GAP1_FTILT, KIT_GM_RUN_GAP1_DTILT, KIT_GM_RUN_GAP1_DSMASH, KIT_GM_RUN_DIAG_DTILT, KIT_GM_DASH_C_UP_3, KIT_GM_DASH_C_DOWN_3, KIT_GM_DBACK_FTILT_FWD_1, KIT_GM_DBACK_FTILT_FWD_2, KIT_GM_DBACK_FTILT_FWD_4, KIT_GM_DBACK_FTILT_FWD_8, KIT_GM_DBACK_C_FWD_1, KIT_GM_RUN_CS_DOWN, KIT_GM_RUN_CS_BACK, KIT_GM_RUN_CS_FWD, KIT_GM_RUN_CS_UP, KIT_GM_RUN_CT_DOWN, KIT_GM_RUN_CT_BACK, KIT_GM_DASH_CS_UP_3, KIT_GM_DASH_CS_DOWN_3, KIT_GM_DBACK_CS_FWD_1, KIT_GM_WALK_CS_DOWN, KIT_GM_DASH_TILTA_1, KIT_GM_DASH_TILTA_2, KIT_GM_DASH_TILTA_3, KIT_GM_DASH_CT_UP_1, KIT_GM_DASH_CT_UP_3, KIT_GM_DASH_A_UP_1];
 const KIT_GM_ITEMS: [u32; 21] = [
     KIT_GM_WALK_SLOW, KIT_GM_WALK_MID, KIT_GM_WALK_RAMP, KIT_GM_DASH_3, KIT_GM_DASH_9, KIT_GM_DASH_20, KIT_GM_RUN_BACK,
@@ -354,8 +406,9 @@ const KIT_GM_ITEMS: [u32; 21] = [
 ];
 // KIT_GROUND's cycle: the attacks, then the ground movement.
 // The walk first (each fighter's walk table, hurtfiles/gm_walk.py), then its attacks, so a short capture of the cast has them.
-const KIT_GROUND_CYCLE: [u32; 158] = [
-    KIT_GM_JC_STAND, KIT_GM_PG_TURN_1, KIT_GM_PG_TURN_2, KIT_GM_PG_TURN_3, KIT_GM_PG_TURN_4, KIT_GM_PG_TURN_5, KIT_GM_PG_TURN_6, KIT_GM_PG_TURN_NEUTRAL_8, KIT_GM_PG_DASH_FLICK_0, KIT_GM_PG_DASH_FLICK_1, KIT_GM_PG_DASH_FLICK_2, KIT_GM_PG_DASH_FLICK_3, KIT_GM_PG_DBACK_1, KIT_GM_PG_DBACK_2, KIT_GM_PG_DBACK_3, KIT_GM_PG_DBACK_4, KIT_GM_PG_RUN_TURN_0, KIT_GM_PG_RUN_TURN_1, KIT_GM_PG_RUN_TURN_2, KIT_GM_PG_RUN_TURN_3, KIT_GM_PG_WALK_GRAB, KIT_GM_PG_WALK_GRAB_NEUTRAL, KIT_GM_JC_STAND_A, KIT_GM_JC_DASH_3, KIT_GM_JC_DASH_3_BACK, KIT_GM_JC_DASH_3_UPBACK, KIT_GM_JC_DBACK_1, KIT_GM_JC_DBACK_1_FWD, KIT_GM_JC_RUN_BACK, KIT_GM_JC_RUN_BACK_FWD, KIT_GM_JC_DASH_3_LATE, KIT_GM_JC_DBACK_1_NEUTRAL,
+const KIT_GROUND_CYCLE: [u32; 202] = [
+    KIT_GM_JC_STAND, KIT_GM_DD_BB_3, KIT_GM_DD_BB_5, KIT_GM_DD_BB_6, KIT_GM_DD_BB_10, KIT_GM_DD_BB_12, KIT_GM_DD_BB_14, KIT_GM_DD_BB_15, KIT_GM_DD_BB_17, KIT_GM_DD_BB_18, KIT_GM_DD_BTROT_10, KIT_GM_DD_BTROT_12, KIT_GM_DD_BTROT_14, KIT_GM_DD_BTROT_15, KIT_GM_DD_BTROT_17, KIT_GM_DD_BACK_3, KIT_GM_DD_BACK_5, KIT_GM_DD_BACK_6, KIT_GM_DD_BACK_7, KIT_GM_DD_BACK_8, KIT_GM_DD_BACK_10, KIT_GM_DD_BACK_12, KIT_GM_DD_BACK_13, KIT_GM_DD_BACK_14, KIT_GM_DD_BACK_15, KIT_GM_DD_BACK_16, KIT_GM_DD_BACK_18, KIT_GM_DD_BACK_22, KIT_GM_DD_TROT_6, KIT_GM_DD_TROT_10, KIT_GM_DD_TROT_12, KIT_GM_DD_TROT_13, KIT_GM_DD_TROT_14, KIT_GM_DD_TROT_15, KIT_GM_DD_TROT_16, KIT_GM_DD_TROT_18, KIT_GM_DD_TROT_24, KIT_GM_DD_TROT2_15, KIT_GM_DD_HOLD_127, KIT_GM_DD_HOLD_120, KIT_GM_DD_HOLD_114, KIT_GM_DD_HOLD_110, KIT_GM_DD_HOLD_108, KIT_GM_DD_FLICK_HOLD_110, KIT_GM_DD_TROT_HOLD_110_15,
+    KIT_GM_PG_TURN_1, KIT_GM_PG_TURN_2, KIT_GM_PG_TURN_3, KIT_GM_PG_TURN_4, KIT_GM_PG_TURN_5, KIT_GM_PG_TURN_6, KIT_GM_PG_TURN_NEUTRAL_8, KIT_GM_PG_DASH_FLICK_0, KIT_GM_PG_DASH_FLICK_1, KIT_GM_PG_DASH_FLICK_2, KIT_GM_PG_DASH_FLICK_3, KIT_GM_PG_DBACK_1, KIT_GM_PG_DBACK_2, KIT_GM_PG_DBACK_3, KIT_GM_PG_DBACK_4, KIT_GM_PG_RUN_TURN_0, KIT_GM_PG_RUN_TURN_1, KIT_GM_PG_RUN_TURN_2, KIT_GM_PG_RUN_TURN_3, KIT_GM_PG_WALK_GRAB, KIT_GM_PG_WALK_GRAB_NEUTRAL, KIT_GM_JC_STAND_A, KIT_GM_JC_DASH_3, KIT_GM_JC_DASH_3_BACK, KIT_GM_JC_DASH_3_UPBACK, KIT_GM_JC_DBACK_1, KIT_GM_JC_DBACK_1_FWD, KIT_GM_JC_RUN_BACK, KIT_GM_JC_RUN_BACK_FWD, KIT_GM_JC_DASH_3_LATE, KIT_GM_JC_DBACK_1_NEUTRAL,
     KIT_GM_JC_RUN_FLICK_FWD, KIT_GM_JC_RUN_HOLD_FWD, KIT_GM_JC_RUN_TURN_FWD, KIT_GM_JC_DBACK_6_FWD, KIT_GM_JC_DBACK_6_BACK, KIT_GM_JC_DBACK_6_HOLD_FWD, KIT_GM_JC_WALK_BACK_FWD,
     KIT_GM_JAB_STRING_3, KIT_GM_JAB_STRING_4, KIT_GM_JAB_STRING_5, KIT_GM_JAB_STRING_6, KIT_GM_JAB_STRING_8, KIT_GM_JAB_STRING_10,
     KIT_GM_RUN_TURN_UTILT_1, KIT_GM_RUN_TURN_UTILT_2, KIT_GM_RUN_TURN_UTILT_3, KIT_GM_RUN_TURN_DTILT_1, KIT_GM_RUN_TURN_DTILT_2, KIT_GM_RUN_TURN_DTILT_3, KIT_GM_RUN_TURN_FTILT_0, KIT_GM_RUN_TURN_FTILT_1, KIT_GM_RUN_TURN_FTILT_2, KIT_GM_RUN_TURN_FTILT_3,
@@ -841,6 +894,33 @@ fn inputs_xy(buttons: Buttons, stick_x: i32, stick_y: i32) -> MappedInputs {
     input
 }
 
+/// KIT_GM_DD_ITEMS' input on script frame `f`: dash dances, fox trots and dashes at a stick strength.
+fn kit_dash_dance(scenario: u32, f: u32, forward: i32, back: i32) -> Option<(MappedInputs, Option<i32>)> {
+    if f >= KIT_GROUND_RUN_FRAMES {
+        return None;
+    }
+    let stick = |x: i32| inputs(NEUTRAL, x);
+    let fw = forward.signum();
+    let i = KIT_GM_DD_ITEMS.iter().position(|&i| i == scenario).unwrap();
+    const BACK: [u32; 13] = [3, 5, 6, 7, 8, 10, 12, 13, 14, 15, 16, 18, 22];
+    const TROT: [u32; 9] = [6, 10, 12, 13, 14, 15, 16, 18, 24];
+    const HOLD: [i32; 5] = [127, 120, 114, 110, 108];
+    const BB: [u32; 9] = [3, 5, 6, 10, 12, 14, 15, 17, 18];
+    const BT: [u32; 5] = [10, 12, 14, 15, 17];
+    let input = match i {
+        0..=12 => { let k = BACK[i]; if f < k { stick(forward) } else if f < k + 25 { stick(back) } else { stick(0) } }
+        13..=21 => { let k = TROT[i - 13]; if f < k { stick(forward) } else if f == k { stick(0) } else if f < k + 26 { stick(forward) } else { stick(0) } }
+        22 => { let k = 15; if f < k { stick(forward) } else if f <= k + 1 { stick(0) } else if f < k + 27 { stick(forward) } else { stick(0) } }
+        23..=27 => stick(if f < 50 { HOLD[i - 23] * fw } else { 0 }),
+        28 => stick(if f < 3 { forward } else if f < 50 { 110 * fw } else { 0 }),
+        29 => { let k = 15; if f < k { stick(110 * fw) } else if f == k { stick(0) } else if f < k + 26 { stick(110 * fw) } else { stick(0) } }
+        // Out of a dash back from standing: the stick forward again from frame k (a dance), or let go on k and back again (a trot).
+        30..=38 => { let k = BB[i - 30]; if f < k { stick(back) } else if f < k + 25 { stick(forward) } else { stick(0) } }
+        _ => { let k = BT[i - 39]; if f < k { stick(back) } else if f == k { stick(0) } else if f < k + 26 { stick(back) } else { stick(0) } }
+    };
+    Some((input, None))
+}
+
 /// KIT_GM_ITEMS' input on script frame `f` (KIT_GROUND_RUN_FRAMES each), `forward` and `back` the full stick each way.
 fn kit_ground_move(scenario: u32, f: u32, forward: i32, back: i32) -> Option<(MappedInputs, Option<i32>)> {
     if f >= KIT_GROUND_RUN_FRAMES {
@@ -1244,6 +1324,7 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
             Some((if f == FTILT_FRAME { inputs(ATTACK, TILT_STICK * lr) } else { inputs(NEUTRAL, 0) }, None))
         }
         _ if KIT_GM_ITEMS.contains(&scenario) => kit_ground_move(scenario, f, forward, back),
+        _ if KIT_GM_DD_ITEMS.contains(&scenario) => kit_dash_dance(scenario, f, forward, back),
         _ if KIT_GM2_ITEMS.contains(&scenario) => kit_ground_move2(scenario, f, forward, back),
         _ if KIT_GROUND_ITEMS.contains(&scenario) && f >= KIT_GROUND_RUN_FRAMES => None,
         _ if KIT_SPECIAL_ITEMS.contains(&scenario) && f >= KIT_SPECIAL_RUN_FRAMES => None,
@@ -3193,6 +3274,50 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
                             KIT_GM_PG_RUN_TURN_1 => "gm_pg_run_turn_1",
                             KIT_GM_PG_RUN_TURN_2 => "gm_pg_run_turn_2",
                             KIT_GM_PG_RUN_TURN_3 => "gm_pg_run_turn_3",
+                            KIT_GM_DD_BACK_3 => "gm_dd_back_3",
+                            KIT_GM_DD_BACK_5 => "gm_dd_back_5",
+                            KIT_GM_DD_BACK_6 => "gm_dd_back_6",
+                            KIT_GM_DD_BACK_7 => "gm_dd_back_7",
+                            KIT_GM_DD_BACK_8 => "gm_dd_back_8",
+                            KIT_GM_DD_BACK_10 => "gm_dd_back_10",
+                            KIT_GM_DD_BACK_12 => "gm_dd_back_12",
+                            KIT_GM_DD_BACK_13 => "gm_dd_back_13",
+                            KIT_GM_DD_BACK_14 => "gm_dd_back_14",
+                            KIT_GM_DD_BACK_15 => "gm_dd_back_15",
+                            KIT_GM_DD_BACK_16 => "gm_dd_back_16",
+                            KIT_GM_DD_BACK_18 => "gm_dd_back_18",
+                            KIT_GM_DD_BACK_22 => "gm_dd_back_22",
+                            KIT_GM_DD_TROT_6 => "gm_dd_trot_6",
+                            KIT_GM_DD_TROT_10 => "gm_dd_trot_10",
+                            KIT_GM_DD_TROT_12 => "gm_dd_trot_12",
+                            KIT_GM_DD_TROT_13 => "gm_dd_trot_13",
+                            KIT_GM_DD_TROT_14 => "gm_dd_trot_14",
+                            KIT_GM_DD_TROT_15 => "gm_dd_trot_15",
+                            KIT_GM_DD_TROT_16 => "gm_dd_trot_16",
+                            KIT_GM_DD_TROT_18 => "gm_dd_trot_18",
+                            KIT_GM_DD_TROT_24 => "gm_dd_trot_24",
+                            KIT_GM_DD_TROT2_15 => "gm_dd_trot2_15",
+                            KIT_GM_DD_HOLD_127 => "gm_dd_hold_127",
+                            KIT_GM_DD_HOLD_120 => "gm_dd_hold_120",
+                            KIT_GM_DD_HOLD_114 => "gm_dd_hold_114",
+                            KIT_GM_DD_HOLD_110 => "gm_dd_hold_110",
+                            KIT_GM_DD_HOLD_108 => "gm_dd_hold_108",
+                            KIT_GM_DD_FLICK_HOLD_110 => "gm_dd_flick_hold_110",
+                            KIT_GM_DD_TROT_HOLD_110_15 => "gm_dd_trot_hold_110_15",
+                            KIT_GM_DD_BB_3 => "gm_dd_bb_3",
+                            KIT_GM_DD_BB_5 => "gm_dd_bb_5",
+                            KIT_GM_DD_BB_6 => "gm_dd_bb_6",
+                            KIT_GM_DD_BB_10 => "gm_dd_bb_10",
+                            KIT_GM_DD_BB_12 => "gm_dd_bb_12",
+                            KIT_GM_DD_BB_14 => "gm_dd_bb_14",
+                            KIT_GM_DD_BB_15 => "gm_dd_bb_15",
+                            KIT_GM_DD_BB_17 => "gm_dd_bb_17",
+                            KIT_GM_DD_BB_18 => "gm_dd_bb_18",
+                            KIT_GM_DD_BTROT_10 => "gm_dd_btrot_10",
+                            KIT_GM_DD_BTROT_12 => "gm_dd_btrot_12",
+                            KIT_GM_DD_BTROT_14 => "gm_dd_btrot_14",
+                            KIT_GM_DD_BTROT_15 => "gm_dd_btrot_15",
+                            KIT_GM_DD_BTROT_17 => "gm_dd_btrot_17",
                             KIT_GM_PG_WALK_GRAB => "gm_pg_walk_grab",
                             KIT_GM_PG_WALK_GRAB_NEUTRAL => "gm_pg_walk_grab_neutral",
                             KIT_GM_JAB_STRING_3 => "gm_jab_string_3",
