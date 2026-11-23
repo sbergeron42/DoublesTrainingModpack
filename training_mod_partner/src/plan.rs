@@ -1230,6 +1230,9 @@ pub struct GroundMotion {
     /// (Mario: a dash back with a tilt toward where it started, pressed on its frame 8 or 9) brought the forward tilt out on the
     /// dash's frame 15 facing back, its first frame moving the dash's speed less the brake the way it dashed, then its own root.
     pub reverses: bool,
+    /// Its first frame's step along its facing when the move sets its own speed (the dash grab: Falcon 1.567 out of any dash or run,
+    /// PC lane gr1), in place of the speed it came out of. 0: none.
+    pub first_step: f32,
 }
 
 /// An up or down smash's start brakes this many times the ground brake (Mario's up smash out of a dash: 1.658, 1.454, 1.25, his
@@ -1658,7 +1661,9 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         if m.kind.holds_stick() && along {
             let path = ground_path(kit, x, way, back, u32::MAX / 2, GROUND_MAX_HOLD + 3);
             for press in 2..=GROUND_MAX_HOLD {
-                let Some(f) = path.get(press as usize + 2) else { break };
+                let Some(&f) = path.get(press as usize + 2) else { break };
+                // A move that sets its own first step (`GroundMotion::first_step`) moves that from the frame before.
+                let f = if m.first_step > 0.0 { GroundFrame { x: path[press as usize + 1].x + way * m.first_step, speed: m.first_step, ..f } } else { f };
                 // A held stick with A in the forward smash's window is the smash, not the dash attack.
                 let smash_window = matches!(path[press as usize].state, Ground::Dash { n, .. } if n <= DASH_SMASH_TO);
                 if m.kind == GroundKind::DashAttack && smash_window {

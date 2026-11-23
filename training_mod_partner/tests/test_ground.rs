@@ -23,7 +23,8 @@ fn the_built_in_kits_read_their_ground_moves() {
             // Every straight move of these five was captured, and the movement rule had all of them exactly. An angled one is
             // planned wherever the fighter has it (Fox's forward smash doesn't angle: no boxes).
             let has = k.ground_boxes.iter().any(|b| b.mv == g);
-            assert!(k.ground_planned(g) == (g.angle() == 0 || has), "{} {}: {:?} {:?}", k.name, g.name(), k.ground_check, k.ground_moves);
+            let grab = matches!(g, GroundMove::Grab | GroundMove::DashGrab);
+            assert!(k.ground_planned(g) == ((g.angle() == 0 && !grab) || has), "{} {}: {:?} {:?}", k.name, g.name(), k.ground_check, k.ground_moves);
         }
         // Mario's and Kirby's forward tilts angle (Fox's and Peach's don't).
         assert!(matches!(kind, 7 | 13) || k.ground_planned(GroundMove::FtiltHi), "{}", k.name);
@@ -309,11 +310,28 @@ fn a_jump_canceled_up_smash_slides_as_foxs_capture() {
     let hit = fox.ground_hits_of(GroundMove::Usmash).next().unwrap();
     let k = fox.kit(fox.ground_attack(hit), &ZELDA_KIT);
     assert!((k.ground_brake - 0.115).abs() < 1e-4, "{}", k.ground_brake);
-    let m = GroundMotion { kind: GroundKind::UpSmash, moves: false, start: 2, start_brake: 2.0, lead: 0, reverses: false };
+    let m = GroundMotion { kind: GroundKind::UpSmash, moves: false, start: 2, start_brake: 2.0, lead: 0, reverses: false, first_step: 0.0 };
     let (x1, v1, mm) = jc_slide(&k, &m, 0.0, 2.09, 1.0, true);
     assert!((v1 - 1.630).abs() < 0.002 && (x1 - (1.975 + 1.860 + 1.630)).abs() < 0.005, "{x1} {v1}");
     assert_eq!((mm.start, mm.start_brake), (1, 2.0));
     let (x1, v1, mm) = jc_slide(&k, &m, 0.0, 2.09, 1.0, false);
     assert!((v1 - 1.055).abs() < 0.003 && (x1 - (1.285 + 1.170 + 1.055)).abs() < 0.008, "{x1} {v1}");
     assert_eq!(mm.start_brake, 1.0);
+}
+
+/// Grab returns (2026-11-22): Captain Falcon's kit with his `.ggrab` lines (SSBU Reversing Agent `hurtfiles/cast_grab.py`) plans the
+/// standing and the dash grab, one hit each from the airborne capsule.
+#[test]
+fn falcons_grabs_read_as_ground_moves() {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../SSBU Reversing Agent/.lab/partner");
+    let (Ok(kit), Ok(grab)) = (std::fs::read_to_string(base.join("airs/box/stage/m3t-in/kit-ft2/11.kit")),
+                               std::fs::read_to_string(base.join("hurtfiles/cast_kit/ground/captain.ggrab"))) else { return };
+    let k = FighterKit::parse(&format!("{kit}{grab}")).unwrap();
+    for g in [GroundMove::Grab, GroundMove::DashGrab] {
+        assert!(k.ground_planned(g), "{}", g.name());
+        let hits: Vec<_> = k.ground_hits_of(g).collect();
+        assert_eq!(hits.len(), 1, "{} {:?}", g.name(), hits);
+        // Only the airborne capsule (id 1) can meet a launched target.
+        assert!(k.ground_air_boxes(g).iter().all(|b| b.id == 1), "{:?}", k.ground_air_boxes(g));
+    }
 }

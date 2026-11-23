@@ -207,10 +207,14 @@ pub enum GroundMove {
     FtiltLw,
     FsmashHi,
     FsmashLw,
+    /// Grab returns (2026-11-22): the standing grab and the dash grab, from the `.ggrab` kit lines (SSBU Reversing Agent
+    /// `.lab/partner/hurtfiles/cast_grab.py`): boxes for contact only, the throw toward you after.
+    Grab,
+    DashGrab,
 }
 
 /// How many ground moves there are (`GROUND_MOVES`).
-pub const GROUND_MOVE_COUNT: usize = 12;
+pub const GROUND_MOVE_COUNT: usize = 14;
 
 pub const GROUND_MOVES: [GroundMove; GROUND_MOVE_COUNT] = [
     GroundMove::Jab,
@@ -225,6 +229,8 @@ pub const GROUND_MOVES: [GroundMove; GROUND_MOVE_COUNT] = [
     GroundMove::FtiltLw,
     GroundMove::FsmashHi,
     GroundMove::FsmashLw,
+    GroundMove::Grab,
+    GroundMove::DashGrab,
 ];
 
 impl GroundMove {
@@ -242,6 +248,8 @@ impl GroundMove {
             GroundMove::FtiltLw => "ftilt_lw",
             GroundMove::FsmashHi => "fsmash_hi",
             GroundMove::FsmashLw => "fsmash_lw",
+            GroundMove::Grab => "grab",
+            GroundMove::DashGrab => "dash_grab",
         }
     }
 
@@ -278,6 +286,10 @@ impl GroundMove {
             GroundMove::DashAttack => GroundKind::DashAttack,
             GroundMove::Ftilt | GroundMove::Utilt | GroundMove::Dtilt | GroundMove::FtiltHi | GroundMove::FtiltLw => GroundKind::Tilt,
             GroundMove::Fsmash | GroundMove::FsmashHi | GroundMove::FsmashLw => GroundKind::ForwardSmash,
+            // A grab input comes out where a jab's would (standing, walking, braking); in a dash or a run it's the dash grab, with
+            // the stick held as a dash attack's.
+            GroundMove::Grab => GroundKind::Jab,
+            GroundMove::DashGrab => GroundKind::DashAttack,
             GroundMove::Usmash => GroundKind::UpSmash,
             GroundMove::Dsmash => GroundKind::DownSmash,
         }
@@ -736,6 +748,8 @@ pub struct FighterKit {
     ground_late: Vec<(GroundMove, Sends, Vec<(u32, u32)>, Vec<Hold>)>,
     /// Each move's root motion (`groot`), [up, along] by motion frame from 1: empty for none.
     ground_root: [[Vec<f32>; 2]; GROUND_MOVE_COUNT],
+    /// A move's own first step where it sets its speed (`groot <move> first=`: the dash grab), else 0 (`plan::GroundMotion::first_step`).
+    ground_first: [f32; GROUND_MOVE_COUNT],
     /// How each move moves the partner (the `.gatk` lines, SSBU Reversing Agent `.lab/partner/hurtfiles/gm_attack.py`): whether its
     /// motion moves the fighter (`gmotion`, motion_list.bin's move flag), the rule's worst error on its ground captures (`gcheck`,
     /// none where it wasn't captured: an angled move takes its straight move's), and the up and down smashes' start in frames
@@ -867,6 +881,10 @@ fn parse_combo(words: &[&str]) -> Result<ComboWindow, String> {
 /// Raised from 0.05 to 1.2 (2026-11-20): 9 moves of the cast came out 0.05 to 1.2 off (Captain Falcon's forward tilt 0.71, up
 /// tilt 1.02), small against their boxes; the 42 beyond stay out.
 pub const GROUND_CHECK_WITHIN: f32 = 1.2;
+/// The dash grab's slide brakes this many times the ground brake (common.prc `catch_dash_brake_mul`), for this many frames.
+pub const CATCH_DASH_BRAKE: f32 = 1.6;
+pub const CATCH_DASH_SLIDE: u32 = 40;
+
 /// The down tilt crouches this many frames before its press: the ground capture's input (`plan::GroundMotion::lead`).
 pub const DTILT_LEAD: u32 = 2;
 
@@ -1038,6 +1056,7 @@ impl FighterKit {
             ground_chosen: Vec::new(),
             ground_late: Vec::new(),
             ground_root: Default::default(),
+            ground_first: [0.0; GROUND_MOVE_COUNT],
             ground_moves: [None; GROUND_MOVE_COUNT],
             ground_check: [None; GROUND_MOVE_COUNT],
             ground_start: [0; GROUND_MOVE_COUNT],
@@ -1100,6 +1119,9 @@ impl FighterKit {
                         let up = list_of(rest, "up").map_err(|e| format!("line {}: {e}", n + 1))?;
                         let along = list_of(rest, "along").map_err(|e| format!("line {}: {e}", n + 1))?;
                         kit.ground_root[g.index()] = [up, along];
+                        if let Ok(first) = number::<f32>(rest, "first") {
+                            kit.ground_first[g.index()] = first;
+                        }
                     }
                 }
                 // The ground generator's moves left out: `skipped <move>: <why>`.
@@ -1519,6 +1541,13 @@ impl FighterKit {
     pub fn ground_motion(&self, mv: GroundMove) -> GroundMotion {
         let i = mv.index();
         let lead = if mv == GroundMove::Dtilt { DTILT_LEAD } else { 0 };
+        if mv == GroundMove::DashGrab && !self.ground_moves[i].unwrap_or(false) {
+            // No measured slide in the kit (`groot dash_grab`, from `gmotion dash_grab=1`): it slides on, braking
+            // `catch_dash_brake_mul` times the ground brake (common.prc 1.6), carried as a start that lasts the whole grab. A stand-in:
+            // Falcon's measured slide ignores the speed it starts at (PC lane gr1, 2026-11-22: out of slow dashes this came up to
+            // 2.7 units short).
+            return GroundMotion { kind: mv.kind(), moves: false, start: CATCH_DASH_SLIDE, start_brake: CATCH_DASH_BRAKE, lead: 0, reverses: false, first_step: 0.0 };
+        }
         GroundMotion {
             kind: mv.kind(),
             moves: self.ground_moves[i].unwrap_or(false),
@@ -1528,6 +1557,7 @@ impl FighterKit {
             // The angled forward tilts too: out of the run's turnaround they missed as the up and down tilts' model has it (7 of 7
             // of Mario's angled up, PC lane ang1, 2026-11-22).
             reverses: mv.straight() == GroundMove::Ftilt,
+            first_step: self.ground_first[i],
         }
     }
 

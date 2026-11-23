@@ -94,6 +94,10 @@ const ANGLED_SMASH_XY: (i8, i8) = (110, 64);
 /// start (Mario's and Captain Falcon's, held 4 frames, came out straight; Kirby's, whose start is shorter, angled: PC lane ang1,
 /// 2026-11-22).
 const SMASH: Buttons = Buttons::from_bits_truncate(ATTACK.bits() | Buttons::SMASH.bits());
+/// What a controller's grab button gives (the throw feeder's `GRAB`: the grab bit alone comes out a jab).
+const GRAB: Buttons = Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | Buttons::GUARD.bits() | Buttons::CATCH.bits());
+/// A grab return's hold ends if it hasn't thrown by then (`ground_frame`).
+const GRAB_HOLD_MAX: u32 = 90;
 // Held through the jump squat, for a full hop: its jump_squat_frame + 3 (6 for the 3 of every fighter but one), at least
 // JUMP_HOLD_FRAMES. Kazuya's squat is 6: let go after 6 frames, he short hops (Switch 1, 2026-11-17).
 const JUMP_HOLD_FRAMES: u32 = 6;
@@ -537,6 +541,10 @@ struct Rep {
     attack_stopped: u32,
     // A ground attack's motion frame on the frame before (`ground_frame`): a frame it didn't move on is hitlag.
     ground_last_mf: f32,
+    // A grab return (`GroundMove::Grab`, `DashGrab`): the frame the partner first held the target, and the way the throw sent it in
+    // world x (+1 / -1, from the throw's motion and the partner's facing; 0 before a throw).
+    grabbed: Option<u32>,
+    throw_dir: i8,
     /// The jab string's parts pressed for so far (follow-through, `jab_string_press`): the last part pressed from.
     string_pressed: u32,
     /// Frames `jab_string_press` has run in a window (it taps on every other one), and each tap's part and the part's frame, for
@@ -712,6 +720,8 @@ impl Rep {
             multi_hits: 0,
             attack_stopped: 0,
             ground_last_mf: -1.0,
+            grabbed: None,
+            throw_dir: 0,
             string_pressed: 0,
             string_last_tap: 0,
             string_taps: Vec::new(),
@@ -1589,7 +1599,7 @@ pub fn begin() {
         PartnerJump::DOUBLE_JUMP => Jumps::Double,
         _ => Jumps::Auto,
     };
-    let moves = read_with(&MENU, |m| m.partner_return_move);
+    let moves = read_with(&MENU, |m| m.partner_return_moves);
     if let Ok(mut r) = REP.lock() {
         let (mut path, mut stun) = (core::mem::take(&mut r.path), core::mem::take(&mut r.stun));
         let (mut shapes, scratch) = (core::mem::take(&mut r.shapes), core::mem::take(&mut r.scratch));
@@ -1633,6 +1643,8 @@ fn ground_move_of(moves: PartnerMove) -> Option<GroundMove> {
         PartnerMove::FTILT_DOWN => Some(GroundMove::FtiltLw),
         PartnerMove::FSMASH_UP => Some(GroundMove::FsmashHi),
         PartnerMove::FSMASH_DOWN => Some(GroundMove::FsmashLw),
+        PartnerMove::GRAB => Some(GroundMove::Grab),
+        PartnerMove::DASH_GRAB => Some(GroundMove::DashGrab),
         _ => None,
     }
 }
@@ -3773,7 +3785,7 @@ pub fn detail() -> String {
          fan_hit={} hitlag_read={} hitlag_end={} fan_checks={} fan_last={} early={} early_mode={} fan_us={} fan_plan_us={} fan_err20={:.3} fan_di={} \
          special={} press_on={} second_on={} steer={} age_charge={} special_hit_on={} special_id={} special_damage={:.2} \
          special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} \
-         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} ground_motion={} string_taps={} choice={} after_hits={} result={}",
+         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} ground_motion={} grabbed={} throw_dir={} string_taps={} choice={} after_hits={} result={}",
         r.planning as i32,
         r.start_x,
         match r.stimulus {
@@ -3946,6 +3958,8 @@ pub fn detail() -> String {
         r.ground_us,
         r.ground_status,
         ground_motion_name(r.ground_motion),
+        r.grabbed.map_or(-1, |f| f as i64),
+        r.throw_dir,
         if r.string_taps.is_empty() { "-".to_string() } else { r.string_taps.iter().map(|(p, f)| format!("{p}:{f}")).collect::<Vec<_>>().join(",") },
         if r.choice.is_empty() { "-".to_string() } else { r.choice.iter().map(|c| c.name.replace(' ', "_")).collect::<Vec<_>>().join("|") },
         r.after_hits,
@@ -4056,6 +4070,8 @@ fn ground_move_title(mv: GroundMove) -> &'static str {
         GroundMove::FtiltLw => "forward tilt down",
         GroundMove::FsmashHi => "forward smash up",
         GroundMove::FsmashLw => "forward smash down",
+        GroundMove::Grab => "grab",
+        GroundMove::DashGrab => "dash grab",
     }
 }
 
@@ -4227,9 +4243,40 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         }
         r.ground_last_mf = mf;
     }
-    if r.attack_frame.is_some() && r.attack_seen.is_none() && (*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status) {
+    if r.attack_frame.is_some() && r.attack_seen.is_none()
+        && ((*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status) || is_catching(status))
+    {
         r.attack_seen = Some(now);
         r.ground_status = status;
+    }
+    // A grab that took the target: hold it, then throw toward you as soon as the throw is allowed (the throw feeder's input), and
+    // end once the throw is over. The hold and the throw outlast the grab's boxes.
+    if matches!(hit.mv, GroundMove::Grab | GroundMove::DashGrab) && r.attack_seen.is_some() {
+        if is_holding(status) || status == *FIGHTER_STATUS_KIND_THROW {
+            let since = *r.grabbed.get_or_insert(now);
+            if status == *FIGHTER_STATUS_KIND_THROW {
+                if r.throw_dir == 0 {
+                    let lr = PostureModule::lr(boma);
+                    let motion = MotionModule::motion_kind(boma);
+                    r.throw_dir = if motion == hash40("throw_b") { -lr.signum() as i8 } else if motion == hash40("throw_f") { lr.signum() as i8 } else { 0 };
+                }
+                partner::publish(MappedInputs::empty(), None);
+            } else if now.wrapping_sub(since) > GRAB_HOLD_MAX {
+                partner::publish(MappedInputs::empty(), None);
+                return Some(("no_throw", "Grabbed, couldn't throw".to_string()));
+            } else if WorkModule::is_enable_transition_term(boma, *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_THROW_HI) {
+                // Toward you in world x: the stick's way, as the feeder's Smart throw.
+                let toward = if r.p1_x >= PostureModule::pos_x(boma) { STICK } else { -STICK };
+                publish(pad(NEUTRAL, toward), None, r, now);
+            } else {
+                publish(pad(NEUTRAL, 0), None, r, now);
+            }
+            return None;
+        }
+        if r.grabbed.is_some() {
+            partner::publish(MappedInputs::empty(), None);
+            return Some(outcome(r));
+        }
     }
     // Its motion, read through the attack: a forward smash's start shows the straight motion whatever the angle (Kirby's angled
     // smashes logged attack_s4_s on their first frame, PC lane ang1).
@@ -4292,6 +4339,9 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
             GroundMove::FtiltHi | GroundMove::FtiltLw => {
                 pad_xy(ATTACK, lr * ANGLED_TILT_XY.0, hit.mv.angle() * ANGLED_TILT_XY.1)
             }
+            GroundMove::Grab => pad(GRAB, 0),
+            // With the dash's stick still held, as a dash attack's.
+            GroundMove::DashGrab => pad(GRAB, stick_x),
             GroundMove::FsmashHi | GroundMove::FsmashLw => {
                 pad_xy(SMASH, lr * ANGLED_SMASH_XY.0, hit.mv.angle() * ANGLED_SMASH_XY.1)
             }
@@ -4340,6 +4390,17 @@ fn jab_string_press(boma: *mut BattleObjectModuleAccessor, r: &mut Rep) -> bool 
     }
 }
 
+fn is_catching(status: i32) -> bool {
+    status == *FIGHTER_STATUS_KIND_CATCH || status == *FIGHTER_STATUS_KIND_CATCH_DASH || status == *FIGHTER_STATUS_KIND_CATCH_TURN
+}
+
+fn is_holding(status: i32) -> bool {
+    status == *FIGHTER_STATUS_KIND_CATCH_PULL
+        || status == *FIGHTER_STATUS_KIND_CATCH_DASH_PULL
+        || status == *FIGHTER_STATUS_KIND_CATCH_WAIT
+        || status == *FIGHTER_STATUS_KIND_CATCH_ATTACK
+}
+
 /// The status a ground move's attack starts in: the first attack status `ground_frame` sees (`Rep::ground_status`). The sweep's
 /// hit reps (3,059, 2026-11-20): dash attack 41, forward tilt 42, up tilt 43, down tilt 44, forward smash 45, down smash 48, up
 /// smash 51, each move only its own.
@@ -4354,6 +4415,8 @@ fn ground_move_status(mv: GroundMove) -> i32 {
         GroundMove::Usmash => *FIGHTER_STATUS_KIND_ATTACK_HI4_START,
         GroundMove::Dsmash => *FIGHTER_STATUS_KIND_ATTACK_LW4_START,
         GroundMove::FtiltHi | GroundMove::FtiltLw => *FIGHTER_STATUS_KIND_ATTACK_S3,
+        GroundMove::Grab => *FIGHTER_STATUS_KIND_CATCH,
+        GroundMove::DashGrab => *FIGHTER_STATUS_KIND_CATCH_DASH,
     }
 }
 
@@ -4393,6 +4456,24 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
         (Some(input), Some(s)) => format!(" (+{}f)", input as i64 - s as i64),
         _ => String::new(),
     };
+    // A grab return: the grab took the target, and the throw sent it toward you (`Rep::throw_dir` against where you are).
+    if matches!(hit.mv, GroundMove::Grab | GroundMove::DashGrab) {
+        let wrong = r.ground_status >= 0 && r.ground_status != ground_move_status(hit.mv);
+        return match r.grabbed {
+            _ if wrong => ("wrong_move", format!("Wrong move: status {} came out, not the {}", r.ground_status, hit.mv.name())),
+            None if r.hit.is_some() => ("wrong_hitbox", "Hit, not grabbed".to_string()),
+            None => ("out_of_reach", "Missed: the grab didn't take".to_string()),
+            Some(_) if r.throw_dir == 0 => ("no_throw", "Grabbed, no throw".to_string()),
+            Some(_) => {
+                let toward = (r.p1_x - r.target_x).signum() as i8;
+                if r.throw_dir == toward {
+                    ("hit", format!("{}, thrown toward you{}", hit.mv.name(), reacted))
+                } else {
+                    ("wrong_way", "Thrown away from you".to_string())
+                }
+            }
+        };
+    }
     let sent_y = r.hit_sent.map(|(_, y)| y).or(r.sent_y);
     // A split hit (its boxes of one damage told apart by angle, `kit::ANGLE_APART`): the launch read in the hitlag is nearer
     // another box's angle than any of its own. Unread, by the way it went up or down.

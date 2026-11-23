@@ -935,6 +935,9 @@ byteflags! {
         pub FTILT_DOWN = "Forward Tilt Down",
         pub FSMASH_UP = "Forward Smash Up",
         pub FSMASH_DOWN = "Forward Smash Down",
+        // Grab returns (2026-11-22): the partner grabs the target as it lands and throws it toward you.
+        pub GRAB = "Grab",
+        pub DASH_GRAB = "Dash Grab",
     }
 }
 

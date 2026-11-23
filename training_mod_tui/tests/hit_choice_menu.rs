@@ -26,7 +26,7 @@ fn app() -> App<'static> {
     let mut app = App::new();
     app.editing_profile_idx = None;
     let mut row = submenu(
-        "partner_return_move",
+        "partner_return_moves",
         &["Auto", "Forward Air", "Fair Sweet Spot", "Din's Fire"],
     );
     row.submenu_type = SubMenuType::ToggleSingle;
