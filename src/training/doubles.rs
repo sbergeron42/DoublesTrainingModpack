@@ -2511,6 +2511,7 @@ fn reset_player_damage() {
     PLAYER_DAMAGE_PREV_ENTRY.store(i32::MAX, Ordering::Relaxed);
     PLAYER_DAMAGE_LAST_STORED.store(DAMAGE_UNKNOWN, Ordering::Relaxed);
     PLAYER_DAMAGE_TITLE.reset();
+    PLAYER_COUNT_TITLE.reset();
     P1_DAMAGE_ROW.store(0, Ordering::Relaxed);
     P1_DAMAGE_ROW_ROOT.store(0, Ordering::Relaxed);
     ROW_HELP.store(0, Ordering::Relaxed);
@@ -2786,6 +2787,10 @@ impl RowTitle {
 
 static CPU_BEHAVIOR_TITLE: RowTitle = RowTitle::new("set_main_04");
 static PLAYER_DAMAGE_TITLE: RowTitle = RowTitle::new("set_main_01");
+/// The main page's first row, the game's "No. of CPUs" (+0xB40). Team Training lets several humans play, so in
+/// team mode it reads "No. of Players"; solo keeps the game's title. The number is unchanged (DTM-5).
+static PLAYER_COUNT_TITLE: RowTitle = RowTitle::new("set_main_00");
+const PLAYER_COUNT_TITLE_TEXT: &str = "No. of Players";
 
 /// Whether a pane is named exactly `name`.
 unsafe fn pane_named(pane: *const Pane, name: &str) -> bool {
@@ -2920,8 +2925,10 @@ pub unsafe fn cpu_behavior_menu_draw(root: &Pane, menu_open: bool) {
     CPU_BEHAVIOR_TITLE.update(root, behavior_cpu, None);
     if team {
         PLAYER_DAMAGE_TITLE.update(root, edit_entry(&PLAYER_DAMAGE_EDIT, &players), Some(PLAYER_DAMAGE_TITLE_TEXT));
+        PLAYER_COUNT_TITLE.update(root, None, Some(PLAYER_COUNT_TITLE_TEXT));
     } else {
         PLAYER_DAMAGE_TITLE.update(root, None, None);
+        PLAYER_COUNT_TITLE.update(root, None, None);
     }
 
     // P1 Damage % (Other Settings) is replaced by Player Damage % in team mode; menu_focus_hook keeps the cursor
