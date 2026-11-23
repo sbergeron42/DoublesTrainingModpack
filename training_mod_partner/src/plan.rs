@@ -407,6 +407,9 @@ pub struct Move<'a> {
     /// Require later hit windows to miss after the chosen hit. Its launch metadata must be in `holds`
     /// (wanted boxes there are not treated as unwanted holds). Off for ordinary move selection.
     pub then_clear: bool,
+    /// Its boxes' depth facing left goes the other way from the fighter's (`Kit::depth_turns`): the moves a fighter's rule doesn't
+    /// hold for (the kit's move line `depth_flip`: King K. Rool's neutral air turns, his ground moves don't; Peach's down smash).
+    pub depth_flips: bool,
 }
 
 /// A box that holds the target (`Move::holds`), by its frame and id, with what its launch needs besides the box: its fixed
@@ -2298,7 +2301,7 @@ fn out_of_reach(kit: &Kit, boxes: &Boxes, map: &[f32], path_from: u32, path_offs
 /// A box's depth in the world for a partner facing `lr`, and its other end's depth from it: `Hitbox::depth`, the other way for a
 /// fighter the game turns round when it faces left (`Kit::depth_turns`).
 fn box_depth(kit: &Kit, lr: f32, b: &Hitbox) -> (f32, f32) {
-    let s = if kit.depth_turns && lr < 0.0 { -1.0 } else { 1.0 };
+    let s = if (kit.depth_turns != kit.attack.depth_flips) && lr < 0.0 { -1.0 } else { 1.0 };
     (s * b.depth.0, s * (b.depth.1 - b.depth.0))
 }
 
@@ -2372,6 +2375,28 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
     let chosen_hit = !kit.attack.chosen.is_empty();
     let early_reach = if chosen_hit { WANTED_MARGIN / CHOSEN_EARLY_WEIGHT } else { WANTED_MARGIN };
     let early_gap = |g: f32| if chosen_hit && g > 0.0 { g * CHOSEN_EARLY_WEIGHT } else { g };
+    // The game's interpolation: a round box out the frame before too sweeps from where it was then to where it is (the hit can come
+    // from between). SSBU Reversing Agent memory/docs: found on Switch 1, 2026-11-14 (a meteor-run hit 0.89 "away"); left out of the
+    // planner until 2026-11-23, when Toon Link's down tilt (PC lane dpA/dpB) hit 8 reps the boxes' own spots stayed 0.02 to 0.66 clear
+    // of: with the sweep the logged boxes and the hurt files agree on 161 of 163 reps.
+    let swept = |k: u32, b: &Hitbox, hx: f32, hy: f32, z: f32, g: f32| -> f32 {
+        if k < 2 || b.to != (0.0, 0.0) {
+            return g;
+        }
+        let Some(p) = boxes.frames[k as usize - 1].iter().find(|p| p.id == b.id && p.to == (0.0, 0.0)) else { return g };
+        let n = attack_on + k - 1;
+        let ti = (path_offset + (n - path_from)) as usize - 1;
+        let (qx, qy) = at(n - 1);
+        let qx = qx + shift_on(k - 1);
+        let (fx, fy) = (qx + lr * p.forward, qy + p.up);
+        let (pz, _) = box_depth(kit, lr, p);
+        // Every point of the sweep is within its length of where the box is now: no nearer than `g` less that (most boxes).
+        let (dx, dy, dz) = (hx - fx, hy - fy, z - pz);
+        if g > (dx * dx + dy * dy + dz * dz).sqrt() {
+            return g;
+        }
+        g.min(target.gap(ti, fx, fy, pz, (dx, dy, dz), b.radius, bounds))
+    };
     // A hold met the target before the hit and was too weak to change its launch: a plan through a hold (`held_margin`).
     let mut passed_hold = false;
     for k in 1..boxes.frames.len() as u32 {
@@ -2399,7 +2424,8 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
                         let hx = px + lr * b.forward;
                         let (z, dz) = box_depth(kit, lr, b);
                         let to = (lr * b.to.0, b.to.1, dz);
-                        early_unwanted = early_unwanted.min(early_gap(target.gap(ti, hx, py + b.up, z, to, b.radius, bounds)));
+                        let g = swept(k, b, hx, py + b.up, z, target.gap(ti, hx, py + b.up, z, to, b.radius, bounds));
+                        early_unwanted = early_unwanted.min(early_gap(g));
                     }
                 }
                 continue;
@@ -2425,7 +2451,7 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
             let (tx, _) = target.path[ti];
             let hx = px + lr * b.forward;
             let (z, dz) = box_depth(kit, lr, b);
-            let g = target.gap(ti, hx, py + b.up, z, (lr * b.to.0, b.to.1, dz), b.radius, bounds);
+            let g = swept(k, b, hx, py + b.up, z, target.gap(ti, hx, py + b.up, z, (lr * b.to.0, b.to.1, dz), b.radius, bounds));
             if !kit.attack.wants(b) {
                 frame_unwanted = frame_unwanted.min(g);
                 if first_wanted.map_or(true, |w| b.id < w) {
@@ -3999,7 +4025,7 @@ mod tests {
     ];
 
     fn around(sends: Sends) -> Kit<'static> {
-        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false };
+        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, depth_flips: false };
         Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) }
     }
 
@@ -4037,7 +4063,7 @@ mod tests {
             Hitbox { frame: 6, id: 1, forward: 0.0, up: 8.0, radius: 30.0, damage: 2.5, kbg: 10.0, bkb: 30.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             Hitbox { frame: 9, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
-        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false };
+        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, depth_flips: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) };
         let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let t = Target { you_x: -100.0, ..at(&target, None) };
@@ -4054,7 +4080,7 @@ mod tests {
             Hitbox { frame: last, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ]));
         const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 0.0, angle: 367, lr: Lr::Position }];
-        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through: false, then_clear: false };
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through: false, then_clear: false, depth_flips: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let target: &'static [(f32, f32)] = Box::leak(vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80].into_boxed_slice());
         let stun: &'static [f32] = Box::leak(vec![stun; 80].into_boxed_slice());
@@ -4090,7 +4116,7 @@ mod tests {
             Hitbox { frame: 9, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ]));
         const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 0.0, angle: 367, lr: Lr::Position }];
-        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through, then_clear: false };
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through, then_clear: false, depth_flips: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let target: &'static [(f32, f32)] = Box::leak(vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80].into_boxed_slice());
         let t = Target { you_x: -100.0, ..at(target, None) };
@@ -4106,7 +4132,7 @@ mod tests {
             let bs = [first, Hitbox { frame: 2, ..first }, Hitbox { frame: 7, forward: later_x, radius: 20.0, damage: 6.0, ..first }];
             let hs = [h];
             let attack = Move { boxes: &bs, wanted_from: 0.0, wanted_below: 5.0, sends: Sends::Up,
-                root_up: &[], root_along: &[], holds: &hs, chosen: &[], through: false, then_clear: clear };
+                root_up: &[], root_along: &[], holds: &hs, chosen: &[], through: false, then_clear: clear, depth_flips: false };
             let kit = Kit { attack, ..kit() };
             let path = [(0.0, 0.0); 40];
             let t = at(&path, None);
@@ -4186,7 +4212,7 @@ mod tests {
                 Hitbox { frame: 12, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             ]));
             let holds: &'static [Hold] = Box::leak(Box::new([Hold { frame: 6, id: 1, fkb, angle, lr: Lr::Position }]));
-            let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds, chosen: &[], through: false, then_clear: false };
+            let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds, chosen: &[], through: false, then_clear: false, depth_flips: false };
             let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
             let target = vec![(-4.0, ZELDA_FULL_HOP[12] - 6.0); 80];
             plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&target, None), 1).unwrap()
@@ -4206,7 +4232,7 @@ mod tests {
             Hitbox { frame: 9, id: 0, forward: 10.0, up: 8.0, radius: 3.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ]));
         const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 30.0, angle: 367, lr: Lr::Forward }];
-        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through: false, then_clear: false };
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through: false, then_clear: false, depth_flips: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&target, None), 1).unwrap();
@@ -4238,7 +4264,7 @@ mod tests {
             Hitbox { frame: 6, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             Hitbox { frame: 7, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
-        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false };
+        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, depth_flips: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let low = vec![(0.0, -22.5); 120];
         let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&low, None), 1).unwrap();

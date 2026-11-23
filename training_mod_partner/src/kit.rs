@@ -730,6 +730,9 @@ pub struct FighterKit {
     pub double_air_vy: f32,
     /// `plan::Kit::depth_turns`, from the move line's `depth_turns=1`: the game turns this fighter round facing left.
     pub depth_turns: bool,
+    /// The move line's `depth_flip`: moves (aerial and ground names, as the box lines have them) whose depth facing left goes the
+    /// other way from `depth_turns` (`plan::Move::depth_flips`; PC lane logs, 2026-11-23).
+    pub depth_flip: Vec<String>,
     /// Each aerial's root motion, in `AERIALS` order (`plan::Move::root_up`, `root_along`), from the move line's `root_up_<aerial>`
     /// and `root_along_<aerial>` (`Aerial::name`, comma separated): empty for none.
     pub air_root: [[Vec<f32>; 2]; 5],
@@ -1053,6 +1056,7 @@ impl FighterKit {
             double_lift: false,
             double_air_vy: 0.0,
             depth_turns: false,
+            depth_flip: Vec::new(),
             air_root: Default::default(),
             jostle: Vec::new(),
             ground_boxes: Vec::new(),
@@ -1208,6 +1212,10 @@ impl FighterKit {
                     kit.double_lift = number::<u32>(rest, "double_lift").map_or(false, |v| v == 1);
                     kit.double_air_vy = number::<f32>(rest, "double_air_vy").unwrap_or(0.0);
                     kit.depth_turns = number::<u32>(rest, "depth_turns").map_or(false, |v| v == 1);
+                    kit.depth_flip = rest
+                        .iter()
+                        .find_map(|w| w.strip_prefix("depth_flip="))
+                        .map_or(Vec::new(), |v| v.split(',').filter(|m| !m.is_empty()).map(|m| m.to_string()).collect());
                     for a in AERIALS {
                         kit.air_root[a.index()] = [list(&format!("root_up_{}", a.name()))?, list(&format!("root_along_{}", a.name()))?];
                     }
@@ -1298,7 +1306,7 @@ impl FighterKit {
                 holds: &s.holds,
                 chosen: &s.chosen,
                 through: true,
-                then_clear: false,
+                then_clear: false, depth_flips: self.flips(hit.aerial.name()),
             };
         }
         Move {
@@ -1310,7 +1318,7 @@ impl FighterKit {
             root_along: along,
             holds: &self.holds[hit.aerial.index()],
             chosen: if hit.split { self.chosen_of(hit.aerial, hit.sends) } else { &[] },
-            through: false, then_clear: false,
+            through: false, then_clear: false, depth_flips: self.flips(hit.aerial.name()),
         }
     }
 
@@ -1494,6 +1502,11 @@ impl FighterKit {
     }
 
     /// The planner's move for a ground hit: its boxes, the range it wants, its root motion and holds.
+    /// Whether `name`'s boxes go the other way in depth facing left from the fighter's rule (`depth_flip`).
+    fn flips(&self, name: &str) -> bool {
+        self.depth_flip.iter().any(|m| m == name)
+    }
+
     pub fn ground_attack(&self, hit: &GroundHit) -> Move<'_> {
         let [up, along] = &self.ground_root[hit.mv.index()];
         if let (true, Some(s)) = (hit.string, &self.jab_string) {
@@ -1507,7 +1520,7 @@ impl FighterKit {
                 holds: &s.holds,
                 chosen: &s.chosen,
                 through: true,
-                then_clear: false,
+                then_clear: false, depth_flips: self.flips(hit.mv.name()),
             };
         }
         if hit.late {
@@ -1524,7 +1537,7 @@ impl FighterKit {
                     // Hit 2 alone counts too: hit 1 is a hold it may come through (`plan::held`, with the game's rule for a hit on a
                     // target already flying, `knockback::compose`), or miss.
                     through: false,
-                    then_clear: false,
+                    then_clear: false, depth_flips: self.flips(hit.mv.name()),
                 };
             }
         }
@@ -1541,7 +1554,7 @@ impl FighterKit {
             } else {
                 &[]
             },
-            through: false, then_clear: false,
+            through: false, then_clear: false, depth_flips: self.flips(hit.mv.name()),
         }
     }
 
@@ -1925,6 +1938,21 @@ double_jump shows=2 status=12 2 3.5 5.5 7.25 8.75 10 11 11.75 12.25 12.5 12.5
         let k = FighterKit::parse(&swap(&with)).unwrap();
         assert_eq!(k.movement.unwrap().turn_brake, Some(0.0882));
         assert_eq!(FighterKit::parse(&swap(line)).unwrap().movement.unwrap().turn_brake, None);
+    }
+
+    #[test]
+    fn a_move_in_depth_flip_goes_the_other_way_from_the_fighters_depth_rule() {
+        // King K. Rool (PC lane logs, 2026-11-23): mirrored facing left, but his neutral air's depth turns (278 boxes of 278).
+        let line = "move jump_squat=6 double_speed=0.9 double_accel=0.065 drift_accel=0.065 drift_max=0.96 drift_brake=0.005 \
+                    ground_brake=0.116 jump_keeps=0.7 dash_speed=1.958 run_speed=1.43 run_accel=0.1733";
+        let base = include_str!("../kits/generated/zelda.kit");
+        let swap = |m: &str| base.lines().map(|l| if l.starts_with("move ") { m } else { l }).collect::<Vec<_>>().join("\n");
+        let k = FighterKit::parse(&swap(&format!("{line} depth_flip=nair,dsmash"))).unwrap();
+        assert_eq!(k.depth_flip, vec!["nair".to_string(), "dsmash".to_string()]);
+        for h in &k.hits {
+            assert_eq!(k.attack(h).depth_flips, h.aerial == Aerial::Nair, "{:?}", h.aerial);
+        }
+        assert!(FighterKit::parse(&swap(line)).unwrap().depth_flip.is_empty());
     }
 
     #[test]
