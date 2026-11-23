@@ -324,9 +324,15 @@ fn hold_composed(now: (f32, f32), new: (f32, f32), given: f32) -> Option<(f32, f
 /// frames left all kept the target's launch and 67 with 6.41 to 17.41 left all replaced it. That's the 17.94 frames boxes 1
 /// and 2 give there, not box 3's 21.1.
 pub const STUN_MARGIN: f32 = 0.5;
-/// No hit is planned this close to the target's predicted landing: the landing is predicted to within 2 frames (step 4),
-/// and on the Switch 8 of 12 hits planned within that missed, the target down first.
-pub const LAND_MARGIN: usize = 2;
+/// No hit is planned this close to the target's predicted landing (`Target::lands`, a path index): a hit on path frame `ti` is
+/// planned only if `ti + LAND_MARGIN < lands`. It was 2 while the landing was predicted to within 2 frames (step 4; on the Switch
+/// 8 of 12 hits planned within that missed, the target down first). With the flight from the game files the landing is exact: on
+/// the PC lane (2026-11-23, every rep log, targets not hit) Fox came down on path frame `lands` in 481 of 483 reps and Donkey Kong
+/// on `lands - 1` in 165 of 226 (on `lands` in the rest), so `lands - 2` is still in the air for every target. The game hits there:
+/// 84 logged hits on `lands - 2`, 36 of them down tilts, and the margin of 2 kept the planner from 7 of Toon Link's down tilts
+/// (PC lane dpC: the swept frame-10 hit on Fox at 15%, 2 frames before he lands), which it had only planned while its depth was
+/// wrong. The outliers (Ganondorf's older m3n reps, landing 2 to 7 early; Zelda's multi-hit holds) were out of any margin's reach.
+pub const LAND_MARGIN: usize = 1;
 
 /// Which jumps the return may use (the Return Jump row).
 #[derive(Clone, Copy, Debug, PartialEq)]
