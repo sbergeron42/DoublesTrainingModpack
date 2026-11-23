@@ -3972,12 +3972,12 @@ pub fn detail() -> String {
 }
 
 /// A ground plan for the log: start_on,dash,back,hold,press,lr,hit_on,hit_frame,margin,robust,deep,walk,turns,turn_run,jc,stand_turn,
-/// lead (0 none, 1 dance, 2 trot),lead_k,lead_pre,lead_back.
+/// lead (0 none, 1 dance, 2 trot),lead_k,lead_pre,lead_back,stick.
 fn ground_plan_text(p: &GroundPlan) -> String {
     format!(
-        "{},{},{},{},{},{},{},{},{:.3},{},{},{},{},{},{},{},{},{},{},{}",
+        "{},{},{},{},{},{},{},{},{:.3},{},{},{},{},{},{},{},{},{},{},{},{}",
         p.start_on, p.dash as u8, p.back as u8, p.hold, p.press, p.lr, p.hit_on, p.hit_frame, p.margin, p.robust as u8, p.deep as u8,
-        p.walk as u8, p.turns as u8, p.turn_run as u8, p.jc as u8, p.stand_turn as u8, p.lead as u8, p.lead_k, p.lead_pre, p.lead_back as u8
+        p.walk as u8, p.turns as u8, p.turn_run as u8, p.jc as u8, p.stand_turn as u8, p.lead as u8, p.lead_k, p.lead_pre, p.lead_back as u8, p.stick
     )
 }
 
@@ -4307,7 +4307,12 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     let walking = p.walk && t >= 0 && t < p.hold as i64;
     // Out of the run's turnaround (`GroundPlan::turn_run`): the stick flicked to the attack's facing for the 2 frames before the
     // tilt, which is pressed on `press` - 2 (`plan::TURN_RUN_PRESS`).
-    let turn_pressed = p.start_on + p.press + TURN_RUN_PRESS - TURN_RUN_FRAMES;
+    // A pivot grab in the turnaround (plan.rs: the grab on `hold + j`) is pressed on its own `press`, the stick flicked till then.
+    let turn_pressed = if hit.mv == GroundMove::PivotGrab {
+        p.start_on + p.press
+    } else {
+        p.start_on + p.press + TURN_RUN_PRESS - TURN_RUN_FRAMES
+    };
     let flicked = p.turn_run && t >= p.hold as i64 && on < turn_pressed;
     let press_on = if p.turn_run && !p.jc { turn_pressed } else { press_on };
     // A dash dance or fox trot first (`GroundPlan::lead`, the user, 2026-11-23): from `start_on - lead_pre`, the first dash's stick
@@ -4334,7 +4339,8 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     } else if flicked {
         lr * STICK
     } else if dashing {
-        if p.turns { -lr * STICK } else { lr * STICK }
+        // At the plan's stick (`GroundPlan::stick`: a part stick runs slower).
+        if p.turns { -lr * p.stick } else { lr * p.stick }
     } else if walking {
         lr * if t < WALK_FULL_ON as i64 { WALK_FIRST_STICK } else { STICK }
     } else if p.stand_turn && t == 0 {

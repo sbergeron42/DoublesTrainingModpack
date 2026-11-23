@@ -916,6 +916,8 @@ pub struct Movement {
     pub dash_speed: f32,
     pub run_speed: f32,
     pub run_accel: f32,
+    /// run_accel_mul alone, the part of `run_accel` the stick scales (`plan::Kit::run_accel_stick`), if the line has it.
+    pub run_accel_mul: Option<f32>,
     /// A turn's extra brake (`Kit::turn_brake`), when the line has walk_accel_mul and walk_accel_add: the turn's first frame changes
     /// the speed by the walk acceleration at the turn's stick, walk_accel_mul x `TURN_STICK` + walk_accel_add, which is that much
     /// more than ground_brake (SSBU Reversing Agent docs/PARTNER_TURN.md: Zelda's 0.21 x 0.4724 + 0.105 = 0.2042, 0.088 over her
@@ -1170,6 +1172,7 @@ impl FighterKit {
                         dash_speed: f("dash_speed")?,
                         run_speed: f("run_speed")?,
                         run_accel: f("run_accel")?,
+                        run_accel_mul: number::<f32>(rest, "run_accel_mul").ok(),
                         turn_brake: match (number::<f32>(rest, "walk_accel_mul"), number::<f32>(rest, "walk_accel_add")) {
                             (Ok(m), Ok(a)) => Some(round4(m * TURN_STICK + a - f("ground_brake")?)),
                             _ => None,
@@ -1551,7 +1554,7 @@ impl FighterKit {
             // `catch_dash_brake_mul` times the ground brake (common.prc 1.6), carried as a start that lasts the whole grab. A stand-in:
             // Falcon's measured slide ignores the speed it starts at (PC lane gr1, 2026-11-22: out of slow dashes this came up to
             // 2.7 units short).
-            return GroundMotion { kind: mv.kind(), moves: false, start: CATCH_DASH_SLIDE, start_brake: CATCH_DASH_BRAKE, lead: 0, reverses: false, first_step: 0.0 };
+            return GroundMotion { kind: mv.kind(), moves: false, start: CATCH_DASH_SLIDE, start_brake: CATCH_DASH_BRAKE, lead: 0, reverses: false, first_step: 0.0, skip: 0 };
         }
         GroundMotion {
             kind: mv.kind(),
@@ -1563,6 +1566,7 @@ impl FighterKit {
             // of Mario's angled up, PC lane ang1, 2026-11-22).
             reverses: mv.straight() == GroundMove::Ftilt,
             first_step: self.ground_first[i],
+            skip: 0,
         }
     }
 
@@ -1603,6 +1607,7 @@ impl FighterKit {
                 turn_dash_len: m.ground.turn_dash_len.unwrap_or(rest.turn_dash_len),
                 turn_len: m.ground.turn_len.unwrap_or(rest.turn_len),
                 lead_dashes: rest.lead_dashes,
+                run_accel_stick: m.run_accel_mul.unwrap_or(0.0),
                 dash_brake: m.ground.dash_brake.unwrap_or(m.ground_brake),
                 dash_brake_from: m.ground.dash_brake_from.unwrap_or(0),
                 turn_dash_lag: m.ground.turn_dash_lag.unwrap_or(rest.turn_dash_lag),

@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use training_mod_partner::kit::{generated_kit_file, FighterKit};
-use training_mod_partner::plan::{ground_leads, ground_path, ground_path_led, Jostle, Kit, LeadKind, Move, Sends};
+use training_mod_partner::plan::{ground_leads, ground_path, ground_path_led, with_stick, Jostle, Kit, LeadKind, Move, Sends};
 use training_mod_partner::zelda::ZELDA_KIT;
 
 const NO_JOSTLE: Jostle<'static> = Jostle { jump: &[], fall: &[], double: &[], attack: &[], jump_from: 0.0, speed_now: 0.0, way_now: 0.0, double_on: 0 };
@@ -69,6 +69,22 @@ fn check_leads() {
         }
         let mut worst_all = 0.0f32;
         for (name, rows) in &items {
+            // A dash held at part stick from standing: `with_stick`, against every frame the stick is held (50).
+            if let Some(v) = name.strip_prefix("gm_dd_hold_") {
+                let Ok(v) = v.parse::<f32>() else { continue };
+                let lr = if rows[0].1 > 0.0 { 1.0 } else { -1.0 };
+                let path = ground_path(&with_stick(&kit, v / 127.0), rows[0].0, lr, false, 60, 60);
+                let mut worst = 0.0f32;
+                for t in 1..50usize.min(rows.len()) {
+                    if (rows[t - 1].0 - rows[0].0).abs() > 45.0 {
+                        break;
+                    }
+                    worst = worst.max((rows[t - 1].0 - path[t].x).abs());
+                }
+                worst_all = worst_all.max(worst);
+                println!("{fighter} {name}: part stick, worst {:.3}", worst);
+                continue;
+            }
             let (kindl, back1, k) = if let Some(k) = name.strip_prefix("gm_dd_back_") {
                 (LeadKind::Dance, false, k)
             } else if let Some(k) = name.strip_prefix("gm_dd_trot_") {

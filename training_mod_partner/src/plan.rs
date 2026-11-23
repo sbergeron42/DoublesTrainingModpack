@@ -531,6 +531,9 @@ pub struct Kit<'a> {
     pub turn_len: u32,
     /// Whether ground plans may start with a dash dance or a fox trot (`ground_leads`).
     pub lead_dashes: bool,
+    /// The part of `run_accel` the stick scales (fighter_param run_accel_mul; the rest is run_accel_add): a dash held at part stick
+    /// s accelerates by run_accel - run_accel_stick x (1 - s) toward run_speed x s (`with_stick`). 0: unknown, no part-stick plans.
+    pub run_accel_stick: f32,
     pub dash_brake: f32,
     pub dash_brake_from: u32,
     /// A run that isn't `held_run_step`'s (milestone 3, from the fighter's ground capture: `ground_path`): its speeds on its first
@@ -1060,6 +1063,21 @@ pub fn held_run_step(kit: &Kit, speed: f32) -> f32 {
     }
 }
 
+/// A run under its speed closes on it by this share of `run_accel` times its shortfall's share of `run_speed` a frame (common.prc
+/// run_accel_mul 0.4; PC lane dd1, 2026-11-23, after a dance's turn dash: Captain Falcon 2.3105 + 0.0067, + 0.0065 ...; Inkling
+/// 1.6718 + 0.0081, + 0.0079 ...; Mario 1.6118 + 0.0056, + 0.0046 ...). Its first frame takes the full `held_run_step`.
+pub const RUN_CLOSE: f32 = 0.4;
+
+/// The stick held at `s` (0.85 to 1, `dash_stick_x` up) through a dash and run: the dash's speed is the same, the run's top speed
+/// and the acceleration toward it scale (PC lane dd1, 2026-11-23: Captain Falcon at 110 of 127, 0.866, ran 2.2104 = 2.552 x 0.866,
+/// and his first accelerating frame at 0.85 rose 0.1661 = 0.11 + 0.066 x 0.85; Mario and Donkey Kong braked to 1.5244 and 1.6223).
+pub fn with_stick<'a>(kit: &Kit<'a>, s: f32) -> Kit<'a> {
+    Kit { run_speed: kit.run_speed * s, run_accel: kit.run_accel - kit.run_accel_stick * (1.0 - s), ..*kit }
+}
+
+/// Part sticks tried for a held dash (`GroundPlan::stick`, of 127): 117 (0.92) and 108 (0.85, just over the dash's 0.85).
+pub const PART_STICKS: [i8; 2] = [117, 108];
+
 /// A held dash's speed stops climbing here: Sonic's went 2.31, then 2.519, 2.728, 2.937 and 3.0 (his run_accel 0.209), the only
 /// fighter whose run is faster (his 3.85; ground captures, 2026-11-18).
 pub const DASH_SPEED_CAP: f32 = 3.0;
@@ -1239,6 +1257,9 @@ pub fn ground_path_led(kit: &Kit, x: f32, way: f32, back: bool, hold: u32, frame
                     None if kit.run_lerp > 0.0 => speed + (kit.run_speed - speed) * kit.run_lerp,
                     None if kit.run_hold > 0.0 => kit.run_hold,
                     None if !kit.run_start.is_empty() => speed,
+                    // A run under its speed (out of a dance's turn dash, or a part stick) closes on it slowly after its first frame:
+                    // RUN_CLOSE x run_accel x (1 - speed / run_speed) a frame (`RUN_CLOSE`).
+                    None if ran > 1 && speed < kit.run_speed => speed + RUN_CLOSE * kit.run_accel * (1.0 - speed / kit.run_speed),
                     None => held_run_step(kit, speed),
                 }
             }
@@ -1345,6 +1366,10 @@ pub struct GroundMotion {
     /// Its first frame's step along its facing when the move sets its own speed (the dash grab: Falcon 1.567 out of any dash or run,
     /// PC lane gr1), in place of the speed it came out of. 0: none.
     pub first_step: f32,
+    /// Motion frames its status skips at its start: its boxes come that many frames sooner after the press. A pivot grab j frames
+    /// into the run's turnaround starts its catch_turn motion on frame j + 1 (PC lane dd5, the four fighters: Mario's box on the
+    /// grab's frame 10, 9, 8, 7 for j = 0 to 3, Donkey Kong's 12 to 9). 0 for the rest.
+    pub skip: u32,
 }
 
 /// An up or down smash's start brakes this many times the ground brake (Mario's up smash out of a dash: 1.658, 1.454, 1.25, his
@@ -1363,6 +1388,11 @@ pub fn ground_attack_path(kit: &Kit, m: &GroundMotion, lr: f32, x1: f32, v1: f32
     let root = |v: &[f32], k: u32| if k == 0 || v.is_empty() { 0.0 } else { v[(k as usize).min(v.len()) - 1] };
     let (along, up) = (kit.attack.root_along, kit.attack.root_up);
     let mut out = Vec::with_capacity(frames as usize);
+    // Motion frames skipped (`GroundMotion::skip`): before the status starts, where its first frame is (no boxes come out there).
+    for _ in 0..m.skip.min(frames) {
+        out.push((x1, 0.0));
+    }
+    let frames = frames - m.skip.min(frames);
     let (mut x, mut v) = (x1, v1);
     for k in 1..=frames {
         if k > 1 {
@@ -1545,6 +1575,8 @@ pub struct GroundPlan {
     pub lead_k: u32,
     pub lead_pre: u32,
     pub lead_back: bool,
+    /// The dash's stick, of 127: part sticks (`PART_STICKS`) run slower (`with_stick`).
+    pub stick: i8,
     pub hold: u32,
     /// The attack's input, published on ground_path's frame `press`.
     pub press: u32,
@@ -1604,7 +1636,8 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
     // Whether `best` is robust and deep yet (`best` itself is borrowed by `attack`).
     let good = core::cell::Cell::new(false);
     let mut attack = |p: GroundPlan, x1: f32, v1: f32, mm: &GroundMotion| {
-        let applied = p.start_on + p.press;
+        // Its motion's frame k shows on applied + k: a status that skips motion frames (`GroundMotion::skip`) is pressed later.
+        let applied = p.start_on + p.press - mm.skip;
         if applied + first_box > horizon && earliest_window != u32::MAX {
             return;
         }
@@ -1664,6 +1697,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         lead_k: 0,
         lead_pre: 0,
         lead_back: false,
+        stick: 127,
         hold: 0,
         press: 0,
         lr: facing,
@@ -1718,19 +1752,30 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
     // Out of a dash: ground_path's frame t + 2 is the attack's first (its input published on t shows two frames later).
     let tail = GROUND_MAX_HOLD + GROUND_LET_GO_WAIT + DASH_TILT_FROM + 3;
     let ways = |w: f32| if w * facing > 0.0 { run_room.0.min(room.0) } else { run_room.1.min(room.1) };
-    let mut legs: Vec<(f32, bool, Option<Lead>)> = vec![(facing, false, None), (-facing, true, None)];
+    let mut legs: Vec<(f32, bool, Option<Lead>, i8)> = vec![(facing, false, None, 127), (-facing, true, None, 127)];
     if kit.lead_dashes {
         for (w, b, l) in ground_leads(kit, x, facing) {
             let way1 = if l.kind == LeadKind::Dance { -w } else { w };
             if l.reach <= ways(way1) && earliest + l.pre + 4 < horizon + 30 {
-                legs.push((w, b, Some(l)));
+                legs.push((w, b, Some(l), 127));
             }
         }
     }
-    for (way, back, lead) in legs {
+    // A run at part stick (the user, 2026-11-23: "you can actually control the distance of the initial dash by controlling the X
+    // value of the L stick"), only where the run is the rule's (no captured run table) and the kit knows its run_accel_mul.
+    if kit.run_accel_stick > 0.0 && kit.run_start.is_empty() && kit.run_lerp == 0.0 {
+        for s in PART_STICKS {
+            legs.push((facing, false, None, s));
+            legs.push((-facing, true, None, s));
+        }
+    }
+    let full_kit = *kit;
+    for (way, back, lead, stick) in legs {
+        let stick_kit = if stick < 127 { with_stick(&full_kit, stick as f32 / 127.0) } else { full_kit };
+        let kit = &stick_kit;
         // A dance or trot only where nothing without one is robust and deep: they take 3 to 7 times as long to plan (Captain
         // Falcon's kit on the PC, 2026-11-23: an up smash's worst 0.65 ms without, 2.6 ms with).
-        if lead.is_some() && good.get() {
+        if (lead.is_some() || stick < 127) && good.get() {
             break;
         }
         let lead = lead.as_ref();
@@ -1749,8 +1794,8 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         let along = faces_ok(way);
         let turned = m.reverses && faces_ok(-way);
         let dashed = match lead {
-            Some(l) => GroundPlan { dash: true, back: way * facing < 0.0, lr: way, start_on: earliest + l.pre, lead: l.kind, lead_k: l.k, lead_pre: l.pre, lead_back: l.back, ..plain },
-            None => GroundPlan { dash: true, back, lr: way, ..plain },
+            Some(l) => GroundPlan { dash: true, back: way * facing < 0.0, lr: way, start_on: earliest + l.pre, lead: l.kind, lead_k: l.k, lead_pre: l.pre, lead_back: l.back, stick, ..plain },
+            None => GroundPlan { dash: true, back, lr: way, stick, ..plain },
         };
         let inside = |gx: f32| (gx - x) * way <= room;
         // Out of the run's turnaround (the user, 2026-11-21: "on frame 1 of running turnaround you can utilt", and the down and
@@ -1811,10 +1856,49 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 if !matches!(f.state, Ground::Dash { .. } | Ground::Run) || f.speed <= 0.0 {
                     continue;
                 }
-                let v1 = (f.speed - kit.ground_brake).max(0.0);
+                // Out of a run (the user, 2026-11-23: "fix ... pivot grab out of a run"): its first frame moves the run's speed less
+                // the full stick's `run_accel` (at a part stick too), no faster than the dash, then it brakes by `ground_brake` a
+                // frame, without the dash's `JC_TURN_KEEP` (PC lane dd5: Mario 1.6062 = 1.76 - 0.1538, at stick 108 1.3429 = 1.4967
+                // - 0.1538; Donkey Kong 1.7543 = 1.8716 - 0.1173; Captain Falcon 1.98 out of 2.552 and 2.1702; then less the brake).
+                let (v1, keep) = if f.state == Ground::Run {
+                    ((f.speed - full_kit.run_accel).min(kit.dash_speed).max(0.0), 1.0)
+                } else {
+                    ((f.speed - kit.ground_brake).max(0.0), JC_TURN_KEEP)
+                };
                 let x1 = f.x + way * v1;
                 if inside(x1) {
-                    attack(GroundPlan { hold: press, press, lr: -way, turns: true, ..dashed }, x1, way * v1 * JC_TURN_KEEP, m);
+                    attack(GroundPlan { hold: press, press, lr: -way, turns: true, ..dashed }, x1, way * v1 * keep, m);
+                }
+            }
+            // A frame or more into the run's turnaround (`Kit::turn_run`): the stick flicked against the run on its frame `hold`, the
+            // grab on `hold + j`. The partner moves the turnaround's first j frames; the turnaround's speed starts
+            // at `dash_speed` and loses `run_accel` a frame (the first time no less than `ground_brake`), and the grab's first frame
+            // moves the next such step, then brakes (PC lane dd5, the four fighters alike, at stick 108 too: Mario 1.936, 1.7822,
+            // 1.6284, the grab 1.4747 three frames in; Donkey Kong 2.09, 1.967 (his brake 0.123 over his 0.1174), 1.8496).
+            {
+                let path = gp(GROUND_MAX_HOLD + 2, GROUND_MAX_HOLD + 3);
+                for hold in 1..=GROUND_MAX_HOLD {
+                    let last = path[hold as usize + 1];
+                    if last.state != Ground::Run || !inside(last.x) {
+                        continue;
+                    }
+                    // Its first frame moves the run's speed less `run_accel`, each later one its speed (Captain Falcon 2.376, 1.804,
+                    // 1.628, the grab 1.452: the dd6 lane's rep 3 against Mario; the kit's turnaround table, 2.026, 1.454, 1.349, is
+                    // short of that and isn't used here).
+                    let (mut gx, mut v) = (last.x + way * (last.speed - full_kit.run_accel).max(0.0), kit.dash_speed);
+                    for j in 1..TURN_RUN_FRAMES {
+                        if j > 1 {
+                            gx += way * v;
+                        }
+                        let step = if j == 1 { full_kit.run_accel.max(kit.ground_brake) } else { full_kit.run_accel };
+                        v = (v - step).max(0.0);
+                        let v1 = v;
+                        let x1 = gx + way * v1;
+                        if inside(x1) {
+                            let skipped = GroundMotion { skip: j, ..*m };
+                            attack(GroundPlan { hold, press: hold + j, lr: -way, turns: true, turn_run: true, ..dashed }, x1, way * v1, &skipped);
+                        }
+                    }
                 }
             }
         }
@@ -4131,6 +4215,7 @@ mod tests {
             turn_dash_len: 31,
             turn_len: 15,
             lead_dashes: true,
+            run_accel_stick: 0.0,
             ..kit()
         }
     }
