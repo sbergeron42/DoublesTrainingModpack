@@ -45,6 +45,9 @@ fn time_leads() {
                 let t1 = Instant::now();
                 let r = plan_ground(&kit, &m, 10.0, 0.0, 1.0, (200.0, 200.0), (200.0, 200.0), None, &target, 1);
                 worst = worst.max(t1.elapsed().as_micros());
+                if std::env::var("SHOW").is_ok() && g.name() == "pivot_grab" {
+                    println!("lead {} {:?}", lead as u8, r.map(|r| (r.miss, r.plan.lead, r.plan.start_on, r.plan.robust, r.plan.deep, r.plan.margin, r.plan.hit_on)));
+                }
                 if r.map_or(false, |r| r.miss.is_none()) {
                     found[j] += 1;
                 }
