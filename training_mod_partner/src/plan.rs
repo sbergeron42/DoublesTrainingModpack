@@ -1102,6 +1102,17 @@ pub fn turn_run_moves(kit: &Kit, run: f32, sticks: [f32; 3]) -> [f32; 5] {
     out
 }
 
+/// The run's speed the turnaround's first frame starts from (`turn_run_moves`' `run`): the speed the run would have had on that frame,
+/// held on (`path`'s frame `i + 1` while it is still a run), else its last frame's. The same for a run at a steady speed; Little Mac's
+/// run moves 2.464, 2.5242, then 2.4983 a frame (`Kit::run_start`), and his turnaround after one run frame moved 2.3102 = 2.5242 less
+/// his run_accel and 0.003 (PC lane tr6C rep 41; out of the steady run 2.2843 = 2.4983 less the same, rep 33).
+pub fn run_on(path: &[GroundFrame], i: usize) -> f32 {
+    match path.get(i + 1) {
+        Some(n) if n.state == Ground::Run => n.speed,
+        _ => path[i].speed,
+    }
+}
+
 /// The forward tilt's stick out of the run's turnaround (returns.rs GROUND_TILT_STICK, 70 of 127).
 pub const TURN_TILT_STICK: f32 = 70.0 / 127.0;
 
@@ -1847,11 +1858,17 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 // tilt's on its 3rd (the forward tilt's at `TURN_TILT_STICK`). The tables' measured tilt starts aren't used: Little
                 // Mac's (0.7 past his table's rule) and Diddy's (0.24 short) were the rule's in the game (PC lane tr6B).
                 let sticks = if m.reverses { [1.0, TURN_TILT_STICK, 0.0] } else { [1.0, 0.0, 0.0] };
-                let r = turn_run_moves(&full_kit, last.speed, sticks);
+                let r = turn_run_moves(&full_kit, run_on(&path, hold as usize + 1), sticks);
                 let gx = last.x + way * (r[0] + r[1] + r[2] + r[3]);
                 let v1 = r[4];
                 let x1 = gx + way * v1;
-                attack(GroundPlan { hold, press: hold + TURN_RUN_FRAMES, lr: -way, turns: true, turn_run: true, ..dashed }, x1, way * v1, m);
+                // A forward tilt (straight or angled) out of the turnaround keeps its slide under its root: the slide brakes by
+                // `ground_brake` a frame until the hit, and the root moves it as well (PC lane tr6C/tr8E, every such rep exact: Little
+                // Mac 1.675, 1.559, ...; Diddy 1.467, 1.374, ...; Mario 1.372, 1.270, ...; Captain Falcon 1.343, 1.238, ...). Out of a
+                // dash or standing, and the down tilt out of the turnaround, the move flag stops it (root only, exact).
+                let slides = GroundMotion { moves: false, ..*m };
+                let mm = if m.reverses { &slides } else { m };
+                attack(GroundPlan { hold, press: hold + TURN_RUN_FRAMES, lr: -way, turns: true, turn_run: true, ..dashed }, x1, way * v1, mm);
             }
         }
         // A jump-canceled up smash turned against the dash (the user, 2026-11-22: "teach the planner about jump cancel upsmash ...
@@ -1889,7 +1906,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 // frame, without the dash's `JC_TURN_KEEP` (PC lane dd5: Mario 1.6062 = 1.76 - 0.1538, at stick 108 1.3429 = 1.4967
                 // - 0.1538; Donkey Kong 1.7543 = 1.8716 - 0.1173; Captain Falcon 1.98 out of 2.552 and 2.1702; then less the brake).
                 let (v1, keep) = if f.state == Ground::Run {
-                    ((f.speed - full_kit.run_accel).min(kit.dash_speed).max(0.0), 1.0)
+                    ((run_on(&path, press as usize + 1) - full_kit.run_accel).min(kit.dash_speed).max(0.0), 1.0)
                 } else {
                     ((f.speed - kit.ground_brake).max(0.0), JC_TURN_KEEP)
                 };
@@ -1913,7 +1930,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                     // Its first frame moves the run's speed less `run_accel`, each later one its speed (Captain Falcon 2.376, 1.804,
                     // 1.628, the grab 1.452: the dd6 lane's rep 3 against Mario; the kit's turnaround table, 2.026, 1.454, 1.349, is
                     // short of that and isn't used here).
-                    let (mut gx, mut v) = (last.x + way * (last.speed - full_kit.run_accel).max(0.0), kit.dash_speed);
+                    let (mut gx, mut v) = (last.x + way * (run_on(&path, hold as usize + 1) - full_kit.run_accel).max(0.0), kit.dash_speed);
                     for j in 1..TURN_RUN_FRAMES {
                         if j > 1 {
                             gx += way * v;
@@ -1944,7 +1961,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 }
                 // The turnaround's rule (`turn_run_moves`): the flick, the jump with the stick full toward the new facing, then the
                 // C-stick up (the main stick let go).
-                let r = turn_run_moves(&full_kit, last.speed, [1.0, 0.0, 0.0]);
+                let r = turn_run_moves(&full_kit, run_on(&path, hold as usize + 1), [1.0, 0.0, 0.0]);
                 let gx = last.x + way * (r[0] + r[1] + r[2] + r[3]);
                 let v1 = r[3];
                 if inside(gx) {

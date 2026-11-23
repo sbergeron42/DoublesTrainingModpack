@@ -375,3 +375,49 @@ fn the_run_turnaround_moves_as_captured() {
         }
     }
 }
+
+#[test]
+fn a_forward_tilt_out_of_the_turnaround_slides_under_its_root() {
+    // Mario's forward tilt facing left out of the run's turnaround, its first frame moving 1.474 back along the run (PC lane tr5C
+    // rep 3, 2026-11-23): each later frame moved its root and the slide, 1.372, 1.270, 1.168, 1.066 (ground_brake 0.102 a frame).
+    let k = kit_of(0);
+    let hit = *k.ground_hits_of(GroundMove::Ftilt).last().unwrap();
+    let kit = k.kit(k.ground_attack(&hit), &ZELDA_KIT);
+    let m = k.ground_motion(GroundMove::Ftilt);
+    assert!(m.moves && m.reverses);
+    let slides = ground_attack_path(&kit, &GroundMotion { moves: false, ..m }, -1.0, 0.0, 1.474, 6);
+    let root = ground_attack_path(&kit, &m, -1.0, 0.0, 1.474, 6);
+    for (n, want) in [1.372, 1.270, 1.168, 1.066].iter().enumerate() {
+        let got = (slides[n + 1].0 - slides[n].0) - (root[n + 1].0 - root[n].0);
+        assert!((got - want).abs() < 0.002, "frame {}: {got} against {want}", n + 2);
+    }
+}
+
+#[test]
+fn the_turnaround_starts_from_the_runs_next_speed() {
+    // Little Mac's run (run_start 2.464, 2.5242, then 2.4983) and turnarounds out of its first frame (2.3102, then 2.1541, 2.038,
+    // 1.922, the down tilt 1.806) and out of the steady run (2.2843): PC lane tr6C reps 41 and 33, 2026-11-23. Within 0.004 (the
+    // game's first frame loses 0.003 more than his run_accel).
+    let k = kit_of(0);
+    let hit = *k.ground_hits_of(GroundMove::Ftilt).last().unwrap();
+    let base = k.kit(k.ground_attack(&hit), &ZELDA_KIT);
+    let kit = Kit {
+        dash_speed: 2.365,
+        run_speed: 2.464,
+        run_accel: 0.211,
+        run_accel_stick: 0.178,
+        ground_brake: 0.116,
+        run_start: &[2.464, 2.5242, 2.4983],
+        run_hold: 0.0,
+        run_lerp: 0.0,
+        ..base
+    };
+    let path = ground_path(&kit, 0.0, 1.0, false, 40, 40);
+    let first = path.iter().position(|f| f.state == Ground::Run).unwrap();
+    for (i, want) in [(first, [2.3102, 2.1541, 2.038, 1.922, 1.806]), (first + 4, [2.2843, 2.1541, 2.038, 1.922, 1.806])] {
+        let got = turn_run_moves(&kit, run_on(&path, i), [1.0, 0.0, 0.0]);
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 0.004, "{got:?} against {want:?}");
+        }
+    }
+}
