@@ -3645,6 +3645,31 @@ pub unsafe fn css_btn_rule_draw(root_pane: &Pane, layout_name: &str) {
                     cur = (*cur).next;
                 }
             }
+            fit_cpu_level_bar(nc as *const Pane, 320.0);
+        }
+    }
+}
+
+/// The CPU Lv. bar (cp_level, a sibling of btn_color_onoff in btn_select_grp) sized to the widened name button, in Smash
+/// mode's proportions (DTM-2). The widening above left it at the game's 254 px inside a 320 px button background: a pale
+/// strip at its left and the "CPU Lv." text and number moved. Smash mode's Team Battle, same three-panel layout (pane
+/// dumps on Switch 1, 13.0.5, 2026-11-23): background 324, bar and its stripes 316, "CPU Lv." text box 284, number text
+/// box 211. So the bar is the background less 8, the label box the bar less 32, the number box 211/316 of the bar.
+unsafe fn fit_cpu_level_bar(name_button: *const Pane, background_w: f32) {
+    let cp = find_pane_by_name(name_button, "cp_level");
+    if cp.is_null() {
+        return;
+    }
+    let bar_w = background_w - 8.0;
+    for (name, w) in [
+        ("btn_color_cp_level", bar_w),
+        ("btn_color_cp_level_strip", bar_w),
+        ("txt_level", bar_w - 32.0),
+        ("set_txt_level", (bar_w * 211.0 / 316.0).round()),
+    ] {
+        let p = find_pane_by_name(cp as *const Pane, name);
+        if !p.is_null() && (*p).size_x != w {
+            (*p).size_x = w;
         }
     }
 }
