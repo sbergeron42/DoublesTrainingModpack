@@ -1075,6 +1075,36 @@ pub fn with_stick<'a>(kit: &Kit<'a>, s: f32) -> Kit<'a> {
     Kit { run_speed: kit.run_speed * s, run_accel: kit.run_accel - kit.run_accel_stick * (1.0 - s), ..*kit }
 }
 
+/// The run's turnaround as a rule (PC lane dd9, 2026-11-23: runs of 18 frames, short of the others, for Captain Falcon, Mario,
+/// Inkling, Donkey Kong and Fox; the kits' tables came from 30-frame runs that pushed into the other fighter, Captain Falcon's and
+/// Fox's 0.35 a frame short): the moves of its 4 frames and of the attack's first, out of a run at `run` (`kit` the full stick's).
+/// Its first frame moves `run` less run_accel (the flick is full); its speed shows dash_speed, and each later frame's loses, by the
+/// stick toward the new facing on the input before it (`sticks`, 0 to 1): let go, ground_brake; full, run_accel (the first time
+/// at least ground_brake); part, at least ground_brake, else run_accel at it (`with_stick`); the attack's first frame loses
+/// ground_brake. Exact to 0.0001 for all five's up, down and forward tilts (Donkey Kong's first frame 0.002: his run is 1.8716).
+pub fn turn_run_moves(kit: &Kit, run: f32, sticks: [f32; 3]) -> [f32; 5] {
+    let b = kit.ground_brake;
+    let acc = |s: f32| kit.run_accel - kit.run_accel_stick * (1.0 - s);
+    let mut out = [(run - kit.run_accel).max(0.0), 0.0, 0.0, 0.0, 0.0];
+    let mut v = kit.dash_speed;
+    for (n, &s) in sticks.iter().enumerate() {
+        let loss = if s <= 0.0 {
+            b
+        } else if s >= 1.0 {
+            if n == 0 { acc(1.0).max(b) } else { acc(1.0) }
+        } else {
+            acc(s).max(b)
+        };
+        v = (v - loss).max(0.0);
+        out[n + 1] = v;
+    }
+    out[4] = (v - b).max(0.0);
+    out
+}
+
+/// The forward tilt's stick out of the run's turnaround (returns.rs GROUND_TILT_STICK, 70 of 127).
+pub const TURN_TILT_STICK: f32 = 70.0 / 127.0;
+
 /// Part sticks tried for a held dash (`GroundPlan::stick`, of 127): 117 (0.92) and 108 (0.85, just over the dash's 0.85).
 pub const PART_STICKS: [i8; 2] = [117, 108];
 
@@ -1803,11 +1833,9 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         // `TURN_RUN_PRESS`th frame. The run's last frame is ground_path's hold + 1, the turnaround's hold + 2 to hold + 5, the tilt's
         // first hold + 6 (Mario's and Fox's captures): facing against the run, sliding on the run's way. Any tilt, the up and down
         // ones too: they face back after it, which no other dash plan gives them.
+        // Only for a fighter whose turnaround was captured (a kit with `turn_run`): its moves are `turn_run_moves`' rule.
         let table = if m.reverses && !kit.turn_run_f.is_empty() { kit.turn_run_f } else { kit.turn_run };
         let frames = 1 + TURN_RUN_FRAMES as usize;
-        // The tilt's first frame as measured (`Kit::turn_run`'s values after the turnaround's): the up tilt's then the down tilt's
-        // (the down tilt alone has a lead), the forward tilt's on `turn_run_f`. Without them, the rule (d4 less ground_brake).
-        let first = if m.reverses { table.get(frames) } else { table.get(frames + (m.lead > 0) as usize).or(table.get(frames)) };
         if m.kind == GroundKind::Tilt && table.len() >= frames && faces_ok(-way) {
             let path = gp(GROUND_MAX_HOLD + 2, GROUND_MAX_HOLD + 3);
             for hold in 1..=GROUND_MAX_HOLD {
@@ -1815,13 +1843,13 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 if last.state != Ground::Run || !inside(last.x) {
                     continue;
                 }
-                // The table's run speed against this run's (a run not yet at its own): the difference carried through.
-                let off = last.speed - table[0];
-                let mut gx = last.x;
-                for d in &table[1..frames] {
-                    gx += way * (d + off);
-                }
-                let v1 = (first.copied().unwrap_or(table[TURN_RUN_FRAMES as usize] - kit.ground_brake) + off).max(0.0);
+                // The rule (`turn_run_moves`): the flick, then the stick toward the new facing on the turnaround's 2nd frame, the
+                // tilt's on its 3rd (the forward tilt's at `TURN_TILT_STICK`). The tables' measured tilt starts aren't used: Little
+                // Mac's (0.7 past his table's rule) and Diddy's (0.24 short) were the rule's in the game (PC lane tr6B).
+                let sticks = if m.reverses { [1.0, TURN_TILT_STICK, 0.0] } else { [1.0, 0.0, 0.0] };
+                let r = turn_run_moves(&full_kit, last.speed, sticks);
+                let gx = last.x + way * (r[0] + r[1] + r[2] + r[3]);
+                let v1 = r[4];
                 let x1 = gx + way * v1;
                 attack(GroundPlan { hold, press: hold + TURN_RUN_FRAMES, lr: -way, turns: true, turn_run: true, ..dashed }, x1, way * v1, m);
             }
@@ -1914,9 +1942,11 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 if last.state != Ground::Run || !inside(last.x) {
                     continue;
                 }
-                let off = last.speed - jc_table[0];
-                let gx = last.x + way * jc_table[1..=JC_RUN_FRAMES].iter().map(|d| d + off).sum::<f32>();
-                let v1 = (jc_table[JC_RUN_FRAMES] + off).max(0.0);
+                // The turnaround's rule (`turn_run_moves`): the flick, the jump with the stick full toward the new facing, then the
+                // C-stick up (the main stick let go).
+                let r = turn_run_moves(&full_kit, last.speed, [1.0, 0.0, 0.0]);
+                let gx = last.x + way * (r[0] + r[1] + r[2] + r[3]);
+                let v1 = r[3];
                 if inside(gx) {
                     attack(GroundPlan { hold, press: hold + JC_SQUAT + 1, lr: -way, turns: true, turn_run: true, jc: true, ..dashed }, gx, way * v1, m);
                 }

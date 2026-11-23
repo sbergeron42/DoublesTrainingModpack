@@ -112,8 +112,8 @@ fn the_partner_attacks_where_it_stands_or_dashes_there_first() {
     let p = plan_ground(&kit, &k.ground_motion(GroundMove::Ftilt), 10.0, 0.0, 1.0, (200.0, 200.0), (200.0, 200.0), Some(1.0), &target(&behind), 1);
     let p = p.unwrap();
     assert!(p.miss.is_none() && p.plan.turn_run && p.plan.back && p.plan.lr == 1.0, "{p:?}");
-    // A measured first frame after the table's frames (2026-11-22: Little Mac's is 0.7 past the rule) moves the plan: it slides
-    // further, so the plan changes.
+    // The table's values don't move the plan (2026-11-23: the turnaround is `turn_run_moves`' rule; Little Mac's measured tilt start,
+    // 0.7 past his table's rule, was the rule's in the game, PC lane tr6B): only whether there is one.
     let rule = format!("{:?}", p.plan);
     let mut far = kit.turn_run_f.to_vec();
     far.truncate(5);
@@ -121,7 +121,7 @@ fn the_partner_attacks_where_it_stands_or_dashes_there_first() {
     let slid = training_mod_partner::plan::Kit { turn_run_f: &far, ..kit };
     let p = plan_ground(&slid, &k.ground_motion(GroundMove::Ftilt), 10.0, 0.0, 1.0, (200.0, 200.0), (200.0, 200.0), Some(1.0), &target(&behind), 1);
     let p = p.unwrap();
-    assert!(p.miss.is_none() && p.plan.turn_run && format!("{:?}", p.plan) != rule, "{p:?} vs {rule}");
+    assert!(p.miss.is_none() && p.plan.turn_run && format!("{:?}", p.plan) == rule, "{p:?} vs {rule}");
     // Without the turnaround table: nothing reaches, as before.
     let plain = training_mod_partner::plan::Kit { turn_run: &[], turn_run_f: &[], ..kit };
     let p = plan_ground(&plain, &k.ground_motion(GroundMove::Ftilt), 10.0, 0.0, 1.0, (200.0, 200.0), (200.0, 200.0), Some(1.0), &target(&behind), 1);
@@ -360,4 +360,18 @@ fn dash_dances_and_fox_trots_move_as_captured() {
     assert_eq!(trots, vec![10]);
     let (_, _, t) = *leads.iter().find(|(_, _, l)| l.kind == LeadKind::Trot && !l.back).unwrap();
     assert_eq!(t.pre, 15);
+}
+
+#[test]
+fn the_run_turnaround_moves_as_captured() {
+    // Mario out of his 1.76 run (PC lane dd9, 2026-11-23): an up tilt on the turnaround's 2nd frame, and on its 1st.
+    let k = kit_of(0);
+    let hit = *k.ground_hits_of(GroundMove::Ftilt).last().unwrap();
+    let kit = k.kit(k.ground_attack(&hit), &ZELDA_KIT);
+    for (sticks, want) in [([1.0, 0.0, 0.0], [1.6062, 1.7822, 1.6802, 1.5782, 1.4762]), ([0.0, 0.0, 0.0], [1.6062, 1.834, 1.732, 1.63, 1.528])] {
+        let got = turn_run_moves(&kit, 1.76, sticks);
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 0.001, "{got:?} against {want:?}");
+        }
+    }
 }
