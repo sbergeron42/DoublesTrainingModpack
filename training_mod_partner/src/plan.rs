@@ -2980,7 +2980,12 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
             return Vec::new();
         }
         let first = first + skip as u32;
-        let first = if grounded { first } else { first.max(attack_from) };
+        // In the air the flick shows the frame before the dive moves it, and goes out a frame before it shows: planned again on
+        // airborne frame a, the soonest it can still be played is a + 3, a frame after an attack pressed now (`attack_from`, a + 2).
+        // Allowed on a + 2, the plans made again each frame took a fast fall there that could no longer be played, then the next
+        // frame's, and the aerial slid with it (PC lane, Battlefield, 2026-11-24: planned on frame 28, out on 31 and 32; across
+        // every run, fast falls on or before the aerial hit 1 time in 6). After the aerial the plan stops changing.
+        let first = if grounded { first } else { first.max(attack_from + 1) };
         let tries: &[u32] = if double_on > 0 || !matches!(step, Step::Full | Step::Short) { &FF_TRIES[..1] } else { &FF_TRIES };
         tries.iter().map(|t| first + t).filter(|&d| d >= from.max(2) && d > double_on + 1 && (d as usize) <= h.len()).collect()
     };
@@ -3116,6 +3121,15 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                 }
                 // A fast fall keeps the hop's own heights before it, so not an attack early enough to cut its rise.
                 if fast_fall_on > 0 && double_on == 0 && !short && own_cuts.iter().any(|&(a, _)| a == attack_on) {
+                    continue;
+                }
+                // A fast fall only once the aerial is out: its flick (showing on `fast_fall_on` - 1) after the aerial's first frame.
+                // Flicked before it or on that frame, the aerial's start puts the fall back at the fall cap and keeps it there (PC lane,
+                // Battlefield, 2026-11-24: Captain Falcon diving at 2.984 in his jump, then 1.865 from the aerial's first frame on;
+                // the flick showing on that frame, 1.865 too), so it falls slower than the dive these heights have. Flicked later, it
+                // dives at 2.984 as planned. Across every PC-lane run, plans with the fast fall on or before the aerial hit 1 time in
+                // 6, after it 155 in 169.
+                if fast_fall_on > 0 && fast_fall_on < attack_on + 2 {
                     continue;
                 }
                 // The map has the hop's own heights, which an attack early in a full hop changes, and Kazuya's in his double jump.
