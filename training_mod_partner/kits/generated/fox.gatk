@@ -5,3 +5,18 @@
 gmotion jab=1 dash_attack=1 ftilt=1 ftilt_hi=1 ftilt_lw=1 utilt=1 dtilt=1 fsmash=1 fsmash_hi=0 fsmash_lw=0 usmash=0 dsmash=0
 gcheck jab=0.000 ftilt=0.000 utilt=0.000 dtilt=0.000 fsmash=0.000 usmash=0.000 dsmash=0.000 dash_attack=0.000
 gstart usmash=2 dsmash=2
+# fox: grab boxes from Catch.txt / CatchDash.txt (hurtfiles/cast_grab.py). Not captured: gcheck 0 is a stand-in.
+gbox grab f=6 mf=7.25 id=0 x=4.32 y=7.56 to=4.32,0 z=-0,-0 r=3 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x1
+gbox grab f=6 mf=7.25 id=1 x=2.7 y=7.56 to=7.56,0 z=-0,-0 r=1.5 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x2
+gbox grab f=7 mf=8.5 id=0 x=4.32 y=7.56 to=4.32,0 z=-0,-0 r=3 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x1
+gbox grab f=7 mf=8.5 id=1 x=2.7 y=7.56 to=7.56,0 z=-0,-0 r=1.5 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x2
+gbox dash_grab f=10 mf=11 id=0 x=4.32 y=7.56 to=6.048,0 z=-0,-0 r=2.4 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x1
+gbox dash_grab f=10 mf=11 id=1 x=3.024 y=7.56 to=8.64,0 z=-0,-0 r=1.2 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x2
+gbox dash_grab f=11 mf=12.11 id=0 x=4.32 y=7.56 to=6.048,0 z=-0,-0 r=2.4 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x1
+gbox dash_grab f=11 mf=12.11 id=1 x=3.024 y=7.56 to=8.64,0 z=-0,-0 r=1.2 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x2
+gbox pivot_grab f=11 mf=12.11 id=0 x=4.32 y=7.56 to=10.26,0 z=0,0 r=3 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x1
+gbox pivot_grab f=11 mf=12.11 id=1 x=2.7 y=7.56 to=13.5,0 z=0,0 r=1.5 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x2
+gbox pivot_grab f=12 mf=13.22 id=0 x=4.32 y=7.56 to=10.26,0 z=0,0 r=3 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x1
+gbox pivot_grab f=12 mf=13.22 id=1 x=2.7 y=7.56 to=13.5,0 z=0,0 r=1.5 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x2
+gmotion grab=0 dash_grab=0 pivot_grab=0
+gcheck grab=0.000 dash_grab=0.000 pivot_grab=0.000
