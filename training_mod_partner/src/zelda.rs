@@ -275,6 +275,7 @@ pub fn attack_jostle(aerial: Aerial) -> &'static [[f32; 4]] {
 pub const ZELDA_WALK: [f32; 23] = [0.2819, 0.3909, 0.481, 0.5556, 0.6174, 0.6685, 0.7108, 0.7458, 0.7748, 0.7988, 0.8186, 0.8351, 0.8487, 0.8599, 0.8729, 0.8733, 0.8833, 0.8886, 0.893, 0.8966, 0.8996, 0.9021, 0.9041];
 
 pub const ZELDA_KIT: Kit<'static> = Kit {
+    floors: &[],
     sling_room: 0.0,
     run_turn_brake: 0.0,
     run_turn_speed: 0.0,

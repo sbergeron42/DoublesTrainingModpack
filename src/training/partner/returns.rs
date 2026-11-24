@@ -47,7 +47,7 @@ use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
 use training_mod_partner::plan::{plan_run_at, MAX_RUN, FastFall, 
-    fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, Hold, Step, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
+    extend_fall, fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, Hold, Step, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
 use training_mod_partner::kit::{generated_kit_file, ground_kit_file, kit_file, Aerial, FighterKit, GroundHit, GroundMove, Hit, AERIALS, FRESH_DAMAGE, GROUND_MOVES, KIT_SD, SHORT_HOP_DAMAGE};
@@ -424,6 +424,13 @@ struct Rep {
     // down, whose squat is the drop's ground frames (`DROP_SQUAT`) and whose hop is its fall to the floor below (`drop_fall`).
     drop: bool,
     drop_hop: Vec<f32>,
+    // The stage's floors (`stage_floors`; empty on a stage without platforms), the same less the platform a drop goes through, and
+    // the full and short hop falling on past their takeoff height to the lowest floor (`plan::extend_fall`), for arcs that land
+    // on a platform or leave one (`plan::land_on`).
+    floors: Vec<(f32, f32, f32)>,
+    floors_drop: Vec<(f32, f32, f32)>,
+    hop_ext: Vec<f32>,
+    short_ext: Vec<f32>,
     // At The Hit, a special from the air: her fall ahead as places (`specials::Aloft`), and that the special was taken from the air.
     air_path: Vec<(f32, f32)>,
     special_air: bool,
@@ -648,6 +655,10 @@ impl Rep {
             air_hop: Vec::new(),
             drop: false,
             drop_hop: Vec::new(),
+            floors: Vec::new(),
+            floors_drop: Vec::new(),
+            hop_ext: Vec::new(),
+            short_ext: Vec::new(),
             air_path: Vec::new(),
             special_air: false,
             jumps: Jumps::Auto,
@@ -771,6 +782,18 @@ impl Rep {
     /// those short, after a double jump the attack comes after it, and once fast falling there's no other fast fall to plan.
     fn kit(&self) -> Kit<'_> {
         let kit = self.kit_plain();
+        let kit = if self.floors.is_empty() {
+            kit
+        } else {
+            // The hop itself (not a short hop's, double jump's or fast fall's heights, which `hop_table` has from these already).
+            let plain = !(self.short || self.double_on > 0 || self.fast_fall_on > 0 || self.from_air);
+            Kit {
+                floors: if self.drop { &self.floors_drop } else { &self.floors },
+                hop: if plain && !self.hop_ext.is_empty() { &self.hop_ext } else { kit.hop },
+                short_hop: if self.short_ext.is_empty() { kit.short_hop } else { &self.short_ext },
+                ..kit
+            }
+        };
         if !self.drop {
             return kit;
         }
@@ -2302,6 +2325,9 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     let mut chosen: Option<(Hit, bool, Planned)> = None;
     // Each move's best so far is a drop (`Rep::drop`).
     let mut so_far_drop = [false; CHOICES];
+    if air_from.is_none() {
+        set_floors(r, boma, x, y);
+    }
     let drop_ok = air_from.is_none() && start == Start::Ground && r.jumps != Jumps::Short && r.jumps != Jumps::Double && can_drop(boma, status, vx);
     if drop_ok {
         r.drop_hop = drop_fall(boma, x, y);
@@ -3355,6 +3381,79 @@ unsafe fn drop_fall(boma: &mut BattleObjectModuleAccessor, x: f32, y: f32) -> Ve
     out
 }
 
+/// The stage's floors as the ground ray sees them from above, (y, x0, x1), once per stage: rays down every unit across, each
+/// restarting under its last hit. Every floor also shows a line 1 to 2.5 above where fighters stand on it (Battlefield: 26.38 or 25.38
+/// over 24.13, 2.50 over 0.02, by where the ray starts); of hits within `FLOOR_PAIR` of each other the lower is kept. Empty where no floor is above the lowest (no platforms:
+/// arcs land where their hop ends, as before).
+static STAGE_FLOORS: Mutex<(i32, Vec<(f32, f32, f32)>)> = Mutex::new((i32::MIN, Vec::new()));
+const FLOOR_PAIR: f32 = 3.0;
+const FLOOR_PROBE_X: i32 = 260;
+
+unsafe fn stage_floors(boma: &mut BattleObjectModuleAccessor) -> Vec<(f32, f32, f32)> {
+    use crate::training::partner::vector::GameVector;
+    let stage = smash::app::stage::get_stage_id();
+    if let Ok(cached) = STAGE_FLOORS.lock() {
+        if cached.0 == stage {
+            return cached.1.clone();
+        }
+    }
+    let mut runs: Vec<(f32, f32, f32)> = Vec::new();
+    for xi in -FLOOR_PROBE_X..=FLOOR_PROBE_X {
+        let x = xi as f32;
+        let mut hits: Vec<f32> = Vec::new();
+        let mut y = 250.0f32;
+        for _ in 0..6 {
+            let start = GameVector::xy(x, y);
+            let along = GameVector::xy(0.0, -(y + 150.0));
+            let mut hit = GameVector::default();
+            if !GroundModule::ray_check_hit_pos(boma, start.as_2f(), along.as_2f(), hit.as_2f_mut(), true) {
+                break;
+            }
+            hits.push(hit.y);
+            y = hit.y - 0.5;
+        }
+        // Of a pair of lines close together, the lower is where fighters stand.
+        let kept: Vec<f32> = hits.iter().copied().filter(|&h| !hits.iter().any(|&o| o < h && h - o < FLOOR_PAIR)).collect();
+        for hy in kept {
+            match runs.iter_mut().find(|r| (r.0 - hy).abs() < 0.05 && (r.2 - (x - 1.0)).abs() < 0.01) {
+                Some(r) => r.2 = x,
+                None => runs.push((hy, x, x)),
+            }
+        }
+    }
+    let low = runs.iter().map(|r| r.0).fold(f32::MAX, f32::min);
+    if !runs.iter().any(|r| r.0 > low + FLOOR_PAIR) {
+        runs.clear();
+    }
+    #[cfg(feature = "partner_test")]
+    rep::note(format!(
+        "FL stage={} floors={}",
+        stage,
+        runs.iter().map(|r| format!("{:.2}:{}:{}", r.0, r.1, r.2)).collect::<Vec<_>>().join(";")
+    ));
+    if let Ok(mut cached) = STAGE_FLOORS.lock() {
+        *cached = (stage, runs.clone());
+    }
+    runs
+}
+
+/// Sets the rep's floors and its hops falling on to the lowest of them, for a jump from `y` (its takeoff height) at `x`.
+unsafe fn set_floors(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, x: f32, y: f32) {
+    r.floors = stage_floors(boma);
+    r.hop_ext.clear();
+    r.short_ext.clear();
+    r.floors_drop.clear();
+    if r.floors.is_empty() {
+        return;
+    }
+    let base = base_kit();
+    let low = r.floors.iter().map(|f| f.0).fold(f32::MAX, f32::min);
+    let depth = (y - low).max(0.0) + 1.0;
+    extend_fall(base.hop, base.air_gravity, base.fall_cap, depth, &mut r.hop_ext);
+    extend_fall(base.short_hop, base.air_gravity, base.fall_cap, depth, &mut r.short_ext);
+    r.floors_drop = r.floors.iter().copied().filter(|&(fy, x0, x1)| !((fy - y).abs() < 0.1 && x >= x0 - 1.0 && x <= x1 + 1.0)).collect();
+}
+
 /// Test builds: with `partner/drop_only` on the SD, a move is planned as a drop wherever one can be (the drop's own lane test).
 fn drop_only() -> bool {
     #[cfg(feature = "partner_test")]
@@ -3607,7 +3706,8 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
                 r.short = p.short;
                 if p.short {
                     r.hop_table.clear();
-                    r.hop_table.extend_from_slice(base_kit().short_hop);
+                    let short = if r.short_ext.is_empty() { base_kit().short_hop.to_vec() } else { r.short_ext.clone() };
+                    r.hop_table.extend_from_slice(&short);
                 }
                 r.run_hold = p.sling == 0 && p.run > 0 && p.stick as f32 == r.run_way;
                 // A slingshot jumping the frame after the flick still has the stick back then (its second frame).

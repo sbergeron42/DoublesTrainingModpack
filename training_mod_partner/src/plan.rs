@@ -470,6 +470,10 @@ impl Move<'_> {
 /// The move and jump the partner returns with.
 #[derive(Clone, Copy, Debug)]
 pub struct Kit<'a> {
+    /// The stage's floors an arc can land on (`land_on`), in the stage's coordinates: (y, x0, x1). Empty: it lands where its hop
+    /// ends, back at its takeoff height (the Training stage). With floors, the hop goes on falling past its takeoff height (the
+    /// mod adds the frames: `extend_fall`) until it meets one coming down (docs/PARTNER_PLATFORMS.md).
+    pub floors: &'a [(f32, f32, f32)],
     pub jump_squat: u32,
     /// Height above takeoff on each airborne frame, from frame 1. It lands on the frame after the last.
     pub hop: &'a [f32],
@@ -960,6 +964,45 @@ fn arc(kit: &Kit, x: f32, vx: f32, from: u32, base_y: f32, before: i8, stick: i8
         }
     }
     at_double
+}
+
+/// A floor within this of the takeoff height is the takeoff floor: its height is the takeoff's (the ray and the fighter's
+/// position differ by a little).
+pub const SAME_FLOOR: f32 = 0.05;
+
+/// The last airborne frame of an arc (`arc`'s `path`, from airborne frame `from`) before it meets one of the kit's floors coming
+/// down: the frame before the first whose height is at or under a floor's while the frame before it was above, with its x over
+/// that floor. None if it meets none before its hop ends.
+pub fn land_on(kit: &Kit, base_y: f32, from: u32, path: &[(f32, f32)]) -> Option<u32> {
+    if kit.floors.is_empty() {
+        return None;
+    }
+    let mut prev = base_y + if from >= 2 { kit.hop.get(from as usize - 2).copied().unwrap_or(0.0) } else { 0.0 };
+    for (i, &(x, y)) in path.iter().enumerate() {
+        for &(fy, x0, x1) in kit.floors {
+            let fy = if (fy - base_y).abs() < SAME_FLOOR { base_y } else { fy };
+            if prev > fy && y <= fy && x >= x0 && x <= x1 {
+                return Some(from + i as u32 - 1);
+            }
+        }
+        prev = y;
+    }
+    None
+}
+
+/// `hop` falling on past its last frame (its speed then, `gravity` more a frame, no faster than `fall_cap`) until it is `depth`
+/// under its takeoff height: for an arc that can leave its takeoff floor (`Kit::floors`).
+pub fn extend_fall(hop: &[f32], gravity: f32, fall_cap: f32, depth: f32, out: &mut Vec<f32>) {
+    out.clear();
+    out.extend_from_slice(hop);
+    let n = hop.len();
+    let mut speed = if n >= 2 { hop[n - 1] - hop[n - 2] } else { -gravity };
+    let mut h = hop.last().copied().unwrap_or(0.0);
+    while h > -depth && out.len() < 600 {
+        speed = (speed - gravity).max(-fall_cap);
+        h += speed;
+        out.push(h);
+    }
 }
 
 /// Where a partner moving along the ground at `vx` is on the last frame of its jump squat, and the speed it takes into the air,
@@ -3050,6 +3093,17 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
             let kit = &vk;
             arc(kit, arc_x, arc_vx, from, base_y, before, stick, stick_from, double_on, &mut path);
             add_double_along(kit, lr, from, &mut path);
+            // On a stage with floors: it lands on the first it meets coming down, its arc and its attack's frames cut there.
+            let landed;
+            let kit = match land_on(kit, base_y, from, &path) {
+                Some(m) if m >= from && (m as usize) < kit.hop.len() => {
+                    path.truncate((m + 1 - from) as usize);
+                    landed = Kit { hop: &kit.hop[..m as usize], ..*kit };
+                    &landed
+                }
+                Some(m) if m < from => continue,
+                _ => kit,
+            };
             cost.arcs[pi] += 1;
             arcs_here += 1;
             push_before(kit, lr, &path, from, path_offset, double_on, target, &mut push);
