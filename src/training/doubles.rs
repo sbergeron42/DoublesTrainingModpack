@@ -1680,6 +1680,9 @@ unsafe fn css_toggle_team_mode_with(team_slots: u32) {
                 }
                 // The game's Team Battle: its flags, and A on a flag to change team.
                 DEFERRED_TEAM_BATTLE.store(1, Ordering::Relaxed);
+                if new_slots >= 3 {
+                    default_p3_cpu();
+                }
             } else {
                 // Collapsing to solo: reduce to 1 first so css_panel_layout
                 // tears down P2's cursor/token via its built-in cleanup,
@@ -3870,8 +3873,18 @@ const AUTO_DOUBLES_FILE: &str = "sd:/ultimate/TrainingModpack/partner/auto_doubl
 static AUTO_DOUBLES_SCENE: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "partner_test")]
 static AUTO_DOUBLES_WAIT: AtomicU32 = AtomicU32::new(0);
-#[cfg(feature = "partner_test")]
+/// Player 3 None -> CPU, pending for apply_deferred_p3_toggle (MainThread). Set when Team Training starts
+/// (default_p3_cpu, DTM-3) and, in partner test builds, by the automatic doubles set-up.
 static DEFERRED_P3_TOGGLE: AtomicBool = AtomicBool::new(false);
+
+/// Team Training starts with player 3 a CPU (Random), not an empty panel (DTM-3): when X turns team mode on, and when a
+/// Training character select opens in team mode with nothing saved. Returning from a match restores the saved panels
+/// instead, so a player 3 set to None stays None. Partner test builds keep their own set-up (their menu input sequences
+/// press player 3's None plate themselves).
+fn default_p3_cpu() {
+    #[cfg(not(feature = "partner_test"))]
+    DEFERRED_P3_TOGGLE.store(true, Ordering::Relaxed);
+}
 /// Partner test batches (the recomp lane's one boot, many pairs, 2026-11-18): after Quit Training the character select's
 /// restore brings player 4 back as a CPU (by design, for the Training menu's No. of CPUs), which would put a fourth
 /// fighter into the next pair's match. After player 3's set-up, player 4 goes back to an empty panel.
@@ -3912,8 +3925,9 @@ unsafe fn auto_doubles_css_step(scene: usize) {
 }
 
 /// MainThread (state_toggle crashes elsewhere, see apply_deferred_p2_toggle): after the native Team Battle switch has run
-/// and player 3's panel UI is set up, player 3 None -> CPU and onto player 1's team. Gives up after 300 frames.
-#[cfg(feature = "partner_test")]
+/// and player 3's panel UI is set up, player 3 None -> CPU. Gives up after 300 frames. Normal builds turn only an empty
+/// panel into a CPU and keep its team from TEAM_COLORS (player 1's by default); the partner test's set-up also puts it on
+/// player 1's team and sends player 4 back to empty.
 unsafe fn apply_deferred_p3_toggle(scene_ptr: *mut u8) {
     static WAITED: AtomicU32 = AtomicU32::new(0);
     if !DEFERRED_P3_TOGGLE.load(Ordering::Relaxed) {
@@ -3930,26 +3944,36 @@ unsafe fn apply_deferred_p3_toggle(scene_ptr: *mut u8) {
     if !ready {
         if WAITED.fetch_add(1, Ordering::Relaxed) >= 300 {
             DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
-            debug_log("auto doubles: player 3's panel never got ready; P3 stays None");
+            debug_log("P3 default CPU: player 3's panel never got ready; P3 stays None");
         }
         return;
     }
     DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
+    #[cfg(feature = "partner_test")]
     DEFERRED_P4_NONE.store(true, Ordering::Relaxed);
+    // panel + 0x1F8: 0 human, 1 CPU, 2/3 empty ("None").
     let was = core::ptr::read_volatile((panel as *const u8).add(0x1F8) as *const u32);
+    #[cfg(feature = "partner_test")]
     if was != 1 && was != 0 {
         EMPTY_PANEL_TYPE.store(was, Ordering::Relaxed);
     }
-    if was != 1 {
+    #[cfg(feature = "partner_test")]
+    let toggle = was != 1;
+    #[cfg(not(feature = "partner_test"))]
+    let toggle = was != 1 && was != 0; // a human who joined as player 3 keeps the panel
+    if toggle {
         let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
         type StateToggleFn = unsafe extern "C" fn(*mut u8, *mut u8, u32);
         let state_toggle: StateToggleFn = core::mem::transmute(text + OFFSET_STATE_TOGGLE);
         state_toggle(scene_ptr, (vec + 0x20) as *mut u8, 1); // None → CPU
     }
+    #[cfg(feature = "partner_test")]
     let team = TEAM_COLORS[0].load(Ordering::Relaxed) as i32;
+    #[cfg(not(feature = "partner_test"))]
+    let team = TEAM_COLORS[2].load(Ordering::Relaxed) as i32;
     core::ptr::write_volatile((panel as *mut u8).add(PANEL_TEAM) as *mut i32, team);
     debug_log(&format!(
-        "auto doubles: player 3 type {} -> {}, team {}",
+        "P3 default CPU: player 3 type {} -> {}, team {}",
         was,
         core::ptr::read_volatile((panel as *const u8).add(0x1F8) as *const u32),
         team
@@ -4007,7 +4031,6 @@ pub unsafe fn css_scene_update_hook(scene: *mut u8, a1: u64, a2: u64, a3: u64, a
         }
         apply_deferred_team_battle();
         apply_deferred_p2_toggle(scene);
-        #[cfg(feature = "partner_test")]
         apply_deferred_p3_toggle(scene);
         #[cfg(feature = "partner_test")]
         apply_deferred_p4_none(scene);
@@ -4058,10 +4081,11 @@ pub unsafe fn css_setup_hook(parent: *const u8, mode_params: *mut u8, data_buf: 
     TEAM_BATTLE_SCENE.store(0, Ordering::Relaxed);
     // A pending P2 toggle belongs to the old scene.
     DEFERRED_P2_TOGGLE.store(false, Ordering::Relaxed);
+    // And a pending player 3 default (css_panel_layout_hook queues it again for a new Team Training select).
+    DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
     // So does the partner test's automatic doubles set-up (and the new scene can reuse the old one's address).
     #[cfg(feature = "partner_test")]
     {
-        DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
         DEFERRED_P4_NONE.store(false, Ordering::Relaxed);
         AUTO_DOUBLES_SCENE.store(0, Ordering::Relaxed);
         AUTO_DOUBLES_WAIT.store(0, Ordering::Relaxed);
@@ -4214,7 +4238,8 @@ pub unsafe fn css_panel_layout_hook(scene: *mut u8, slot_count: u32, arg2: u32) 
                 // Use saved slot count from previous session if available.
                 // As many as were shown when the last match started; with none saved, `TEAM_DEFAULT_SLOTS`.
                 let _ = visible;
-                let actual_slots = match saved_restore_count() as u32 {
+                let saved = saved_restore_count() as u32;
+                let actual_slots = match saved {
                     0 => TEAM_DEFAULT_SLOTS,
                     n => n.clamp(2, 4),
                 };
@@ -4222,6 +4247,10 @@ pub unsafe fn css_panel_layout_hook(scene: *mut u8, slot_count: u32, arg2: u32) 
                 call_original!(scene, actual_slots, arg2);
                 // A new character select: the game's Team Battle is off on it until switched on again.
                 DEFERRED_TEAM_BATTLE.store(1, Ordering::Relaxed);
+                // Nothing saved: Team Training starts fresh, with player 3 a CPU.
+                if saved == 0 && actual_slots >= 3 {
+                    default_p3_cpu();
+                }
             } else {
                 // Solo mode: vanilla training layout (mode=0xB, 2 slots).
                 // Cap max_players to 2 so the join handler won't allow a
