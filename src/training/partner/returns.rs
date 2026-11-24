@@ -138,6 +138,10 @@ const MAX_FRAMES: u32 = 420;
 const PLAN_EVERY: u32 = 3;
 // The stick that turns it around: a harder one starts a dash (Switch: 127 did, 60 didn't, from standing and from a walk).
 const TURN_STICK: i8 = 60;
+/// A turn before a drop (2026-11-24, PC lane capture pt1, Captain Falcon, KIT_PLATFORM items 488-492): the stick back under the
+/// dash's stick for one frame turns it round at once (TURN, facing flipped that frame), and the stick down from the next frame is a
+/// crouch on the one after: the drop comes one frame later than from standing, whichever frame after the turn it's pressed on.
+const DROP_TURN: u32 = 1;
 // How far ahead the partner's fall is worked out, at most.
 const MAX_FALL_FRAMES: usize = 120;
 // A change in its vertical speed this close to gravity is free fall. Switch, 13.0.5: a jump's first five airborne frames are
@@ -1124,12 +1128,13 @@ unsafe fn prepos_pick(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, option
         // two frames before the launch, then no plan). Scored here, a good drop keeps the partner where it is.
         if first && platform.map_or(false, |(x0, x1)| c.x >= x0 && c.x <= x1) {
             r.drop_hop = drop_fall(boma, c.x, y);
-            for &(hit, _) in options.iter().filter(|(_, turns)| !*turns) {
+            for &(hit, turns) in options {
                 r.set_hit(hit);
                 r.drop = true;
                 let p = {
                     let kit = r.kit();
-                    plan_steps(&kit, Partner::Standing { x: c.x, y }, c.facing, target, 1, &[Step::Full], &mut cost)
+                    let f = if turns { -c.facing } else { c.facing };
+                    plan_steps(&kit, Partner::Standing { x: c.x, y }, f, target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut cost)
                 };
                 r.drop = false;
                 if let Some(m) = p.filter(|p| p.miss.is_none()).map(|p| p.plan.margin) {
@@ -1505,7 +1510,7 @@ unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         // within `EARLY_JUMP_SLACK` of the others. Taken over the jumps where they don't all land, or where it hits sooner (as at the
         // launch, `plan_return`).
         let mut dropped: Option<(Plan, f32)> = None;
-        if drop_ok && !turns {
+        if drop_ok {
             r.drop = true;
             let dkit = r.kit();
             let (mut dfirst, mut dleast, mut dall): (Option<Plan>, f32, bool) = (None, f32::MAX, true);
@@ -1523,7 +1528,7 @@ unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
                     grow: 0.0,
                     jostle,
                 };
-                let got = plan_steps(&dkit, Partner::Standing { x, y }, facing, &target, 1, &[Step::Full], &mut cost)
+                let got = plan_steps(&dkit, Partner::Standing { x, y }, facing, &target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut cost)
                     .filter(|p| p.miss.is_none())
                     .map(|p| p.plan);
                 let ok = match (dfirst, got) {
@@ -1602,7 +1607,7 @@ unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         }
         if let Some((d, dleast)) = drop_plan {
             if best.map_or(true, |b| dleast > b.5) {
-                best = Some((hit, turns, turn_here, facing, d, dleast));
+                best = Some((hit, turns, if turns { DROP_TURN } else { 0 }, facing, d, dleast));
                 best_drop = true;
             }
         } else if let (true, Some(p)) = (all, first) {
@@ -1717,6 +1722,9 @@ unsafe fn early_replan(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         return;
     }
     r.early_replanned = true;
+    if r.drop && r.turn_frames > 0 {
+        return;
+    }
     let status = StatusModule::status_kind(boma);
     let Some(start) = can_start(boma, status, 0.0, 0.0).filter(|s| *s != Start::Air) else { return };
     let y = PostureModule::pos_y(boma);
@@ -2551,11 +2559,12 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         };
         // The same move as a drop through the platform: taken where the jumps don't reach, or where it hits sooner.
         let mut dropped = false;
-        let p = if drop_ok && !turns {
+        let p = if drop_ok {
             r.drop = true;
             let pd = {
                 let kit = Kit { fast_fall: ff_mode, ..r.kit() };
-                plan_steps(&kit, Partner::Standing { x, y }, facing_here, &r.target_from(now), 1, &[Step::Full], &mut cost)
+                let from_offset = if turns { DROP_TURN + 1 } else { 1 };
+                plan_steps(&kit, Partner::Standing { x, y }, facing_here, &r.target_from(now), from_offset, &[Step::Full], &mut cost)
             };
             r.drop = false;
             let better = drop_only() || match (lands(&pd), lands(&p)) {
@@ -2628,8 +2637,8 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         Some((hit, turns, p)) => {
             r.set_hit(hit);
             planned = Some(p);
-            r.drop = !turns && usable.iter().position(|u| u.map(|(h, _)| h) == Some(hit)).map_or(false, |i| so_far_drop[i]);
-            turn = if turns { turn_frames } else { 0 };
+            r.drop = usable.iter().position(|u| u.map(|(h, _)| h) == Some(hit)).map_or(false, |i| so_far_drop[i]);
+            turn = if !turns { 0 } else if r.drop { DROP_TURN } else { turn_frames };
             facing = if turns { -lr } else { lr };
         }
         None => {
@@ -3823,7 +3832,10 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             }
         }
         // Its AI's last stick can still turn it, the frame after it was taken: a forward air would then go the wrong way.
-        if r.watch && lr != r.taken_lr && now >= r.plan_frame + r.turn_frames {
+        // A turn shows the frame after its stick is published: a one-frame turn (a drop's, `DROP_TURN`) is still unturned on
+        // plan_frame + 1 (PC lane edE, 2026-11-24: 5 of 24 reps ended here before the turn showed).
+        let turn_shows = if r.turn_frames > 0 { r.turn_frames + 1 } else { 0 };
+        if r.watch && lr != r.taken_lr && now >= r.plan_frame + turn_shows {
             return end(r, "turned", "No return: turned around");
         }
         if let Some(p) = r.plan {

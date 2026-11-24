@@ -557,8 +557,9 @@ const KIT_SLING_ITEMS: [u32; 10] = [189, 190, 191, 192, 193, 194, 195, 196, 197,
 // Platform drops (the user, 2026-11-23: "start with dropping through platform -- learn the frame data first"). Each item puts the
 // fighter on the stage's left platform (found by the floor probe, PL lines), lets it land and settle, then plays its input from
 // script frame PLAT_ACT. PF lines: the fighter's y speed, situation, whether it stands on a passable floor, its stick and flick.
-const KIT_PLAT_ITEMS: [u32; 28] = [460, 461, 462, 463, 464, 465, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 478, 479, 480,
-    481, 482, 483, 484, 485, 486, 487];
+// 488..=494 (2026-11-24, the user: the partner jumps where a drop would do; facing away it can't drop yet): a turn, then the drop.
+const KIT_PLAT_ITEMS: [u32; 35] = [460, 461, 462, 463, 464, 465, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 478, 479, 480,
+    481, 482, 483, 484, 485, 486, 487, 488, 489, 490, 491, 492, 493, 494];
 const PLAT_ACT: u32 = 50;
 const PLAT_RUN_FRAMES: u32 = 150;
 // Items that start in the air above the platform (falling onto it), not standing on it.
@@ -596,6 +597,13 @@ fn plat_name(item: u32) -> Option<&'static str> {
         485 => "pl_dash_12",
         486 => "pl_flick_2",
         487 => "pl_flick_3",
+        488 => "pl_turn_down_1",
+        489 => "pl_turn_down_2",
+        490 => "pl_turn_down_3",
+        491 => "pl_turn_down_5",
+        492 => "pl_turn_down_8",
+        493 => "pl_dashback_down_1",
+        494 => "pl_downback",
         _ => return None,
     })
 }
@@ -661,6 +669,15 @@ fn kit_platform(item: u32, f: u32, forward: i32) -> Option<(MappedInputs, Option
         // A down smash on the drop's second frame (PASS's grounded window).
         478 => (flick_then(1, inputs_xy(ATTACK, 0, -STICK)), None),
         479 => (flick_then(3, inputs(SHIELD, 0)), None),
+        // A turn (the stick back at 50 for one frame: under the dash's stick), then the stick down from a + k, held 10 frames.
+        488..=492 => {
+            let k = [1, 2, 3, 5, 8][(item - 488) as usize];
+            (if f >= a + k && f < a + k + 10 { down(NEUTRAL) } else if f == a { inputs(NEUTRAL, -50 * forward.signum()) } else { still }, None)
+        }
+        // The stick back in full for one frame (a dash back), then down from a + 1.
+        493 => (if f >= a + 1 && f < a + 11 { down(NEUTRAL) } else if f == a { inputs(NEUTRAL, -STICK * forward.signum()) } else { still }, None),
+        // Down-back together for 10 frames (x -60, y full down).
+        494 => (if f >= a && f < a + 10 { inputs_xy(NEUTRAL, -60 * forward.signum(), -STICK) } else { still }, None),
         // Falling onto the platform from above: the stick down throughout, at -80 (-0.63: under through_passable_ground_stick_y
         // 0.56, over the dive's -0.66), or neutral.
         480 => (down(NEUTRAL), None),
