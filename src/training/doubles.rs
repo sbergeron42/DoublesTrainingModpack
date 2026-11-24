@@ -1680,6 +1680,9 @@ unsafe fn css_toggle_team_mode_with(team_slots: u32) {
                 }
                 // The game's Team Battle: its flags, and A on a flag to change team.
                 DEFERRED_TEAM_BATTLE.store(1, Ordering::Relaxed);
+                if new_slots >= 3 {
+                    default_p3_cpu();
+                }
             } else {
                 // Collapsing to solo: reduce to 1 first so css_panel_layout
                 // tears down P2's cursor/token via its built-in cleanup,
@@ -2511,8 +2514,8 @@ fn reset_player_damage() {
     PLAYER_DAMAGE_PREV_ENTRY.store(i32::MAX, Ordering::Relaxed);
     PLAYER_DAMAGE_LAST_STORED.store(DAMAGE_UNKNOWN, Ordering::Relaxed);
     PLAYER_DAMAGE_TITLE.reset();
-    P1_DAMAGE_ROW.store(0, Ordering::Relaxed);
-    P1_DAMAGE_ROW_ROOT.store(0, Ordering::Relaxed);
+    PLAYER_COUNT_TITLE.reset();
+    reset_kb_mode_panes();
     ROW_HELP.store(0, Ordering::Relaxed);
     ROW_HELP_ROOT.store(0, Ordering::Relaxed);
 }
@@ -2627,53 +2630,256 @@ pub unsafe fn player_damage_setup_hook(ctx: &mut skyline::hooks::InlineCtx) {
     }
 }
 
-/// The menu's rows are items of focus groups (Other Settings' group at *(menu + 1960), the main page's at
-/// *(menu + 1976)): Up/Down move the focus, and the menu reads the newly focused item here, right after loading
-/// it (`cmn w20, #1` in sub_1bc0f30; x19 = menu, w20 = item id = cursor row, 13 = Quit Training, x0 = the group
-/// that reported it). Same in 13.0.4. With P1 Damage % (row 12) hidden, Down from Stale Moves (11) reported Quit
-/// Training (13), which the menu handles on its own path and which left the page (13.0.5 hardware).
-const OFFSET_MENU_FOCUS_CHANGED: usize = 0x1BC163C;
-/// Moves a focus group's focus: fn(group holder, item id, 0); the menu calls it the same way.
-fn offset_menu_set_focus() -> usize {
-    crate::common::offsets::by_version(0x37714D0, 0x3771A80)
-}
-/// The Other Settings page's focus group holder (a pointer to the group).
-const MENU_FOCUS_OTHERS: usize = 1960;
-const ROW_SPEED: i32 = 7;
-const ROW_STALE_MOVES: i32 = 11;
-const ROW_P1_DAMAGE: i32 = 12;
-const ROW_QUIT_TRAINING: i32 = 13;
+// ---------------------------------------------------------------------------
+// Doubles/Singles knockback mode (DTM-7), in the main page's Trajectory Guide row
+// ---------------------------------------------------------------------------
+//
+// What the game does with the number of fighters (13.0.5; SSBU Reversing Agent docs/KB_PLAYER_COUNT.md):
+// - FighterManager +0xF0 is a damage multiplier: battle_object.prc's unnamed list 0x1af80fd893 (1.2 for two
+//   fighters, 1.0 for three to eight). The game sets it with two 1-on-1 flags, +0xEA (Bayonetta's Witch Time
+//   screen effect) and +0xEB (the just-shield hitlag params and the cut-in), in FUN_710155c020 (Training: from
+//   No. of CPUs, on a change) and at match setup (FUN_71014d91a0, from the entry count, for some modes).
+// - The same Training code picks the hitlag cut (rule 13 of PARTNER_KNOCKBACK.md) from list 0x192e58d48b by
+//   min(fighters, 8) - 2 (1, 0.925, 0.862, ...) and stores it as param 0x192e58d48b.
+// - Knockback takes the hitbox's own damage (D) and the target's percent after the hit (p); the multiplier only
+//   reaches it through p.
+// In team mode the main page's Trajectory Guide row becomes this toggle: Doubles uses the four-fighter values,
+// Singles the two-fighter ones, whatever the fighter count. Trajectory Guide moves to Other Settings' last row,
+// which in team mode is free (Player Damage % covers P1 Damage %).
 
-/// In team mode the focus never reaches the hidden P1 Damage % row: Down from Stale Moves wraps to Speed, as Down
-/// from the last row does in vanilla, and anything else that lands on it goes to Stale Moves.
-#[skyline::hook(offset = OFFSET_MENU_FOCUS_CHANGED, inline)]
-pub unsafe fn menu_focus_hook(ctx: &mut skyline::hooks::InlineCtx) {
-    if !is_team_mode() {
+/// The Training menu's row value getter and setter: fn(adapter, &row) -> value and fn(adapter, &row, &value),
+/// with the menu at *(adapter + 8) (sub_1bbab50 / sub_1bbacc0). Both builds' vtables point at the same offsets
+/// (13.0.4 0x3cfddd8 / 0x3cfdd30, 13.0.5 0x3cfedd8 / 0x3cfed30); the getter's bytes differ only in its switch's
+/// jump-table address.
+const OFFSET_TRAINING_ROW_GET: usize = 0x1BBAB50;
+const OFFSET_TRAINING_ROW_SET: usize = 0x1BBACC0;
+/// fn(param store, hash40) -> *mut f32, a battle param's live value (FUN_71003ca970; same bytes in both builds).
+const OFFSET_PARAM_REF: usize = 0x3CA970;
+/// The game's battle param holder (DAT_71052b8540): *holder = the battle_object values (the per-count lists at
+/// +0x2E0 hitlag cut and +0x2F8 damage multiplier), holder[4] = the live param store.
+fn offset_battle_params() -> usize {
+    by_version(0x52B7540, 0x52B8540)
+}
+const PARAM_HITSTOP_CUT: u64 = 0x192E58D48B;
+const FM_DAMAGE_MUL: usize = 0xF0;
+const FM_ONE_ON_ONE_EA: usize = 0xEA;
+const FM_ONE_ON_ONE_EB: usize = 0xEB;
+/// Index into the per-count lists: min(fighters, 8) - 2.
+const COUNT_INDEX_SINGLES: usize = 0;
+const COUNT_INDEX_DOUBLES: usize = 2;
+
+const ROW_TRAJECTORY: u32 = 3;
+const ROW_P1_DAMAGE: u32 = 12;
+const ROW_KB_MODE: i32 = 3;
+const ROW_TRAJECTORY_MOVED: i32 = 12;
+const MENU_TRAJECTORY: usize = 0xB49;
+
+const KB_MODE_TITLE: &str = "Knockback Mode";
+const KB_MODE_DOUBLES: &str = "Doubles";
+const KB_MODE_SINGLES: &str = "Singles";
+const KB_MODE_HELP_DOUBLES: &str = "Damage and knockback as in a 4-player match.";
+const KB_MODE_HELP_SINGLES: &str = "Damage and knockback as in a 1-on-1 (1.2x damage).";
+const TRAJECTORY_TITLE: &str = "Trajectory Guide";
+const TRAJECTORY_ON: &str = "On";
+const TRAJECTORY_OFF: &str = "Off";
+const TRAJECTORY_HELP_ON: &str = "Show the path launched fighters will take.";
+const TRAJECTORY_HELP_OFF: &str = "Don't show the path launched fighters will take.";
+
+/// Doubles (true, the default) or Singles knockback mode. Kept for the boot, not saved.
+static KB_DOUBLES: AtomicBool = AtomicBool::new(true);
+
+pub fn kb_mode_doubles() -> bool {
+    KB_DOUBLES.load(Ordering::Relaxed)
+}
+
+/// In team mode row 3 (Trajectory Guide) reads the knockback mode (1 = Doubles) and row 12 (P1 Damage %) reads
+/// Trajectory Guide.
+#[skyline::hook(offset = OFFSET_TRAINING_ROW_GET)]
+pub unsafe fn training_row_get_hook(adapter: *mut u8, row: *const u32) -> u32 {
+    if is_team_mode() && !adapter.is_null() && !row.is_null() {
+        let menu = *(adapter.add(8) as *const *mut u8);
+        if !menu.is_null() {
+            match *row {
+                ROW_TRAJECTORY => return kb_mode_doubles() as u32,
+                ROW_P1_DAMAGE => return *menu.add(MENU_TRAJECTORY) as u32,
+                _ => {}
+            }
+        }
+    }
+    call_original!(adapter, row)
+}
+
+/// In team mode row 3 sets the knockback mode through the game's own On/Off path (its switch animation and
+/// sound), keeping Trajectory Guide's byte as it was; row 12 flips Trajectory Guide on any change and leaves
+/// P1 Damage % (+0xB64, which the mod uses for P1's damage) alone. Labels are drawn in cpu_behavior_menu_draw.
+#[skyline::hook(offset = OFFSET_TRAINING_ROW_SET)]
+pub unsafe fn training_row_set_hook(adapter: *mut u8, row: *const u32, value: *const u32) {
+    if is_team_mode() && !adapter.is_null() && !row.is_null() && !value.is_null() {
+        let menu = *(adapter.add(8) as *const *mut u8);
+        if !menu.is_null() {
+            match *row {
+                ROW_TRAJECTORY => {
+                    let doubles = *value != 0;
+                    let trajectory = *menu.add(MENU_TRAJECTORY);
+                    // The game's own path only redraws (and stores) when the value differs from the byte.
+                    *menu.add(MENU_TRAJECTORY) = kb_mode_doubles() as u8;
+                    call_original!(adapter, row, value);
+                    *menu.add(MENU_TRAJECTORY) = trajectory;
+                    KB_DOUBLES.store(doubles, Ordering::Relaxed);
+                    return;
+                }
+                ROW_P1_DAMAGE => {
+                    let current = *menu.add(MENU_TRAJECTORY) != 0;
+                    let asked = *value as i32;
+                    if asked != current as i32 {
+                        *menu.add(MENU_TRAJECTORY) = (!current) as u8;
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+    call_original!(adapter, row, value)
+}
+
+/// Every frame in team mode: the damage multiplier, the 1-on-1 flags and the hitlag cut the game would use for
+/// four fighters (Doubles) or two (Singles), from the game's own lists.
+pub unsafe fn apply_kb_mode() {
+    let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+    let holder = *((text + offset_battle_params()) as *const usize);
+    if holder == 0 {
         return;
     }
-    let menu = ctx.registers[19].x() as *mut u8;
-    let holder = menu.add(MENU_FOCUS_OTHERS);
-    if menu.is_null() || *(holder as *const u64) != ctx.registers[0].x() {
+    let values = *(holder as *const usize);
+    let store = *((holder + 0x20) as *const usize);
+    if values == 0 || store == 0 {
         return;
     }
-    let new = ctx.registers[20].w() as i32;
-    let current = *(menu.add(MENU_CURSOR_ROW) as *const i32);
-    let want = match (current, new) {
-        (ROW_STALE_MOVES, ROW_P1_DAMAGE) | (ROW_STALE_MOVES, ROW_QUIT_TRAINING) => ROW_SPEED,
-        (_, ROW_P1_DAMAGE) => ROW_STALE_MOVES,
+    let damage_list = *((values + 0x2F8) as *const *const f32);
+    let cut_list = *((values + 0x2E0) as *const *const f32);
+    if damage_list.is_null() || cut_list.is_null() {
+        return;
+    }
+    let doubles = kb_mode_doubles();
+    let index = if doubles { COUNT_INDEX_DOUBLES } else { COUNT_INDEX_SINGLES };
+
+    let fm_singleton = read(&FIGHTER_MANAGER_ADDR);
+    if fm_singleton == 0 {
+        return;
+    }
+    let fm = *(fm_singleton as *const usize);
+    if fm == 0 {
+        return;
+    }
+    let inner = *(fm as *const usize);
+    if inner == 0 {
+        return;
+    }
+    *((inner + FM_DAMAGE_MUL) as *mut f32) = *damage_list.add(index);
+    *((inner + FM_ONE_ON_ONE_EA) as *mut bool) = !doubles;
+    *((inner + FM_ONE_ON_ONE_EB) as *mut bool) = !doubles;
+
+    type ParamRefFn = unsafe extern "C" fn(usize, u64) -> *mut f32;
+    let param_ref: ParamRefFn = core::mem::transmute(text + OFFSET_PARAM_REF);
+    let cut = param_ref(store, PARAM_HITSTOP_CUT);
+    if !cut.is_null() {
+        *cut = *cut_list.add(index);
+    }
+}
+
+/// The value text panes (set_txt_val and set_txt_val_old) of a row part, cached for its layout root.
+struct RowValue {
+    row_name: &'static str,
+    row: AtomicUsize,
+    root: AtomicUsize,
+}
+
+impl RowValue {
+    const fn new(row_name: &'static str) -> Self {
+        RowValue { row_name, row: AtomicUsize::new(0), root: AtomicUsize::new(0) }
+    }
+
+    fn reset(&self) {
+        self.row.store(0, Ordering::Relaxed);
+        self.root.store(0, Ordering::Relaxed);
+    }
+
+    unsafe fn pane(&self, root: &Pane) -> *mut Pane {
+        cached_pane(root, &self.row, &self.root, self.row_name)
+    }
+
+    /// Shows `now`, with `before` in the old-value pane the switch animation slides out.
+    unsafe fn set(&self, root: &Pane, now: &str, before: &str) {
+        let row = self.pane(root);
+        if row.is_null() {
+            return;
+        }
+        for (name, text) in [("set_txt_val", now), ("set_txt_val_old", before)] {
+            let pane = find_pane_by_name(row, name);
+            if pane.is_null() {
+                continue;
+            }
+            let tb = (*pane).as_textbox();
+            if textbox_string(tb).as_deref() != Some(text) {
+                tb.set_text_string(text);
+            }
+        }
+    }
+}
+
+static KB_MODE_TITLE_ROW: RowTitle = RowTitle::new("set_main_03");
+static KB_MODE_VALUE: RowValue = RowValue::new("set_main_03");
+static TRAJECTORY_TITLE_ROW: RowTitle = RowTitle::new("set_others_05");
+static TRAJECTORY_VALUE: RowValue = RowValue::new("set_others_05");
+
+fn reset_kb_mode_panes() {
+    KB_MODE_TITLE_ROW.reset();
+    KB_MODE_VALUE.reset();
+    TRAJECTORY_TITLE_ROW.reset();
+    TRAJECTORY_VALUE.reset();
+}
+
+/// Team mode: Knockback Mode in the main page's third row, Trajectory Guide in Other Settings' last row, each
+/// with its own value text and help. Outside team mode the titles go back to the game's.
+unsafe fn kb_mode_menu_draw(root: &Pane, menu: *const u8, team: bool, cursor: i32) {
+    if !team {
+        KB_MODE_TITLE_ROW.update(root, None, None);
+        TRAJECTORY_TITLE_ROW.update(root, None, None);
+        return;
+    }
+    let doubles = kb_mode_doubles();
+    let trajectory = *menu.add(MENU_TRAJECTORY) != 0;
+    KB_MODE_TITLE_ROW.update(root, None, Some(KB_MODE_TITLE));
+    // The game's own (localized) Trajectory Guide title, as read off its row before the rename.
+    let trajectory_title = KB_MODE_TITLE_ROW.original.lock().unwrap().clone();
+    TRAJECTORY_TITLE_ROW.update(root, None, Some(trajectory_title.as_deref().unwrap_or(TRAJECTORY_TITLE)));
+    let (now, before) = if doubles { (KB_MODE_DOUBLES, KB_MODE_SINGLES) } else { (KB_MODE_SINGLES, KB_MODE_DOUBLES) };
+    KB_MODE_VALUE.set(root, now, before);
+    let (now, before) = if trajectory { (TRAJECTORY_ON, TRAJECTORY_OFF) } else { (TRAJECTORY_OFF, TRAJECTORY_ON) };
+    TRAJECTORY_VALUE.set(root, now, before);
+    let row = TRAJECTORY_VALUE.pane(root);
+    if !row.is_null() {
+        (*row).set_visible(true);
+    }
+
+    let help_text = match cursor {
+        ROW_KB_MODE if doubles => KB_MODE_HELP_DOUBLES,
+        ROW_KB_MODE => KB_MODE_HELP_SINGLES,
+        ROW_TRAJECTORY_MOVED if trajectory => TRAJECTORY_HELP_ON,
+        ROW_TRAJECTORY_MOVED => TRAJECTORY_HELP_OFF,
         _ => return,
     };
-    type SetFocusFn = unsafe extern "C" fn(*mut u8, i32, i32);
-    let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
-    let set_focus: SetFocusFn = core::mem::transmute(text + offset_menu_set_focus());
-    set_focus(holder, want, 0);
-    ctx.registers[20].set_w(want as u32);
+    let help = cached_pane(root, &ROW_HELP, &ROW_HELP_ROOT, "set_txt_help_00");
+    if !help.is_null() {
+        let tb = (*help).as_textbox();
+        if textbox_string(tb).as_deref() != Some(help_text) {
+            tb.set_text_string(help_text);
+        }
+    }
 }
 
-/// Other Settings' P1 Damage % row (set_others_05) and the help footer's row text (set_txt_help_00), with the
-/// layout root they were found in.
-static P1_DAMAGE_ROW: AtomicUsize = AtomicUsize::new(0);
-static P1_DAMAGE_ROW_ROOT: AtomicUsize = AtomicUsize::new(0);
+/// The help footer's row text (set_txt_help_00), with the layout root it was found in.
 static ROW_HELP: AtomicUsize = AtomicUsize::new(0);
 static ROW_HELP_ROOT: AtomicUsize = AtomicUsize::new(0);
 
@@ -2786,6 +2992,35 @@ impl RowTitle {
 
 static CPU_BEHAVIOR_TITLE: RowTitle = RowTitle::new("set_main_04");
 static PLAYER_DAMAGE_TITLE: RowTitle = RowTitle::new("set_main_01");
+/// The main page's first row, the game's "No. of CPUs" (+0xB40, cursor row 0). Team Training lets several humans
+/// play and every fighter is a player, so in team mode it reads "No. of Players" and shows the fighter count: the
+/// game's value (the entries after P1, clamped to 1-3 by the menu handler, FUN_7101bbacc0 case 0 on 13.0.5) plus
+/// P1, so 2-4 on screen. The game keeps reading its own value. Solo keeps the game's title and number (DTM-5).
+static PLAYER_COUNT_TITLE: RowTitle = RowTitle::new("set_main_00");
+const PLAYER_COUNT_TITLE_TEXT: &str = "No. of Players";
+const PLAYER_COUNT_HELP_TEXT: &str = "Increase or decrease the number of players.";
+const ROW_PLAYER_COUNT: i32 = 0;
+const MENU_CPU_COUNT: usize = 0xB40;
+/// The No. of CPUs row's label holder: the menu writes the number into the text box at holder + 16, as with
+/// MENU_CPU_DAMAGE_LABEL (FUN_7101bbacc0 case 0, `*(menu + 0x3b0) + 0x10`, on 13.0.5).
+const MENU_CPU_COUNT_LABEL: usize = 0x3B0;
+
+/// Team mode: the row's number as players (P1 included), rewritten whenever the menu has drawn its own value.
+unsafe fn update_player_count_label(menu: *const u8) {
+    let holder = *(menu.add(MENU_CPU_COUNT_LABEL) as *const usize);
+    if holder == 0 {
+        return;
+    }
+    let tb = *((holder + 16) as *const *mut TextBox);
+    if tb.is_null() {
+        return;
+    }
+    let cpus = core::ptr::read_volatile(menu.add(MENU_CPU_COUNT) as *const u32);
+    let want = (cpus + 1).to_string();
+    if textbox_string(&*tb).as_deref() != Some(want.as_str()) {
+        (*tb).set_text_string(&want);
+    }
+}
 
 /// Whether a pane is named exactly `name`.
 unsafe fn pane_named(pane: *const Pane, name: &str) -> bool {
@@ -2872,7 +3107,8 @@ unsafe fn cpu_behavior_key_help(root: &Pane, text: Option<&str>) {
 
 /// From the info_training draw, in team mode: L or R on the Player Damage % row switches player, on the CPU
 /// Behavior row CPU (when there are two or more), the top key-help bar says so, and each row's title says whom
-/// it edits. Other Settings' P1 Damage % row is hidden: Player Damage % covers P1.
+/// it edits. The Trajectory Guide row is Knockback Mode, and Trajectory Guide sits in Other Settings' P1 Damage %
+/// row (Player Damage % covers P1).
 pub unsafe fn cpu_behavior_menu_draw(root: &Pane, menu_open: bool) {
     if TRAINING_MENU_ADDR.is_null() {
         return;
@@ -2920,25 +3156,28 @@ pub unsafe fn cpu_behavior_menu_draw(root: &Pane, menu_open: bool) {
     CPU_BEHAVIOR_TITLE.update(root, behavior_cpu, None);
     if team {
         PLAYER_DAMAGE_TITLE.update(root, edit_entry(&PLAYER_DAMAGE_EDIT, &players), Some(PLAYER_DAMAGE_TITLE_TEXT));
+        PLAYER_COUNT_TITLE.update(root, None, Some(PLAYER_COUNT_TITLE_TEXT));
+        update_player_count_label(menu);
     } else {
         PLAYER_DAMAGE_TITLE.update(root, None, None);
+        PLAYER_COUNT_TITLE.update(root, None, None);
     }
 
-    // P1 Damage % (Other Settings) is replaced by Player Damage % in team mode; menu_focus_hook keeps the cursor
-    // off it.
-    if team {
-        let p1_row = cached_pane(root, &P1_DAMAGE_ROW, &P1_DAMAGE_ROW_ROOT, "set_others_05");
-        if !p1_row.is_null() {
-            (*p1_row).set_visible(false);
-        }
-    }
-    // The help footer describes the selected row: "for opponents" no longer fits.
-    if team && cursor == ROW_CPU_DAMAGE {
+    // Knockback Mode takes Trajectory Guide's row; Trajectory Guide takes P1 Damage %'s (Other Settings), which
+    // Player Damage % replaces in team mode. Keep that relocated row visible and navigable.
+    kb_mode_menu_draw(root, menu, team, cursor);
+    // DTM-5 and DTM-7 share the footer: only replace it for the player count/damage rows here.
+    let help_text = match cursor {
+        ROW_CPU_DAMAGE if team => Some(PLAYER_DAMAGE_HELP_TEXT),
+        ROW_PLAYER_COUNT if team => Some(PLAYER_COUNT_HELP_TEXT),
+        _ => None,
+    };
+    if let Some(text) = help_text {
         let help = cached_pane(root, &ROW_HELP, &ROW_HELP_ROOT, "set_txt_help_00");
         if !help.is_null() {
             let tb = (*help).as_textbox();
-            if textbox_string(tb).as_deref() != Some(PLAYER_DAMAGE_HELP_TEXT) {
-                tb.set_text_string(PLAYER_DAMAGE_HELP_TEXT);
+            if textbox_string(tb).as_deref() != Some(text) {
+                tb.set_text_string(text);
             }
         }
     }
@@ -3246,6 +3485,73 @@ pub unsafe fn css_probe_hand_medal(root_pane: &Pane) {
     }
 
     debug_log("=== END HAND/MEDAL PROBE ===");
+}
+
+/// DTM-2 diagnostic (`dtm2_pane_dump` builds only): player 2's panel on the character select (`set_panel_2p` in
+/// chara_select_base), every pane with visibility, alpha, position, size and scale, appended to DTM2_PANES_LOG in one write.
+/// Every 1200 draws of a chara_select_base root from its 600th (six dumps, about every 20 s from 10 s), in any mode, so Smash
+/// mode's Team Battle and Team Training can be diffed (the CPU Lv. bar). Tab-separated lines starting "PS".
+#[cfg(feature = "dtm2_pane_dump")]
+const DTM2_PANES_LOG: &str = "sd:/ultimate/TrainingModpack/dtm2_panes.log";
+#[cfg(feature = "dtm2_pane_dump")]
+pub unsafe fn css_pane_state_dump(root_pane: &Pane, layout_name: &str) {
+    if layout_name != "chara_select_base" {
+        return;
+    }
+    static SEEN_ROOT: AtomicUsize = AtomicUsize::new(0);
+    static DRAWS: AtomicU32 = AtomicU32::new(0);
+    let root = root_pane as *const Pane as usize;
+    if SEEN_ROOT.swap(root, Ordering::Relaxed) != root {
+        DRAWS.store(0, Ordering::Relaxed);
+    }
+    let d = DRAWS.fetch_add(1, Ordering::Relaxed);
+    if d > 6600 || d % 1200 != 600 {
+        return;
+    }
+    let panel = find_pane_by_name(root_pane as *const Pane, "set_panel_2p");
+    if panel.is_null() {
+        return;
+    }
+    let mode = {
+        let scene = CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
+        if scene == 0 { "other".to_string() } else { format!("training scene, team={}", is_team_mode()) }
+    };
+    unsafe fn walk(pane: *const Pane, path: &str, depth: u32, out: &mut String, n: &mut u32) {
+        use core::fmt::Write;
+        use skyline::nn::ui2d::PaneNode;
+        if pane.is_null() || depth > 14 || *n > 6000 {
+            return;
+        }
+        let name = skyline::from_c_str((*pane).name.as_ptr());
+        let here = if path.is_empty() { name.clone() } else { format!("{}/{}", path, name) };
+        let p = &*pane;
+        let _ = writeln!(
+            out,
+            "PS\t{}\tvis={}\ta={}\tga={}\tpos={:.1},{:.1}\tsz={:.1},{:.1}\tsc={:.2},{:.2}",
+            here, p.flags & 1, p.alpha, p.global_alpha, p.pos_x, p.pos_y, p.size_x, p.size_y, p.scale_x, p.scale_y
+        );
+        *n += 1;
+        let sentinel = &(*pane).children_list as *const PaneNode as *mut PaneNode;
+        let mut current = (*pane).children_list.next;
+        let mut count = 0u32;
+        while current != sentinel && count < 300 {
+            let child = (current as *const u8).sub(0x08) as *const Pane;
+            walk(child, &here, depth + 1, out, n);
+            current = (*current).next;
+            count += 1;
+        }
+    }
+    let mut text = String::with_capacity(1 << 18);
+    let mut n = 0u32;
+    walk(panel as *const Pane, "", 0, &mut text, &mut n);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(DTM2_PANES_LOG) {
+        let _ = write!(
+            f,
+            "PS BEGIN draw={} root={:#x} ({})\n{}PS END panes={}\n",
+            d, root, mode, text, n
+        );
+    }
 }
 
 /// One-shot dump of the `chara_select` layout (separate from chara_select_base).
@@ -3578,6 +3884,31 @@ pub unsafe fn css_btn_rule_draw(root_pane: &Pane, layout_name: &str) {
                     cur = (*cur).next;
                 }
             }
+            fit_cpu_level_bar(nc as *const Pane, 320.0);
+        }
+    }
+}
+
+/// The CPU Lv. bar (cp_level, a sibling of btn_color_onoff in btn_select_grp) sized to the widened name button, in Smash
+/// mode's proportions (DTM-2). The widening above left it at the game's 254 px inside a 320 px button background: a pale
+/// strip at its left and the "CPU Lv." text and number moved. Smash mode's Team Battle, same three-panel layout (pane
+/// dumps on Switch 1, 13.0.5, 2026-11-23): background 324, bar and its stripes 316, "CPU Lv." text box 284, number text
+/// box 211. So the bar is the background less 8, the label box the bar less 32, the number box 211/316 of the bar.
+unsafe fn fit_cpu_level_bar(name_button: *const Pane, background_w: f32) {
+    let cp = find_pane_by_name(name_button, "cp_level");
+    if cp.is_null() {
+        return;
+    }
+    let bar_w = background_w - 8.0;
+    for (name, w) in [
+        ("btn_color_cp_level", bar_w),
+        ("btn_color_cp_level_strip", bar_w),
+        ("txt_level", bar_w - 32.0),
+        ("set_txt_level", (bar_w * 211.0 / 316.0).round()),
+    ] {
+        let p = find_pane_by_name(cp as *const Pane, name);
+        if !p.is_null() && (*p).size_x != w {
+            (*p).size_x = w;
         }
     }
 }
@@ -3832,8 +4163,18 @@ const AUTO_DOUBLES_FILE: &str = "sd:/ultimate/TrainingModpack/partner/auto_doubl
 static AUTO_DOUBLES_SCENE: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "partner_test")]
 static AUTO_DOUBLES_WAIT: AtomicU32 = AtomicU32::new(0);
-#[cfg(feature = "partner_test")]
+/// Player 3 None -> CPU, pending for apply_deferred_p3_toggle (MainThread). Set when Team Training starts
+/// (default_p3_cpu, DTM-3) and, in partner test builds, by the automatic doubles set-up.
 static DEFERRED_P3_TOGGLE: AtomicBool = AtomicBool::new(false);
+
+/// Team Training starts with player 3 a CPU (Random), not an empty panel (DTM-3): when X turns team mode on, and when a
+/// Training character select opens in team mode with nothing saved. Returning from a match restores the saved panels
+/// instead, so a player 3 set to None stays None. Partner test builds keep their own set-up (their menu input sequences
+/// press player 3's None plate themselves).
+fn default_p3_cpu() {
+    #[cfg(not(feature = "partner_test"))]
+    DEFERRED_P3_TOGGLE.store(true, Ordering::Relaxed);
+}
 /// Partner test batches (the recomp lane's one boot, many pairs, 2026-11-18): after Quit Training the character select's
 /// restore brings player 4 back as a CPU (by design, for the Training menu's No. of CPUs), which would put a fourth
 /// fighter into the next pair's match. After player 3's set-up, player 4 goes back to an empty panel.
@@ -3874,8 +4215,9 @@ unsafe fn auto_doubles_css_step(scene: usize) {
 }
 
 /// MainThread (state_toggle crashes elsewhere, see apply_deferred_p2_toggle): after the native Team Battle switch has run
-/// and player 3's panel UI is set up, player 3 None -> CPU and onto player 1's team. Gives up after 300 frames.
-#[cfg(feature = "partner_test")]
+/// and player 3's panel UI is set up, player 3 None -> CPU. Gives up after 300 frames. Normal builds turn only an empty
+/// panel into a CPU and keep its team from TEAM_COLORS (player 1's by default); the partner test's set-up also puts it on
+/// player 1's team and sends player 4 back to empty.
 unsafe fn apply_deferred_p3_toggle(scene_ptr: *mut u8) {
     static WAITED: AtomicU32 = AtomicU32::new(0);
     if !DEFERRED_P3_TOGGLE.load(Ordering::Relaxed) {
@@ -3892,26 +4234,36 @@ unsafe fn apply_deferred_p3_toggle(scene_ptr: *mut u8) {
     if !ready {
         if WAITED.fetch_add(1, Ordering::Relaxed) >= 300 {
             DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
-            debug_log("auto doubles: player 3's panel never got ready; P3 stays None");
+            debug_log("P3 default CPU: player 3's panel never got ready; P3 stays None");
         }
         return;
     }
     DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
+    #[cfg(feature = "partner_test")]
     DEFERRED_P4_NONE.store(true, Ordering::Relaxed);
+    // panel + 0x1F8: 0 human, 1 CPU, 2/3 empty ("None").
     let was = core::ptr::read_volatile((panel as *const u8).add(0x1F8) as *const u32);
+    #[cfg(feature = "partner_test")]
     if was != 1 && was != 0 {
         EMPTY_PANEL_TYPE.store(was, Ordering::Relaxed);
     }
-    if was != 1 {
+    #[cfg(feature = "partner_test")]
+    let toggle = was != 1;
+    #[cfg(not(feature = "partner_test"))]
+    let toggle = was != 1 && was != 0; // a human who joined as player 3 keeps the panel
+    if toggle {
         let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
         type StateToggleFn = unsafe extern "C" fn(*mut u8, *mut u8, u32);
         let state_toggle: StateToggleFn = core::mem::transmute(text + OFFSET_STATE_TOGGLE);
         state_toggle(scene_ptr, (vec + 0x20) as *mut u8, 1); // None → CPU
     }
+    #[cfg(feature = "partner_test")]
     let team = TEAM_COLORS[0].load(Ordering::Relaxed) as i32;
+    #[cfg(not(feature = "partner_test"))]
+    let team = TEAM_COLORS[2].load(Ordering::Relaxed) as i32;
     core::ptr::write_volatile((panel as *mut u8).add(PANEL_TEAM) as *mut i32, team);
     debug_log(&format!(
-        "auto doubles: player 3 type {} -> {}, team {}",
+        "P3 default CPU: player 3 type {} -> {}, team {}",
         was,
         core::ptr::read_volatile((panel as *const u8).add(0x1F8) as *const u32),
         team
@@ -3969,7 +4321,6 @@ pub unsafe fn css_scene_update_hook(scene: *mut u8, a1: u64, a2: u64, a3: u64, a
         }
         apply_deferred_team_battle();
         apply_deferred_p2_toggle(scene);
-        #[cfg(feature = "partner_test")]
         apply_deferred_p3_toggle(scene);
         #[cfg(feature = "partner_test")]
         apply_deferred_p4_none(scene);
@@ -4020,10 +4371,11 @@ pub unsafe fn css_setup_hook(parent: *const u8, mode_params: *mut u8, data_buf: 
     TEAM_BATTLE_SCENE.store(0, Ordering::Relaxed);
     // A pending P2 toggle belongs to the old scene.
     DEFERRED_P2_TOGGLE.store(false, Ordering::Relaxed);
+    // And a pending player 3 default (css_panel_layout_hook queues it again for a new Team Training select).
+    DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
     // So does the partner test's automatic doubles set-up (and the new scene can reuse the old one's address).
     #[cfg(feature = "partner_test")]
     {
-        DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
         DEFERRED_P4_NONE.store(false, Ordering::Relaxed);
         AUTO_DOUBLES_SCENE.store(0, Ordering::Relaxed);
         AUTO_DOUBLES_WAIT.store(0, Ordering::Relaxed);
@@ -4176,7 +4528,8 @@ pub unsafe fn css_panel_layout_hook(scene: *mut u8, slot_count: u32, arg2: u32) 
                 // Use saved slot count from previous session if available.
                 // As many as were shown when the last match started; with none saved, `TEAM_DEFAULT_SLOTS`.
                 let _ = visible;
-                let actual_slots = match saved_restore_count() as u32 {
+                let saved = saved_restore_count() as u32;
+                let actual_slots = match saved {
                     0 => TEAM_DEFAULT_SLOTS,
                     n => n.clamp(2, 4),
                 };
@@ -4184,6 +4537,10 @@ pub unsafe fn css_panel_layout_hook(scene: *mut u8, slot_count: u32, arg2: u32) 
                 call_original!(scene, actual_slots, arg2);
                 // A new character select: the game's Team Battle is off on it until switched on again.
                 DEFERRED_TEAM_BATTLE.store(1, Ordering::Relaxed);
+                // Nothing saved: Team Training starts fresh, with player 3 a CPU.
+                if saved == 0 && actual_slots >= 3 {
+                    default_p3_cpu();
+                }
             } else {
                 // Solo mode: vanilla training layout (mode=0xB, 2 slots).
                 // Cap max_players to 2 so the join handler won't allow a

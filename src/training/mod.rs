@@ -174,6 +174,7 @@ fn once_per_frame_per_fighter(module_accessor: &mut BattleObjectModuleAccessor, 
         if doubles::is_team_mode() {
             if entry_id == 0 {
                 doubles::sync_team_battle_flag();
+                doubles::apply_kb_mode();
             }
             doubles::set_cpu_hit_team(module_accessor);
         }
@@ -1095,7 +1096,9 @@ pub fn training_mods() {
         doubles::cpu_level_setup_hook,
         doubles::player_damage_apply_hook,
         doubles::player_damage_setup_hook,
-        doubles::menu_focus_hook,
+        // Doubles: Knockback Mode (Doubles/Singles) in Trajectory Guide's row, Trajectory Guide in Other Settings
+        doubles::training_row_get_hook,
+        doubles::training_row_set_hook,
         // Doubles: CSS team/solo toggle button handler
         doubles::btn_rule_handler_hook,
         // Doubles: prevent footstools between teammates in team mode

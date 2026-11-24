@@ -86,3 +86,5 @@ partner_jostle = []
 partner_log = []
 # Opt-in pane/material probes; completes on hardware but can stall Eden.
 doubles_ui_diagnostics = ["doubles_debug_log"]
+# DTM-2 research: dumps player 2's character select panel panes (any mode) to sd:/ultimate/TrainingModpack/dtm2_panes.log.
+dtm2_pane_dump = []
