@@ -2511,6 +2511,7 @@ fn reset_player_damage() {
     PLAYER_DAMAGE_PREV_ENTRY.store(i32::MAX, Ordering::Relaxed);
     PLAYER_DAMAGE_LAST_STORED.store(DAMAGE_UNKNOWN, Ordering::Relaxed);
     PLAYER_DAMAGE_TITLE.reset();
+    PLAYER_COUNT_TITLE.reset();
     P1_DAMAGE_ROW.store(0, Ordering::Relaxed);
     P1_DAMAGE_ROW_ROOT.store(0, Ordering::Relaxed);
     ROW_HELP.store(0, Ordering::Relaxed);
@@ -2786,6 +2787,35 @@ impl RowTitle {
 
 static CPU_BEHAVIOR_TITLE: RowTitle = RowTitle::new("set_main_04");
 static PLAYER_DAMAGE_TITLE: RowTitle = RowTitle::new("set_main_01");
+/// The main page's first row, the game's "No. of CPUs" (+0xB40, cursor row 0). Team Training lets several humans
+/// play and every fighter is a player, so in team mode it reads "No. of Players" and shows the fighter count: the
+/// game's value (the entries after P1, clamped to 1-3 by the menu handler, FUN_7101bbacc0 case 0 on 13.0.5) plus
+/// P1, so 2-4 on screen. The game keeps reading its own value. Solo keeps the game's title and number (DTM-5).
+static PLAYER_COUNT_TITLE: RowTitle = RowTitle::new("set_main_00");
+const PLAYER_COUNT_TITLE_TEXT: &str = "No. of Players";
+const PLAYER_COUNT_HELP_TEXT: &str = "Increase or decrease the number of players.";
+const ROW_PLAYER_COUNT: i32 = 0;
+const MENU_CPU_COUNT: usize = 0xB40;
+/// The No. of CPUs row's label holder: the menu writes the number into the text box at holder + 16, as with
+/// MENU_CPU_DAMAGE_LABEL (FUN_7101bbacc0 case 0, `*(menu + 0x3b0) + 0x10`, on 13.0.5).
+const MENU_CPU_COUNT_LABEL: usize = 0x3B0;
+
+/// Team mode: the row's number as players (P1 included), rewritten whenever the menu has drawn its own value.
+unsafe fn update_player_count_label(menu: *const u8) {
+    let holder = *(menu.add(MENU_CPU_COUNT_LABEL) as *const usize);
+    if holder == 0 {
+        return;
+    }
+    let tb = *((holder + 16) as *const *mut TextBox);
+    if tb.is_null() {
+        return;
+    }
+    let cpus = core::ptr::read_volatile(menu.add(MENU_CPU_COUNT) as *const u32);
+    let want = (cpus + 1).to_string();
+    if textbox_string(&*tb).as_deref() != Some(want.as_str()) {
+        (*tb).set_text_string(&want);
+    }
+}
 
 /// Whether a pane is named exactly `name`.
 unsafe fn pane_named(pane: *const Pane, name: &str) -> bool {
@@ -2920,8 +2950,11 @@ pub unsafe fn cpu_behavior_menu_draw(root: &Pane, menu_open: bool) {
     CPU_BEHAVIOR_TITLE.update(root, behavior_cpu, None);
     if team {
         PLAYER_DAMAGE_TITLE.update(root, edit_entry(&PLAYER_DAMAGE_EDIT, &players), Some(PLAYER_DAMAGE_TITLE_TEXT));
+        PLAYER_COUNT_TITLE.update(root, None, Some(PLAYER_COUNT_TITLE_TEXT));
+        update_player_count_label(menu);
     } else {
         PLAYER_DAMAGE_TITLE.update(root, None, None);
+        PLAYER_COUNT_TITLE.update(root, None, None);
     }
 
     // P1 Damage % (Other Settings) is replaced by Player Damage % in team mode; menu_focus_hook keeps the cursor
@@ -2932,13 +2965,18 @@ pub unsafe fn cpu_behavior_menu_draw(root: &Pane, menu_open: bool) {
             (*p1_row).set_visible(false);
         }
     }
-    // The help footer describes the selected row: "for opponents" no longer fits.
-    if team && cursor == ROW_CPU_DAMAGE {
+    // The help footer describes the selected row: "opponents" no longer fits.
+    let help_text = match cursor {
+        ROW_CPU_DAMAGE if team => Some(PLAYER_DAMAGE_HELP_TEXT),
+        ROW_PLAYER_COUNT if team => Some(PLAYER_COUNT_HELP_TEXT),
+        _ => None,
+    };
+    if let Some(text) = help_text {
         let help = cached_pane(root, &ROW_HELP, &ROW_HELP_ROOT, "set_txt_help_00");
         if !help.is_null() {
             let tb = (*help).as_textbox();
-            if textbox_string(tb).as_deref() != Some(PLAYER_DAMAGE_HELP_TEXT) {
-                tb.set_text_string(PLAYER_DAMAGE_HELP_TEXT);
+            if textbox_string(tb).as_deref() != Some(text) {
+                tb.set_text_string(text);
             }
         }
     }
