@@ -3289,6 +3289,73 @@ pub unsafe fn css_probe_hand_medal(root_pane: &Pane) {
     debug_log("=== END HAND/MEDAL PROBE ===");
 }
 
+/// DTM-2 diagnostic (`dtm2_pane_dump` builds only): player 2's panel on the character select (`set_panel_2p` in
+/// chara_select_base), every pane with visibility, alpha, position, size and scale, appended to DTM2_PANES_LOG in one write.
+/// Every 1200 draws of a chara_select_base root from its 600th (six dumps, about every 20 s from 10 s), in any mode, so Smash
+/// mode's Team Battle and Team Training can be diffed (the CPU Lv. bar). Tab-separated lines starting "PS".
+#[cfg(feature = "dtm2_pane_dump")]
+const DTM2_PANES_LOG: &str = "sd:/ultimate/TrainingModpack/dtm2_panes.log";
+#[cfg(feature = "dtm2_pane_dump")]
+pub unsafe fn css_pane_state_dump(root_pane: &Pane, layout_name: &str) {
+    if layout_name != "chara_select_base" {
+        return;
+    }
+    static SEEN_ROOT: AtomicUsize = AtomicUsize::new(0);
+    static DRAWS: AtomicU32 = AtomicU32::new(0);
+    let root = root_pane as *const Pane as usize;
+    if SEEN_ROOT.swap(root, Ordering::Relaxed) != root {
+        DRAWS.store(0, Ordering::Relaxed);
+    }
+    let d = DRAWS.fetch_add(1, Ordering::Relaxed);
+    if d > 6600 || d % 1200 != 600 {
+        return;
+    }
+    let panel = find_pane_by_name(root_pane as *const Pane, "set_panel_2p");
+    if panel.is_null() {
+        return;
+    }
+    let mode = {
+        let scene = CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
+        if scene == 0 { "other".to_string() } else { format!("training scene, team={}", is_team_mode()) }
+    };
+    unsafe fn walk(pane: *const Pane, path: &str, depth: u32, out: &mut String, n: &mut u32) {
+        use core::fmt::Write;
+        use skyline::nn::ui2d::PaneNode;
+        if pane.is_null() || depth > 14 || *n > 6000 {
+            return;
+        }
+        let name = skyline::from_c_str((*pane).name.as_ptr());
+        let here = if path.is_empty() { name.clone() } else { format!("{}/{}", path, name) };
+        let p = &*pane;
+        let _ = writeln!(
+            out,
+            "PS\t{}\tvis={}\ta={}\tga={}\tpos={:.1},{:.1}\tsz={:.1},{:.1}\tsc={:.2},{:.2}",
+            here, p.flags & 1, p.alpha, p.global_alpha, p.pos_x, p.pos_y, p.size_x, p.size_y, p.scale_x, p.scale_y
+        );
+        *n += 1;
+        let sentinel = &(*pane).children_list as *const PaneNode as *mut PaneNode;
+        let mut current = (*pane).children_list.next;
+        let mut count = 0u32;
+        while current != sentinel && count < 300 {
+            let child = (current as *const u8).sub(0x08) as *const Pane;
+            walk(child, &here, depth + 1, out, n);
+            current = (*current).next;
+            count += 1;
+        }
+    }
+    let mut text = String::with_capacity(1 << 18);
+    let mut n = 0u32;
+    walk(panel as *const Pane, "", 0, &mut text, &mut n);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(DTM2_PANES_LOG) {
+        let _ = write!(
+            f,
+            "PS BEGIN draw={} root={:#x} ({})\n{}PS END panes={}\n",
+            d, root, mode, text, n
+        );
+    }
+}
+
 /// One-shot dump of the `chara_select` layout (separate from chara_select_base).
 pub unsafe fn css_dump_chara_select_layout(root_pane: &Pane, layout_name: &str) {
     if layout_name != "chara_select" {
@@ -3619,6 +3686,31 @@ pub unsafe fn css_btn_rule_draw(root_pane: &Pane, layout_name: &str) {
                     cur = (*cur).next;
                 }
             }
+            fit_cpu_level_bar(nc as *const Pane, 320.0);
+        }
+    }
+}
+
+/// The CPU Lv. bar (cp_level, a sibling of btn_color_onoff in btn_select_grp) sized to the widened name button, in Smash
+/// mode's proportions (DTM-2). The widening above left it at the game's 254 px inside a 320 px button background: a pale
+/// strip at its left and the "CPU Lv." text and number moved. Smash mode's Team Battle, same three-panel layout (pane
+/// dumps on Switch 1, 13.0.5, 2026-11-23): background 324, bar and its stripes 316, "CPU Lv." text box 284, number text
+/// box 211. So the bar is the background less 8, the label box the bar less 32, the number box 211/316 of the bar.
+unsafe fn fit_cpu_level_bar(name_button: *const Pane, background_w: f32) {
+    let cp = find_pane_by_name(name_button, "cp_level");
+    if cp.is_null() {
+        return;
+    }
+    let bar_w = background_w - 8.0;
+    for (name, w) in [
+        ("btn_color_cp_level", bar_w),
+        ("btn_color_cp_level_strip", bar_w),
+        ("txt_level", bar_w - 32.0),
+        ("set_txt_level", (bar_w * 211.0 / 316.0).round()),
+    ] {
+        let p = find_pane_by_name(cp as *const Pane, name);
+        if !p.is_null() && (*p).size_x != w {
+            (*p).size_x = w;
         }
     }
 }
