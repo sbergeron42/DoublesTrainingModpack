@@ -79,7 +79,7 @@ const TILT_STICK: i32 = 70;
 const FTILT_RUN_FRAMES: u32 = 200;
 
 /// In order, as Down selects them.
-const SCENARIOS: u32 = 46;
+const SCENARIOS: u32 = 47;
 const PRESS: u32 = 0; // one-frame jump presses, for the input delay
 const FAIR: u32 = 1; // full hop, forward air, drift forward
 const DRIFT_BACK_KIND: u32 = 2; // full hop, stick held back, forward air chosen by air_kind
@@ -127,6 +127,7 @@ const AIR_SPECIAL_SWEEP: u32 = 42; // Right: the starts sweep's jumps (AIR_PICK)
 const KIT_SPECIAL_MOVING: u32 = 43; // reps of KIT_SPECIAL_MOVING_ITEMS in turn, the drill log on: her specials with speed across
 const MOVING_SPECIAL_SWEEP: u32 = 44; // Right: the starts sweep's moving starts (MOVING_PICK), for her specials with speed across
 const KIT_SLINGSHOT: u32 = 45; // reps of KIT_SLING_ITEMS in turn, the drill log on: a run turned around into a jump (the slingshot)
+const KIT_PLATFORM: u32 = 46; // reps of KIT_PLAT_ITEMS in turn, the drill log on: drops through a platform (a platform stage)
 // Not on the D-pad, only in KIT_CAPTURE's cycle: a full hop, a short hop, and a full hop with a double jump, no attack, no drift.
 const KIT_FULL_HOP: u32 = 100;
 const KIT_SHORT_HOP: u32 = 101;
@@ -553,6 +554,157 @@ const KIT_SPECIAL_MOVING_ITEMS: [u32; 11] = [
 // went back and held through the squat (a full hop), or none (the run's turn alone). What the turn does to her speed and facing,
 // and what a jump out of it keeps (SSBWiki has the inputs but no frame data).
 const KIT_SLING_ITEMS: [u32; 10] = [189, 190, 191, 192, 193, 194, 195, 196, 197, 198];
+// Platform drops (the user, 2026-11-23: "start with dropping through platform -- learn the frame data first"). Each item puts the
+// fighter on the stage's left platform (found by the floor probe, PL lines), lets it land and settle, then plays its input from
+// script frame PLAT_ACT. PF lines: the fighter's y speed, situation, whether it stands on a passable floor, its stick and flick.
+const KIT_PLAT_ITEMS: [u32; 28] = [460, 461, 462, 463, 464, 465, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 478, 479, 480,
+    481, 482, 483, 484, 485, 486, 487];
+const PLAT_ACT: u32 = 50;
+const PLAT_RUN_FRAMES: u32 = 150;
+// Items that start in the air above the platform (falling onto it), not standing on it.
+const PLAT_FALLS: [u32; 3] = [480, 481, 482];
+// Items that start 2 in from the platform's left edge (a dash across it), not at its middle.
+const PLAT_EDGE: [u32; 3] = [466, 484, 485];
+
+fn plat_name(item: u32) -> Option<&'static str> {
+    Some(match item {
+        460 => "pl_flick",
+        461 => "pl_hold",
+        462 => "pl_squat_85",
+        463 => "pl_ramp_3",
+        464 => "pl_ramp_8",
+        465 => "pl_walk",
+        466 => "pl_dash",
+        467 => "pl_shield_down",
+        468 => "pl_shield_drop",
+        469 => "pl_jump_1",
+        470 => "pl_jump_2",
+        471 => "pl_jump_3",
+        472 => "pl_jump_4",
+        473 => "pl_nair_2",
+        474 => "pl_nair_3",
+        475 => "pl_nair_4",
+        476 => "pl_nair_6",
+        477 => "pl_ff",
+        478 => "pl_dsmash_1",
+        479 => "pl_airdodge_3",
+        480 => "pl_fall_hold",
+        481 => "pl_fall_80",
+        482 => "pl_fall_neutral",
+        483 => "pl_flick_1",
+        484 => "pl_dash_8",
+        485 => "pl_dash_12",
+        486 => "pl_flick_2",
+        487 => "pl_flick_3",
+        _ => return None,
+    })
+}
+
+/// KIT_PLAT_ITEMS' input on script frame `f` (PLAT_ACT: the drop's first frame).
+fn kit_platform(item: u32, f: u32, forward: i32) -> Option<(MappedInputs, Option<i32>)> {
+    if f >= PLAT_RUN_FRAMES {
+        return None;
+    }
+    let a = PLAT_ACT;
+    let down = |b: Buttons| inputs_xy(b, 0, -STICK);
+    let still = inputs(NEUTRAL, 0);
+    // The flick down held for 10 frames, then let go; with `then` pressed on frame a + k (k > 0).
+    let flick_then = |k: u32, then: MappedInputs| {
+        if f == a + k {
+            then
+        } else if f >= a && f < a + 10 && f < a + k {
+            down(NEUTRAL)
+        } else {
+            still
+        }
+    };
+    let nair = (inputs(ATTACK, 0), Some(unsafe { *FIGHTER_COMMAND_ATTACK_AIR_KIND_N }));
+    Some(match item {
+        460 => (if f >= a && f < a + 10 { down(NEUTRAL) } else { still }, None),
+        483 => (if f == a { down(NEUTRAL) } else { still }, None),
+        461 => (if f >= a { down(NEUTRAL) } else { still }, None),
+        // Into the crouch just short of the drop's stick (-85 is -0.669: under squat_stick_y -0.66, over pass_stick_y -0.6875),
+        // then full down 20 frames later.
+        462 => (if f >= a + 20 { down(NEUTRAL) } else if f >= a { inputs_xy(NEUTRAL, 0, -85) } else { still }, None),
+        // Halfway down, then full down 3 or 8 frames later (the flick window, pass_flick_y 6).
+        463 | 464 => {
+            let k = if item == 463 { 3 } else { 8 };
+            (if f >= a + k && f < a + k + 10 { down(NEUTRAL) } else if f >= a && f < a + k { inputs_xy(NEUTRAL, 0, -60) } else { still }, None)
+        }
+        // A walk (stick 60) from a - 20, then the stick straight down.
+        465 => (if f >= a && f < a + 10 { down(NEUTRAL) } else if f >= a - 20 && f < a { inputs(NEUTRAL, 60 * forward.signum()) } else { still }, None),
+        // A dash (full stick, right) from a - 4, 8 or 12, from the platform's left edge.
+        466 | 484 | 485 => {
+            let k = match item {
+                466 => 4,
+                484 => 8,
+                _ => 12,
+            };
+            (if f >= a && f < a + 10 { down(NEUTRAL) } else if f >= a - k && f < a { inputs(NEUTRAL, STICK) } else { still }, None)
+        }
+        // The stick down for 2 or 3 frames only.
+        486 | 487 => (if f >= a && f < a + (item - 484) { down(NEUTRAL) } else { still }, None),
+        // Shield from a - 20; on a, the stick down with the shield held (467) or let go (468).
+        467 => (if f >= a && f < a + 10 { down(SHIELD) } else if f >= a - 20 && f < a { inputs(SHIELD, 0) } else { still }, None),
+        468 => (if f >= a && f < a + 10 { down(NEUTRAL) } else if f >= a - 20 && f < a { inputs(SHIELD, 0) } else { still }, None),
+        469..=472 => (flick_then(item - 468, inputs(JUMP, 0)), None),
+        473..=476 => {
+            let k = [2, 3, 4, 6][(item - 473) as usize];
+            if f == a + k {
+                nair
+            } else {
+                (flick_then(k, still), None)
+            }
+        }
+        // The flick, let go, then down again (the fast fall) from a + 8.
+        477 => (if (f >= a && f < a + 3) || (f >= a + 8 && f < a + 20) { down(NEUTRAL) } else { still }, None),
+        // A down smash on the drop's second frame (PASS's grounded window).
+        478 => (flick_then(1, inputs_xy(ATTACK, 0, -STICK)), None),
+        479 => (flick_then(3, inputs(SHIELD, 0)), None),
+        // Falling onto the platform from above: the stick down throughout, at -80 (-0.63: under through_passable_ground_stick_y
+        // 0.56, over the dive's -0.66), or neutral.
+        480 => (down(NEUTRAL), None),
+        481 => (inputs_xy(NEUTRAL, 0, -80), None),
+        _ => (still, None),
+    })
+}
+
+/// The stage's floors under each x (-120..120, step 1): rays down from y 150, each restarting under the last hit; PL lines
+/// with each run of the same height, for the ray's flag true and false. Returns the left platform (x0, x1, y): a floor 10 to 45
+/// up whose middle is left of 0.
+unsafe fn probe_floors(boma: &mut BattleObjectModuleAccessor) -> Option<(f32, f32, f32)> {
+    use crate::training::partner::vector::GameVector;
+    let mut left = None;
+    for flag in [true, false] {
+        // (y, x0, x1) runs
+        let mut runs: Vec<(f32, f32, f32)> = Vec::new();
+        for xi in -120..=120 {
+            let x = xi as f32;
+            let mut y = 150.0f32;
+            for _ in 0..4 {
+                let start = GameVector::xy(x, y);
+                let along = GameVector::xy(0.0, -(y + 100.0));
+                let mut hit = GameVector::default();
+                if !GroundModule::ray_check_hit_pos(boma, start.as_2f(), along.as_2f(), hit.as_2f_mut(), flag) {
+                    break;
+                }
+                let hy = (hit.y * 100.0).round() / 100.0;
+                match runs.iter_mut().find(|r| (r.0 - hy).abs() < 0.05 && (r.2 - (x - 1.0)).abs() < 0.01) {
+                    Some(r) => r.2 = x,
+                    None => runs.push((hy, x, x)),
+                }
+                y = hit.y - 0.5;
+            }
+        }
+        for r in &runs {
+            rep::note(format!("PL ray_flag={} y={:.2} x0={} x1={}", flag as i32, r.0, r.1, r.2));
+            if flag && r.0 > 10.0 && r.0 < 45.0 && (r.1 + r.2) < 0.0 && r.2 - r.1 > 10.0 {
+                left = Some((r.1, r.2, r.0));
+            }
+        }
+    }
+    left
+}
 const KIT_SLING_PLAN: [(u32, bool); 10] = [(1, true), (3, true), (5, true), (7, true), (9, true), (12, true), (1, false), (3, false), (5, false), (0, true)];
 const KIT_SLING_RUN: u32 = 20;
 /// A slingshot item's jump (frames after the stick went back; 0 for none) and whether the stick stays back.
@@ -1350,6 +1502,7 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
         _ if KIT_GM_ITEMS.contains(&scenario) => kit_ground_move(scenario, f, forward, back),
         _ if KIT_GM_DD_ITEMS.contains(&scenario) => kit_dash_dance(scenario, f, forward, back),
         _ if KIT_GM2_ITEMS.contains(&scenario) => kit_ground_move2(scenario, f, forward, back),
+        _ if KIT_PLAT_ITEMS.contains(&scenario) => kit_platform(scenario, f, forward),
         _ if KIT_GROUND_ITEMS.contains(&scenario) && f >= KIT_GROUND_RUN_FRAMES => None,
         _ if KIT_SPECIAL_ITEMS.contains(&scenario) && f >= KIT_SPECIAL_RUN_FRAMES => None,
         _ if KIT_DINS_ITEMS.contains(&scenario) && f >= KIT_DINS_RUN_FRAMES => None,
@@ -2808,7 +2961,7 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         }
         let scenario = SCENARIO.load(Relaxed);
         if [REP_LOOP_LOGGED, REP_LOOP_UNLOGGED, REP_LOOP_FTILT, REP_LOOP_FAIR_STILL, REP_LOOP_BAIR_STILL, REP_LOOP_AIRS_STILL, KIT_CAPTURE, KIT_GROUND, KIT_MOVE,
-            KIT_SPECIAL, KIT_DINS, KIT_PHANTOM, KIT_DINS_AGES, KIT_PHANTOM_FORMS, KIT_SPECIAL_MOVING, KIT_SLINGSHOT]
+            KIT_SPECIAL, KIT_DINS, KIT_PHANTOM, KIT_DINS_AGES, KIT_PHANTOM_FORMS, KIT_SPECIAL_MOVING, KIT_SLINGSHOT, KIT_PLATFORM]
             .contains(&scenario)
         {
             // A load trigger would cut every rep short. Opening the mod menu (D-pad Up + B) steps the trigger too.
@@ -2834,6 +2987,7 @@ fn handle_dpad(p1: &Controller, frame: u32) {
                     KIT_PHANTOM_FORMS => 9,
                     KIT_SPECIAL_MOVING => 10,
                     KIT_SLINGSHOT => 11,
+                    KIT_PLATFORM => 12,
                     _ => 0,
                 },
                 Relaxed,
@@ -3192,6 +3346,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
                         9 => &KIT_PHANTOM_FORM_ITEMS,
                         10 => &KIT_SPECIAL_MOVING_ITEMS,
                         11 => &KIT_SLING_ITEMS,
+                        12 => &KIT_PLAT_ITEMS,
                         _ => &[],
                     };
                     if !items.is_empty() {
@@ -3471,6 +3626,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
                             (.., Some((t, hold))) => format!("sling_{}_{}", if hold { "hold" } else { "flick" }, t),
                             _ => name.to_string(),
                         };
+                        let name = plat_name(next).map(str::to_string).unwrap_or(name);
                         rep::note(format!("KIT item={} n={} kind={}", name, n, app::utility::get_kind(module_accessor)));
                     }
                     SCRIPT_FRAME.store(0, Relaxed);
@@ -3504,6 +3660,37 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
             RUN_LR.load(Relaxed),
             jump_hold()
         ));
+    }
+    if KIT_PLAT_ITEMS.contains(&scenario) {
+        static LEFT: Mutex<Option<(f32, f32, f32)>> = Mutex::new(None);
+        static PROBED: AtomicBool = AtomicBool::new(false);
+        if f == 0 {
+            if !PROBED.swap(true, Relaxed) {
+                let left = probe_floors(module_accessor);
+                if let Ok(mut l) = LEFT.lock() {
+                    *l = left;
+                }
+            }
+            if let Some((x0, x1, py)) = LEFT.lock().ok().and_then(|l| *l) {
+                let up = if PLAT_FALLS.contains(&scenario) { 25.0 } else { 2.0 };
+                let px = if PLAT_EDGE.contains(&scenario) { x0 + 2.0 } else { (x0 + x1) / 2.0 };
+                PostureModule::set_pos(module_accessor, &Vector3f { x: px, y: py + up, z: 0.0 });
+                PostureModule::set_lr(module_accessor, 1.0);
+                PostureModule::update_rot_y_lr(module_accessor);
+                KineticModule::clear_speed_all(module_accessor);
+                StatusModule::change_status_request(module_accessor, *FIGHTER_STATUS_KIND_FALL, false);
+                rep::note(format!(
+                    "PP f={} x={:.2} y={:.2} platform={:.2},{:.2},{:.2} passable_below={}",
+                    frame,
+                    px,
+                    py + up,
+                    x0,
+                    x1,
+                    py,
+                    GroundModule::is_passable_ground(module_accessor) as i32
+                ));
+            }
+        }
     }
     let mut mask = 0u32;
     for id in 0..8 {
