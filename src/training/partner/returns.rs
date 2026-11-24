@@ -559,6 +559,10 @@ struct Rep {
     // world x (+1 / -1, from the throw's motion and the partner's facing; 0 before a throw).
     grabbed: Option<u32>,
     throw_dir: i8,
+    // Where you were from the partner as the throw started (+1 / -1): the way a throw toward you goes. The target's place at the
+    // rep's end can't tell: a strong throw (Bowser's, Wario's) carries it past you (PC lane gc1, 2026-11-24: 28 of Bowser's 48
+    // grabs scored wrong_way, thrown toward you and landing beyond).
+    throw_toward: i8,
     /// The jab string's parts pressed for so far (follow-through, `jab_string_press`): the last part pressed from.
     string_pressed: u32,
     /// Frames `jab_string_press` has run in a window (it taps on every other one), and each tap's part and the part's frame, for
@@ -742,6 +746,7 @@ impl Rep {
             ground_last_mf: -1.0,
             grabbed: None,
             throw_dir: 0,
+            throw_toward: 0,
             string_pressed: 0,
             string_last_tap: 0,
             string_taps: Vec::new(),
@@ -4044,7 +4049,7 @@ pub fn detail() -> String {
          fan_hit={} hitlag_read={} hitlag_end={} fan_checks={} fan_last={} early={} early_mode={} fan_us={} fan_plan_us={} fan_err20={:.3} fan_di={} \
          special={} press_on={} second_on={} steer={} age_charge={} special_hit_on={} special_id={} special_damage={:.2} \
          special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} \
-         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} ground_motion={} grabbed={} throw_dir={} string_taps={} choice={} after_hits={} result={}",
+         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} ground_motion={} grabbed={} throw_dir={} throw_toward={} string_taps={} choice={} after_hits={} result={}",
         r.planning as i32,
         r.start_x,
         match r.stimulus {
@@ -4219,6 +4224,7 @@ pub fn detail() -> String {
         ground_motion_name(r.ground_motion),
         r.grabbed.map_or(-1, |f| f as i64),
         r.throw_dir,
+        r.throw_toward,
         if r.string_taps.is_empty() { "-".to_string() } else { r.string_taps.iter().map(|(p, f)| format!("{p}:{f}")).collect::<Vec<_>>().join(",") },
         if r.choice.is_empty() { "-".to_string() } else { r.choice.iter().map(|c| c.name.replace(' ', "_")).collect::<Vec<_>>().join("|") },
         r.after_hits,
@@ -4525,6 +4531,7 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
                     let lr = PostureModule::lr(boma);
                     let motion = MotionModule::motion_kind(boma);
                     r.throw_dir = if motion == hash40("throw_b") { -lr.signum() as i8 } else if motion == hash40("throw_f") { lr.signum() as i8 } else { 0 };
+                    r.throw_toward = if r.p1_x >= PostureModule::pos_x(boma) { 1 } else { -1 };
                 }
                 partner::publish(MappedInputs::empty(), None);
             } else if now.wrapping_sub(since) > GRAB_HOLD_MAX {
@@ -4763,8 +4770,7 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
             None => ("out_of_reach", "Missed: the grab didn't take".to_string()),
             Some(_) if r.throw_dir == 0 => ("no_throw", "Grabbed, no throw".to_string()),
             Some(_) => {
-                let toward = (r.p1_x - r.target_x).signum() as i8;
-                if r.throw_dir == toward {
+                if r.throw_dir == r.throw_toward {
                     ("hit", format!("{}, thrown toward you{}", hit.mv.name(), reacted))
                 } else {
                     ("wrong_way", "Thrown away from you".to_string())
