@@ -4305,6 +4305,11 @@ fn ground_no_move(mv: GroundMove) -> String {
     if kit.ground_skipped.iter().any(|(g, _)| *g == mv) {
         return format!("No return: {name} not supported yet");
     }
+    // No boxes in the kit at all (a kit made before the move was generated: the user, 2026-11-24, on MORTALITY, every grab but
+    // Falcon's, Mario's and Zelda's said "can't hit in the air"): the move isn't supported for this fighter, not air-proof.
+    if !kit.ground_boxes.iter().any(|b| b.mv == mv) {
+        return format!("No return: {name} not supported yet");
+    }
     if kit.ground_air_boxes(mv).is_empty() {
         return format!("No return: {name} can't hit in the air");
     }
