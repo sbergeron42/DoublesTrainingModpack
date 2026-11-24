@@ -420,6 +420,10 @@ struct Rep {
     // Already in the air when taken: its own fall from there, as heights above where it was, in place of the hop.
     from_air: bool,
     air_hop: Vec<f32>,
+    // A drop through the platform it stands on (docs/PARTNER_PLATFORMS.md): planned and played as a jump whose press is the stick
+    // down, whose squat is the drop's ground frames (`DROP_SQUAT`) and whose hop is its fall to the floor below (`drop_fall`).
+    drop: bool,
+    drop_hop: Vec<f32>,
     // At The Hit, a special from the air: her fall ahead as places (`specials::Aloft`), and that the special was taken from the air.
     air_path: Vec<(f32, f32)>,
     special_air: bool,
@@ -642,6 +646,8 @@ impl Rep {
             run_hold: false,
             from_air: false,
             air_hop: Vec::new(),
+            drop: false,
+            drop_hop: Vec::new(),
             air_path: Vec::new(),
             special_air: false,
             jumps: Jumps::Auto,
@@ -764,6 +770,37 @@ impl Rep {
     /// is under way, the heights it's following replace the hop; already in the air when taken, its own fall does. Nothing cuts
     /// those short, after a double jump the attack comes after it, and once fast falling there's no other fast fall to plan.
     fn kit(&self) -> Kit<'_> {
+        let kit = self.kit_plain();
+        if !self.drop {
+            return kit;
+        }
+        // A drop: the stick down on the "jump", in the air DROP_SQUAT frames later at the platform's height, falling from there. No
+        // short hop, run or double jump planned with it yet; an aerial from its first airborne frame (pressed in PASS's ground frames,
+        // it comes out then).
+        let followed = self.double_on > 0 || self.fast_fall_on > 0;
+        Kit {
+            hop: if followed { &self.hop_table } else { &self.drop_hop },
+            short_hop: &self.drop_hop,
+            cut_rise: &[],
+            jump_squat: DROP_SQUAT,
+            first_attack: 1,
+            short_first_attack: 1,
+            allow: Jumps::Full,
+            sling_room: 0.0,
+            ..kit
+        }
+    }
+
+    /// The frames from a jump's press to its first airborne frame: the jump squat, or a drop's ground frames.
+    fn squat(&self) -> u32 {
+        if self.drop {
+            DROP_SQUAT
+        } else {
+            base_kit().jump_squat
+        }
+    }
+
+    fn kit_plain(&self) -> Kit<'_> {
         let (allow, attack, base) = (self.jumps, self.attack, base_kit());
         let fast_fall = if read_with(&MENU, |m| m.partner_ff_use) == PartnerFastFall::NO { FastFall::Never } else { FastFall::Auto };
         let base = Kit { fast_fall, ..base };
@@ -2263,6 +2300,27 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     // Each move's best so far (by margin), for the second pass to better.
     let mut so_far: [Option<Planned>; CHOICES] = [None; CHOICES];
     let mut chosen: Option<(Hit, bool, Planned)> = None;
+    // Each move's best so far is a drop (`Rep::drop`).
+    let mut so_far_drop = [false; CHOICES];
+    let drop_ok = air_from.is_none() && start == Start::Ground && r.jumps != Jumps::Short && r.jumps != Jumps::Double && can_drop(boma, status, vx);
+    if drop_ok {
+        r.drop_hop = drop_fall(boma, x, y);
+    }
+    #[cfg(feature = "partner_test")]
+    if r.tries == 0 {
+        rep::note(format!(
+            "PD f={} ok={} passable={} status={} vx={} sit={} jumps={:?} fall={} low={:.2}",
+            now,
+            drop_ok as u8,
+            GroundModule::is_passable_ground(boma) as u8,
+            status,
+            vx,
+            StatusModule::situation_kind(boma),
+            r.jumps,
+            r.drop_hop.len(),
+            r.drop_hop.last().copied().unwrap_or(0.0)
+        ));
+    }
     let choice_mode = usable
         .iter()
         .flatten()
@@ -2326,6 +2384,29 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             let kit = Kit { fast_fall: ff_mode, ..kit };
             plan_steps(&kit, from, facing_here, &r.target_from(now), turn_here + 1, steps_here, &mut cost)
         };
+        // The same move as a drop through the platform: taken where the jumps don't reach, or where it hits sooner.
+        let mut dropped = false;
+        let p = if drop_ok && !turns {
+            r.drop = true;
+            let pd = {
+                let kit = Kit { fast_fall: ff_mode, ..r.kit() };
+                plan_steps(&kit, Partner::Standing { x, y }, facing_here, &r.target_from(now), 1, &[Step::Full], &mut cost)
+            };
+            r.drop = false;
+            let better = drop_only() || match (lands(&pd), lands(&p)) {
+                (Some(_), None) => true,
+                (Some(m), Some(_)) => m >= THIN_MARGIN && pd.map_or(u32::MAX, |d| d.plan.hit_on) < p.map_or(u32::MAX, |j| j.plan.hit_on),
+                _ => false,
+            };
+            if better {
+                dropped = true;
+                pd
+            } else {
+                p
+            }
+        } else {
+            p
+        };
         // This move's best of both passes.
         let best = match (lands(&so_far[i]), lands(&p)) {
             (Some(a), Some(b)) if a >= b => so_far[i],
@@ -2333,6 +2414,15 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             (None, None) if so_far[i].is_some() => so_far[i],
             _ => p,
         };
+        let kept = match (lands(&so_far[i]), lands(&p)) {
+            (Some(a), Some(b)) => a >= b,
+            (Some(_), None) => true,
+            (None, None) => so_far[i].is_some(),
+            _ => false,
+        };
+        if !kept {
+            so_far_drop[i] = dropped;
+        }
         so_far[i] = best;
         if !choice_mode && lands(&best).map_or(false, |m| m >= THIN_MARGIN) {
             chosen = Some((hit, turns, best.unwrap()));
@@ -2368,10 +2458,12 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             }
         }
     }
+    r.drop = false;
     match chosen {
         Some((hit, turns, p)) => {
             r.set_hit(hit);
             planned = Some(p);
+            r.drop = !turns && usable.iter().position(|u| u.map(|(h, _)| h) == Some(hit)).map_or(false, |i| so_far_drop[i]);
             turn = if turns { turn_frames } else { 0 };
             facing = if turns { -lr } else { lr };
         }
@@ -2401,7 +2493,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     #[cfg(feature = "partner_test")]
     rep::note(match &planned {
         Some(p) => format!(
-            "PO f={} hit={}:{}:{} turn={} plan={},{},{},{},{},{},{},{},{},{},{} miss={:?} arcs={}",
+            "PO f={} hit={}:{}:{} turn={} plan={},{},{},{},{},{},{},{},{},{},{} miss={:?} arcs={} drop={}",
             now,
             r.chosen.aerial.name(),
             r.chosen.wanted_from,
@@ -2419,7 +2511,8 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             p.plan.margin,
             p.plan.sling,
             p.miss,
-            cost.arcs.iter().sum::<u32>()
+            cost.arcs.iter().sum::<u32>(),
+            r.drop as u8
         ),
         None => format!("PO f={} none arcs={}", now, cost.arcs.iter().sum::<u32>()),
     });
@@ -3232,6 +3325,55 @@ unsafe fn fall_ahead(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, x: f32,
     }
 }
 
+/// A platform drop (docs/PARTNER_PLATFORMS.md, the PC lane's Battlefield capture 2026-11-23): the stick down on frame A (held 2
+/// frames or more) shows SQUAT on A + 1 and A + 2, PASS on the ground on A + 3 and A + 4, and the fighter in the air on A + 5 at the
+/// platform's height with a y speed of -`PASS_SPEED_Y`; from there it falls by its gravity to its fall cap. Exact for Captain Falcon
+/// and Mario over 33 frames.
+const DROP_SQUAT: u32 = 4;
+const PASS_SPEED_Y: f32 = 0.5;
+/// The stick held down this many frames from the press (2 is the least that drops; one frame crouches and stands again).
+const DROP_HOLD: u32 = 3;
+/// The ray's first step starts this far under the platform, so it doesn't meet the platform it drops through.
+const DROP_BELOW: f32 = 0.05;
+
+/// The drop's fall from a platform at `y`: the height under it on each airborne frame, from its first (0), until the frame before
+/// it reaches the floor below (the hop's convention).
+unsafe fn drop_fall(boma: &mut BattleObjectModuleAccessor, x: f32, y: f32) -> Vec<f32> {
+    let gravity = WorkModule::get_param_float(boma, hash40("air_accel_y"), 0);
+    let cap = WorkModule::get_param_float(boma, hash40("air_speed_y_stable"), 0);
+    let mut out = vec![0.0];
+    let (mut at_y, mut speed) = (y, -PASS_SPEED_Y);
+    for k in 1..MAX_FALL_FRAMES {
+        speed = fall_step(speed, gravity, cap);
+        let from_y = if k == 1 { at_y - DROP_BELOW } else { at_y };
+        if matches!(flight::ground(boma, Point { x, y: from_y }, Point { x, y: at_y + speed }), Some(Contact::Floor)) {
+            break;
+        }
+        at_y += speed;
+        out.push(at_y - y);
+    }
+    out
+}
+
+/// Test builds: with `partner/drop_only` on the SD, a move is planned as a drop wherever one can be (the drop's own lane test).
+fn drop_only() -> bool {
+    #[cfg(feature = "partner_test")]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::path::Path::new("sd:/ultimate/TrainingModpack/partner/drop_only").exists())
+    }
+    #[cfg(not(feature = "partner_test"))]
+    false
+}
+
+/// Whether it can drop through the floor it's on: standing still on a platform.
+unsafe fn can_drop(boma: &mut BattleObjectModuleAccessor, status: i32, vx: f32) -> bool {
+    (status == *FIGHTER_STATUS_KIND_WAIT || status == *FIGHTER_STATUS_KIND_WALK || status == *FIGHTER_STATUS_KIND_WALK_BRAKE)
+        && vx.abs() < STANDING_SPEED
+        && StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND
+        && GroundModule::is_passable_ground(boma)
+}
+
 /// The floor's height under `x`, found between `last_y` (her fall ahead's last place in the air, `fall_ahead`) and a fall cap's
 /// step below, to 0.03: the height of the places a special from the air must stay above.
 unsafe fn floor_height(boma: &mut BattleObjectModuleAccessor, x: f32, last_y: f32) -> f32 {
@@ -3447,6 +3589,16 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             return end(r, "turned", "No return: turned around");
         }
         if let Some(p) = r.plan {
+            if r.drop && now + 1 >= r.plan_frame + p.jump_on {
+                r.jump_frame = Some(now + 1);
+                r.base_y = PostureModule::pos_y(boma);
+                r.start_x = x;
+                r.short = false;
+                r.run_hold = false;
+                r.last_stick = 0;
+                publish(pad_xy(NEUTRAL, 0, -STICK), None, r, now);
+                return None;
+            }
             if now + 1 >= r.plan_frame + p.jump_on {
                 r.jump_frame = Some(now + 1);
                 r.base_y = PostureModule::pos_y(boma);
@@ -3486,12 +3638,12 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
 
     // The airborne frame shown now: 1 is the first, 0 and below are the jump squat. A jump applied on frame A shows in its
     // squat from A + 1 (see `training_mod_partner::plan`).
-    let airborne = now as i64 - (jumped as i64 + base_kit().jump_squat as i64);
+    let airborne = now as i64 - (jumped as i64 + r.squat() as i64);
     let in_air = StatusModule::situation_kind(boma) == *SITUATION_KIND_AIR;
     if is_in_hitstun(boma) || (airborne >= 1 && !in_air && r.attack_frame.is_none()) {
         return end(r, "interrupted", "Interrupted");
     }
-    let held = if !r.from_air && !r.short && now + 1 < jumped + jump_hold_frames() { JUMP } else { NEUTRAL };
+    let held = if !r.from_air && !r.short && !r.drop && now + 1 < jumped + jump_hold_frames() { JUMP } else { NEUTRAL };
 
     if let Some(attacked) = r.attack_frame {
         if r.attack_seen.is_none() && StatusModule::status_kind(boma) == *FIGHTER_STATUS_KIND_ATTACK_AIR {
@@ -3622,6 +3774,9 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         return None;
     }
     let down = fast_fall_flick(r, shows_on);
+    // A drop: the stick stays down for DROP_HOLD frames from the press.
+    let down = if r.drop && now + 1 < jumped + DROP_HOLD { -STICK } else { down };
+    let stick = if r.drop && now + 1 < jumped + DROP_HOLD { 0 } else { stick };
     if shows_on >= p.attack_on {
         r.attack_frame = Some(now + 1);
         let buttons = Buttons::from_bits_truncate(ATTACK.bits() | held.bits());
