@@ -5,3 +5,18 @@
 gmotion jab=0 dash_attack=1 ftilt=0 ftilt_hi=0 ftilt_lw=0 utilt=0 dtilt=0 fsmash=1 fsmash_hi=1 fsmash_lw=1 usmash=0 dsmash=0
 gcheck jab=0.000 ftilt=0.000 utilt=0.000 dtilt=0.000 fsmash=0.000 usmash=0.000 dsmash=0.000 dash_attack=0.000
 gstart usmash=8 dsmash=2
+# kirby: grab boxes from Catch.txt / CatchDash.txt (hurtfiles/cast_grab.py). Not captured: gcheck 0 is a stand-in.
+gbox grab f=6 mf=6 id=0 x=3.84 y=5.28 to=5.184,0 z=-0,-0 r=3.1 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x1
+gbox grab f=6 mf=6 id=1 x=2.352 y=5.28 to=8.16,0 z=-0,-0 r=1.55 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x2
+gbox grab f=7 mf=7 id=0 x=3.84 y=5.28 to=5.184,0 z=-0,-0 r=3.1 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x1
+gbox grab f=7 mf=7 id=1 x=2.352 y=5.28 to=8.16,0 z=-0,-0 r=1.55 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x2
+gbox dash_grab f=9 mf=9 id=0 x=3.84 y=5.28 to=6.72,0 z=-0,-0 r=2.5 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x1
+gbox dash_grab f=9 mf=9 id=1 x=2.64 y=5.28 to=9.12,0 z=-0,-0 r=1.25 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x2
+gbox dash_grab f=10 mf=10 id=0 x=3.84 y=5.28 to=6.72,0 z=-0,-0 r=2.5 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x1
+gbox dash_grab f=10 mf=10 id=1 x=2.64 y=5.28 to=9.12,0 z=-0,-0 r=1.25 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x2
+gbox pivot_grab f=10 mf=10 id=0 x=3.84 y=5.28 to=11.23,0 z=0,0 r=3.1 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x1
+gbox pivot_grab f=10 mf=10 id=1 x=2.352 y=5.28 to=14.21,0 z=0,0 r=1.55 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x2
+gbox pivot_grab f=11 mf=11 id=0 x=3.84 y=5.28 to=11.23,0 z=0,0 r=3.1 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x1
+gbox pivot_grab f=11 mf=11 id=1 x=2.352 y=5.28 to=14.21,0 z=0,0 r=1.55 dmg=0 ang=90 kbg=100 fkb=0 bkb=200 send=forward sit=0x2
+gmotion grab=0 dash_grab=0 pivot_grab=0
+gcheck grab=0.000 dash_grab=0.000 pivot_grab=0.000
