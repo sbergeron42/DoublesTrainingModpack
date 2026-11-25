@@ -32,8 +32,37 @@ pub fn return_hit_id(title: &str) -> Option<&'static str> {
         "Forward Smash" => "hit_fsmash",
         "Up Smash" => "hit_usmash",
         "Down Smash" => "hit_dsmash",
+        // Not a hit choice: the way the partner faces as its grab takes the target (TAIGA-1-US-9).
+        "Grab" => GRAB_FACING_ID,
         _ => return None,
     })
+}
+
+/// Grab's own page (X on Grab in the Return Move row): Facing Toward or Facing Away, one of them (TAIGA-1-US-9).
+pub const GRAB_FACING_ID: &str = "grab_facing";
+
+/// The Return Move row's saved key, and the key it had before Dash Grab and Pivot Grab became Grab's facing (TAIGA-1-US-9).
+pub const RETURN_MOVE_ROW: &str = "partner_return_move_row";
+pub const OLD_RETURN_MOVE_ROW: &str = "partner_return_moves";
+/// The old row's length: Grab was its 26th entry, Dash Grab and Pivot Grab the last two.
+pub const OLD_RETURN_MOVE_LEN: usize = 28;
+
+/// A saved menu (a settings file's "menu" or "defaults_menu") from before TAIGA-1-US-9: its Return Move row, under the old key,
+/// becomes the new row, the same entries, with Dash Grab or Pivot Grab as Grab. The old key always goes: a row of another length
+/// is dropped, to load as Auto, never failing the whole settings file (a row's saved length must match).
+pub fn migrate_return_move_row(menu: &mut serde_json::Map<String, serde_json::Value>) {
+    let Some(old) = menu.remove(OLD_RETURN_MOVE_ROW) else { return };
+    if menu.contains_key(RETURN_MOVE_ROW) {
+        return;
+    }
+    let Ok(old) = serde_json::from_value::<Vec<u8>>(old) else { return };
+    if old.len() != OLD_RETURN_MOVE_LEN {
+        return;
+    }
+    let grab = OLD_RETURN_MOVE_LEN - 3;
+    let mut row = old[..=grab].to_vec();
+    row[grab] |= old[grab + 1] | old[grab + 2];
+    menu.insert(RETURN_MOVE_ROW.to_string(), row.into());
 }
 
 #[derive(PartialEq, Debug, Serialize, Clone, Copy)]
@@ -112,7 +141,7 @@ impl<'a> App<'a> {
     pub fn is_return_move_page(&mut self) -> bool {
         self.page == AppPage::TOGGLE
             && self.active_hit_child.is_none()
-            && self.selected_submenu().id == "partner_return_moves"
+            && self.selected_submenu().id == RETURN_MOVE_ROW
     }
 
     pub fn new() -> App<'a> {

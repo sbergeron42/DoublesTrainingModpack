@@ -46,7 +46,7 @@ fn deserialize_menu_file() -> bool {
         }
     };
 
-    let v: serde_json::Value = match serde_json::from_str(&json_str) {
+    let mut v: serde_json::Value = match serde_json::from_str(&json_str) {
         Ok(v) => v,
         Err(_) => {
             warn!("Previous menu found but is invalid. Deleting...");
@@ -54,6 +54,12 @@ fn deserialize_menu_file() -> bool {
             return false;
         }
     };
+    for part in ["menu", "defaults_menu"] {
+        if let Some(m) = v.get_mut(part).and_then(|m| m.as_object_mut()) {
+            // The Return Move row from before TAIGA-1-US-9 (Dash Grab and Pivot Grab) loads as the new row.
+            training_mod_tui::migrate_return_move_row(m);
+        }
+    }
 
     // Deserialize menu parts separately to limit stack depth
     let menu: training_mod_consts::TrainingModpackMenu =
@@ -160,10 +166,13 @@ fn build_menu_json(app: &training_mod_tui::App<'static>) -> String {
     let mut menu: training_mod_consts::TrainingModpackMenu =
         serde_json::from_str(&menu_json_str).expect("Could not parse root tab settings");
     menu.cpu_profile_assign = app.cpu_profile_assign;
+    // Grab's facing is set on Grab's own page, not a row of the tabs (`hit_choice::grab_facing`).
+    menu.partner_grab_facing = crate::training::partner::hit_choice::grab_facing();
 
     let defaults_json_str = &app.serialized_default_settings;
-    let defaults_menu: training_mod_consts::TrainingModpackMenu =
+    let mut defaults_menu: training_mod_consts::TrainingModpackMenu =
         serde_json::from_str(defaults_json_str).expect("Could not parse default settings");
+    defaults_menu.partner_grab_facing = read_with(&DEFAULTS_MENU, |m| m.partner_grab_facing);
 
     let profiles = read(&PROFILES);
     let default_profiles = read(&DEFAULT_PROFILES);

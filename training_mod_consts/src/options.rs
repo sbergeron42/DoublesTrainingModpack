@@ -935,14 +935,27 @@ byteflags! {
         pub FTILT_DOWN = "Forward Tilt Down",
         pub FSMASH_UP = "Forward Smash Up",
         pub FSMASH_DOWN = "Forward Smash Down",
-        // Grab returns (2026-11-22): the partner grabs the target as it lands and throws it toward you.
+        // Grab returns (2026-11-22): the partner grabs the target as it lands and throws it toward you. One entry since
+        // TAIGA-1-US-9 (2026-11-25): which way the partner faces is chosen (`PartnerGrabFacing`, X on Grab), and the planner picks
+        // the standing, dash or pivot grab that has it. Dash Grab and Pivot Grab were the two after it (a row of 28).
         pub GRAB = "Grab",
-        pub DASH_GRAB = "Dash Grab",
-        pub PIVOT_GRAB = "Pivot Grab",
     }
 }
 
 impl_submenutrait!(PartnerMove);
+
+// Grab facing (TAIGA-1-US-9, the user: "Grab should simply be defined as 'facing' ... facing their partner or away from their
+// partner. This is because which way a person is facing affects how they can throw to their teammate"): the way the partner faces
+// you as its grab takes the target. Toward: its forward throw is the one toward you; Away: its back throw. Chosen on Grab's own
+// page (X on Grab in the Return Move row), not a row of the Partner tab.
+byteflags! {
+    pub struct PartnerGrabFacing {
+        pub TOWARD = "Facing Toward",
+        pub AWAY = "Facing Away",
+    }
+}
+
+impl_submenutrait!(PartnerGrabFacing);
 
 // TODO!() Is this redundant with OnOff?
 byteflags! {

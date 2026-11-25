@@ -117,13 +117,17 @@ pub struct TrainingModpackMenu {
     pub partner_jump: PartnerJump,
     // Added after the Return Jump row, under its own key: a settings file without it loads with Auto. Renamed from partner_move when
     // the neutral, up and down airs were added, from partner_moves when Zelda's specials were, and from partner_return_movess when the
-    // ground attacks were (milestone 3): a saved row of the old length would fail to load and take the whole file with it.
-    pub partner_return_moves: PartnerMove,
+    // ground attacks were (milestone 3): a saved row of the old length would fail to load and take the whole file with it. Renamed
+    // from partner_return_moves when Dash Grab and Pivot Grab became Grab's facing (TAIGA-1-US-9): common::menu migrates the old row.
+    pub partner_return_move_row: PartnerMove,
     // Added 2026-11-20 as partner_fast_fall (Auto/Always); Auto/Yes/No under its own key since 2026-11-21: a settings file
     // without it loads with Auto (serde(default)).
     pub partner_ff_use: PartnerFastFall,
     // Added 2026-11-22 under its own key: a settings file without it loads with Off (serde(default)).
     pub partner_follow_through: PartnerFollowThrough,
+    // Added 2026-11-25 (TAIGA-1-US-9) under its own key: a settings file without it loads with Facing Toward (serde(default)). Not
+    // a row of the Partner tab: Grab's own page (X on Grab) sets it, and common::menu carries it into the saved menu.
+    pub partner_grab_facing: PartnerGrabFacing,
     #[serde(default)]
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
 }
@@ -267,9 +271,10 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_stimulus: PartnerStimulus::MOVE_START,
     partner_reaction: Delay::D15,
     partner_jump: PartnerJump::AUTO,
-    partner_return_moves: PartnerMove::AUTO,
+    partner_return_move_row: PartnerMove::AUTO,
     partner_ff_use: PartnerFastFall::AUTO,
     partner_follow_through: PartnerFollowThrough::OFF,
+    partner_grab_facing: PartnerGrabFacing::TOWARD,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
 };
 
@@ -1238,10 +1243,10 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     ));
     partner_tab_submenus.push(PartnerMove::to_submenu(
         "Return Move",
-        "partner_return_moves",
+        "partner_return_move_row",
         "Return Move (Return): What the partner hits with. X on a move: choose which of its hits it lands (Knee, Tipper...); none = any.
 Auto: an aerial that sends the opponent your way (Zelda: her late forward or back air). Sweet Spot, Meteor: the strongest hit.
-Jab, Dash Attack, Tilts, Smashes: standing, walking, dashing or running in; Up / Down: the forward tilt or smash angled. Grab: grabs the opponent as it lands, throws it toward you. Auto uses aerials only.
+Jab, Dash Attack, Tilts, Smashes: standing, walking, dashing or running in; Up / Down: the forward tilt or smash angled. Grab: grabs the opponent as it lands, throws it toward you; X on Grab: facing you or away. Auto uses aerials only.
 Zelda only: Din's Fire and Phantom Slash facing you, Farore's Wind past the opponent, Nayru's Love when it comes close.",
         ToggleSingle,
         false,

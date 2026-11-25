@@ -34,7 +34,7 @@ use smash::lib::lua_const::*;
 use training_mod_sync::*;
 
 use crate::common::consts::{
-    Delay, Direction, PartnerFighter, PartnerJump, PartnerMove, PartnerPositioning, PartnerPummels, PartnerStimulus, PartnerTakeover, PartnerThrow,
+    Delay, Direction, PartnerFighter, PartnerGrabFacing, PartnerJump, PartnerMove, PartnerPositioning, PartnerPummels, PartnerStimulus, PartnerTakeover, PartnerThrow,
     SaveStateSlot,
 };
 use crate::common::input::{Buttons, Controller, MappedInputs};
@@ -2286,6 +2286,10 @@ struct ListRep {
     react: Delay,
     di: Direction,
     di_name: &'static str,
+    /// A grab rep (TAIGA-1-US-9): `returns::TEST_GRAB` (0 the menu's facing; `dash_grab` 2, `pivot_grab` 3, `grab_any` 4: facing
+    /// either way, as before), and the facing `grab_toward` or `grab_away` sets.
+    grab_test: u8,
+    grab_facing: Option<PartnerGrabFacing>,
 }
 
 static REP_LIST: Mutex<Vec<ListRep>> = Mutex::new(Vec::new());
@@ -2301,7 +2305,8 @@ fn parse_rep(line: &str) -> Option<ListRep> {
         return None;
     }
     let mut rep =
-        ListRep { start: 0, phase: 0, moves: PartnerMove::AUTO, percent: None, smash: false, up: false, react: Delay::D15, di: Direction::empty(), di_name: "none" };
+        ListRep { start: 0, phase: 0, moves: PartnerMove::AUTO, percent: None, smash: false, up: false, react: Delay::D15, di: Direction::empty(), di_name: "none",
+                  grab_test: 0, grab_facing: None };
     for kv in line.split_whitespace() {
         let (k, v) = kv.split_once('=')?;
         match k {
@@ -2331,9 +2336,16 @@ fn parse_rep(line: &str) -> Option<ListRep> {
                     "ftilt_lw" => PartnerMove::FTILT_DOWN,
                     "fsmash_hi" => PartnerMove::FSMASH_UP,
                     "fsmash_lw" => PartnerMove::FSMASH_DOWN,
+                    // Grab by facing (TAIGA-1-US-9): the menu's, or as named; one grab facing either way for the old words.
                     "grab" => PartnerMove::GRAB,
-                    "dash_grab" => PartnerMove::DASH_GRAB,
-                    "pivot_grab" => PartnerMove::PIVOT_GRAB,
+                    "grab_toward" | "grab_away" => {
+                        rep.grab_facing = Some(if v == "grab_away" { PartnerGrabFacing::AWAY } else { PartnerGrabFacing::TOWARD });
+                        PartnerMove::GRAB
+                    }
+                    "stand_grab" | "dash_grab" | "pivot_grab" | "grab_any" => {
+                        rep.grab_test = match v { "stand_grab" => 1, "dash_grab" => 2, "pivot_grab" => 3, _ => 4 };
+                        PartnerMove::GRAB
+                    }
                     _ => return None,
                 }
             }
@@ -2636,6 +2648,7 @@ fn apply_list_rep(index: u32) {
     save_states::TEST_TARGET_PERCENT.store(rep.and_then(|r| r.percent).map_or(u32::MAX, f32::to_bits), Relaxed);
     P1_SMASH.store(rep.map_or(false, |r| r.smash), Relaxed);
     P1_UP.store(rep.map_or(false, |r| r.up), Relaxed);
+    super::returns::TEST_GRAB.store(rep.map_or(0, |r| r.grab_test), Relaxed);
     if let Some(rep) = rep {
         let mut profiles = lock_write(&training_mod_consts::PROFILES);
         for p in profiles.iter_mut() {
@@ -2723,7 +2736,10 @@ fn watch_sweep() {
                 menu.partner_reaction = reaction;
                 menu.save_state_slot = slot;
                 if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) {
-                    menu.partner_return_moves = list_rep(step).map_or(PartnerMove::AUTO, |r| r.moves);
+                    menu.partner_return_move_row = list_rep(step).map_or(PartnerMove::AUTO, |r| r.moves);
+                    if let Some(f) = list_rep(step).and_then(|r| r.grab_facing) {
+                        menu.partner_grab_facing = f;
+                    }
                 }
             }
             if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) {
@@ -2940,7 +2956,7 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         keep_line(format!("K f={} jump={}", frame, menu.partner_jump));
     } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == MOVE_ROW {
         let mut menu = lock_write(&MENU);
-        menu.partner_return_moves = match menu.partner_return_moves {
+        menu.partner_return_move_row = match menu.partner_return_move_row {
             PartnerMove::AUTO => PartnerMove::FORWARD_AIR,
             PartnerMove::FORWARD_AIR => PartnerMove::BACK_AIR,
             PartnerMove::BACK_AIR => PartnerMove::FAIR_SWEET_SPOT,
@@ -2955,7 +2971,7 @@ fn handle_dpad(p1: &Controller, frame: u32) {
             PartnerMove::FARORES_WIND => PartnerMove::NAYRUS_LOVE,
             _ => PartnerMove::AUTO,
         };
-        keep_line(format!("K f={} move={}", frame, menu.partner_return_moves));
+        keep_line(format!("K f={} move={}", frame, menu.partner_return_move_row));
     } else if p1.just_down.dpad_right() && [RETURN_SWEEP, TWO_OPPONENT_SWEEP, SPECIAL_SWEEP].contains(&SCENARIO.load(Relaxed)) {
         SWEEP_TABLE.store(
             match SCENARIO.load(Relaxed) {

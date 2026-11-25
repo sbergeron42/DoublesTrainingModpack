@@ -4,10 +4,11 @@ use training_mod_partner::{
     hit_choice::{button_summary, HitChoices, HIT_MENU_MOVES},
     hits::{HitMove, Hits, NamedHit},
 };
+use training_mod_consts::{PartnerGrabFacing, MENU};
 use training_mod_sync::*;
 use training_mod_tui::{
-    App, RuntimeSubMenu, StatefulTable, SubMenu, SubMenuType, Toggle, NX_SUBMENU_COLUMNS,
-    NX_SUBMENU_ROWS,
+    App, RuntimeSubMenu, StatefulTable, SubMenu, SubMenuType, Toggle, GRAB_FACING_ID,
+    NX_SUBMENU_COLUMNS, NX_SUBMENU_ROWS,
 };
 
 const ROOT: &str = "sd:/ultimate/TrainingModpack/partner";
@@ -129,6 +130,55 @@ fn partner_kind(app: &App) -> Option<i32> {
     Some(unsafe { smash::app::utility::get_kind(&mut *boma) })
 }
 
+/// Grab's facing (TAIGA-1-US-9), as set on Grab's own page: the planner's (`returns.rs` `watch_ground`) and the saved menu's
+/// (`common::menu`). Neither on the page (a reset clears both) is Facing Toward.
+pub fn grab_facing() -> PartnerGrabFacing {
+    match read_with(&MENU, |m| m.partner_grab_facing) {
+        PartnerGrabFacing::AWAY => PartnerGrabFacing::AWAY,
+        _ => PartnerGrabFacing::TOWARD,
+    }
+}
+
+const GRAB_FACINGS: [(PartnerGrabFacing, &str); 2] =
+    [(PartnerGrabFacing::TOWARD, "Facing Toward"), (PartnerGrabFacing::AWAY, "Facing Away")];
+
+/// Grab's own page (X on Grab in the Return Move row): one of Facing Toward and Facing Away. Not per fighter, so it's there
+/// without a partner too.
+fn grab_facing_page(app: &mut App<'static>) {
+    let facing = grab_facing();
+    let mut data = RuntimeSubMenu::default();
+    let toggles = GRAB_FACINGS
+        .iter()
+        .map(|&(f, name)| {
+            data.names.push(name.to_string());
+            data.labels.push(name.to_string());
+            Toggle { title: "", value: u8::from(f == facing), max: 1 }
+        })
+        .collect();
+    data.summary = GRAB_FACINGS.iter().find(|(f, _)| *f == facing).map_or("Facing Toward", |(_, n)| n).to_string();
+    app.hit_children.insert(GRAB_FACING_ID, SubMenu {
+        title: "Grab",
+        id: GRAB_FACING_ID,
+        help_text: "Grab: which way the partner faces you as it grabs. Facing Toward: it throws forward to you. Facing Away: it\n\
+                    throws backward to you. It stands, dashes or pivots to grab facing that way. A: choose. B: return to Return Move.",
+        submenu_type: SubMenuType::ToggleSingle,
+        toggles: StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, toggles),
+        slider: None,
+    });
+    app.runtime_submenus.insert(GRAB_FACING_ID, data);
+}
+
+/// Grab's page into the menu: the planner reads it at once, and closing the menu saves it.
+fn capture_grab_facing(app: &mut App<'static>) {
+    let Some(page) = app.hit_children.get(GRAB_FACING_ID) else { return };
+    let on = page.toggles.iter().position(|t| t.value != 0);
+    let facing = on.and_then(|i| GRAB_FACINGS.get(i)).map_or(PartnerGrabFacing::TOWARD, |(f, _)| *f);
+    lock_write(&MENU).partner_grab_facing = facing;
+    if let Some(data) = app.runtime_submenus.get_mut(GRAB_FACING_ID) {
+        data.summary = GRAB_FACINGS.iter().find(|(f, _)| *f == facing).map_or("Facing Toward", |(_, n)| n).to_string();
+    }
+}
+
 /// Called on opening and after inputs. Rebuild only if the partner fighter changes.
 pub fn refresh(app: &mut App<'static>, force: bool) {
     let kind = partner_kind(app);
@@ -141,6 +191,7 @@ pub fn refresh(app: &mut App<'static>, force: bool) {
     app.runtime_partner_kind = kind;
     app.runtime_submenus.clear();
     app.hit_children.clear();
+    grab_facing_page(app);
     let hits = kind.map(loaded_hits).unwrap_or_default();
     let choices = lock_read(&CHOSEN);
     for cell in HIT_MENU_MOVES {
@@ -207,6 +258,7 @@ pub fn refresh(app: &mut App<'static>, force: bool) {
 
 /// Keep the planner's in-memory choices and summaries current; no SD write per input.
 pub fn capture(app: &mut App<'static>) {
+    capture_grab_facing(app);
     let kind = match app.runtime_partner_kind {
         Some(k) => k,
         None => return,
