@@ -1,0 +1,8 @@
+# kirby's plain ground specials (TAIGA-1-US-6), from the capture sweep sp1 (13.0.5, box lane), SSBU Reversing Agent .lab/dtm/US-6/capture_kit.py
+gbox special_s f=26 mf=10 id=0 x=11.04 y=4.32 to=0,0 z=0,0 r=5.4 dmg=19 ang=48 kbg=78 fkb=0 bkb=60 send=pos sit=0x3
+gbox special_s f=26 mf=10 id=1 x=5.28 y=4.32 to=0,0 z=0,0 r=3.5 dmg=19 ang=48 kbg=78 fkb=0 bkb=60 send=pos sit=0x3
+gbox special_s f=27 mf=11 id=0 x=11.04 y=4.32 to=0,0 z=0,0 r=5.4 dmg=19 ang=48 kbg=78 fkb=0 bkb=60 send=pos sit=0x3
+gbox special_s f=27 mf=11 id=1 x=5.28 y=4.32 to=0,0 z=0,0 r=3.5 dmg=19 ang=48 kbg=78 fkb=0 bkb=60 send=pos sit=0x3
+groot special_s up=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 along=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.548,1.566,2.115,2.115
+gmotion special_s=1
+gcheck special_s=0

@@ -51,9 +51,19 @@ pub const GROUND_KIT_FILES: [(i32, &str, &str); 5] = [
     (17, include_str!("../kits/generated/zelda.gkit"), include_str!("../kits/generated/zelda.gatk")),
 ];
 
-/// A built-in kit's ground lines by fighter kind, or none.
+/// The built-in kits' plain ground specials (TAIGA-1-US-6), by fighter kind: `gbox`, `groot`, `gmotion` and `gcheck` lines for
+/// `special_n` .. `special_lw`, straight from the cast's specials capture (SSBU Reversing Agent `.lab/dtm/US-6/capture_kit.py`:
+/// each special tapped from standing on the box lane, 13.0.5). Kirby's Hammer Flip, Fox's Reflector; Mario's Cape only holds (set
+/// knockback: `BoxData::holds`) and Peach has no plain one. On the SD card a kit file carries its own.
+pub const SPECIAL_KIT_FILES: [(i32, &str); 2] = [
+    (6, include_str!("../kits/generated/kirby.gspk")),
+    (7, include_str!("../kits/generated/fox.gspk")),
+];
+
+/// A built-in kit's ground lines by fighter kind, its plain specials' included, or none.
 pub fn ground_kit_file(kind: i32) -> String {
-    GROUND_KIT_FILES.iter().find(|(k, _, _)| *k == kind).map_or(String::new(), |(_, g, a)| format!("{g}{a}"))
+    let specials = SPECIAL_KIT_FILES.iter().find(|(k, _)| *k == kind).map_or("", |(_, s)| *s);
+    GROUND_KIT_FILES.iter().find(|(k, _, _)| *k == kind).map_or(String::new(), |(_, g, a)| format!("{g}{a}{specials}"))
 }
 
 /// The cast's generated kit files on the SD card, `<fighter kind>.kit`, `jostle` lines included (SSBU Reversing Agent
