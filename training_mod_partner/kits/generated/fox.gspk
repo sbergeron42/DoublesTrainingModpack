@@ -3,3 +3,45 @@ gbox special_lw f=3 mf=2 id=0 x=0 y=7.02 to=0,0 z=0,0 r=7.5 dmg=2 ang=10 kbg=32 
 gbox special_lw f=3 mf=2 id=1 x=0 y=7.02 to=0,0 z=0,0 r=7.5 dmg=2 ang=24 kbg=45 fkb=0 bkb=66 send=pos sit=0x2
 gmotion special_lw=0
 gcheck special_lw=0
+
+# fox's movement ground specials (TAIGA-1-US-7), from the capture sweep sp1 (13.0.5, box lane), SSBU Reversing Agent .lab/dtm/US-7/move_kit.py
+gbox special_hi f=20 mf=19 id=0 x=0 y=8.64 to=0,0 z=0,0 r=8 dmg=1.8 ang=105 kbg=20 fkb=0 bkb=20 send=pos sit=0x3
+gbox special_hi f=22 mf=21 id=0 x=0 y=8.64 to=0,0 z=0,0 r=8 dmg=1.8 ang=105 kbg=20 fkb=0 bkb=20 send=pos sit=0x3
+gbox special_hi f=24 mf=23 id=0 x=0 y=8.64 to=0,0 z=0,0 r=8 dmg=1.8 ang=105 kbg=20 fkb=0 bkb=20 send=pos sit=0x3
+gbox special_hi f=26 mf=25 id=0 x=0 y=8.64 to=0,0 z=0,0 r=8 dmg=1.8 ang=105 kbg=20 fkb=0 bkb=20 send=pos sit=0x3
+gbox special_hi f=28 mf=27 id=0 x=0 y=8.64 to=0,0 z=0,0 r=8 dmg=1.8 ang=105 kbg=20 fkb=0 bkb=20 send=pos sit=0x3
+gbox special_hi f=30 mf=29 id=0 x=0 y=8.64 to=0,0 z=0,0 r=8 dmg=1.8 ang=105 kbg=20 fkb=0 bkb=20 send=pos sit=0x3
+gbox special_hi f=32 mf=31 id=0 x=0 y=8.64 to=0,0 z=0,0 r=8 dmg=1.8 ang=105 kbg=20 fkb=0 bkb=20 send=pos sit=0x3
+gbox special_hi f=43 mf=0 id=0 x=3.497 y=5.612 to=0,0 z=-0.567,-0.567 r=7.2 dmg=16 ang=60 kbg=60 fkb=0 bkb=70 send=forward sit=0x3
+gbox special_hi f=44 mf=1 id=0 x=3.483 y=5.743 to=0,0 z=-0.008,-0.008 r=7.2 dmg=16 ang=60 kbg=60 fkb=0 bkb=70 send=forward sit=0x3
+gbox special_hi f=45 mf=2 id=0 x=3.483 y=5.649 to=0,0 z=-0.413,-0.413 r=7.2 dmg=16 ang=60 kbg=60 fkb=0 bkb=70 send=forward sit=0x3
+gbox special_hi f=46 mf=3 id=0 x=3.473 y=5.619 to=0,0 z=-0.895,-0.895 r=7.2 dmg=16 ang=60 kbg=60 fkb=0 bkb=70 send=forward sit=0x3
+gbox special_hi f=47 mf=4 id=0 x=3.498 y=5.581 to=0,0 z=-0.57,-0.57 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=48 mf=5 id=0 x=3.481 y=5.378 to=0,0 z=0.124,0.124 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=49 mf=6 id=0 x=3.469 y=5.753 to=0,0 z=0.021,0.021 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=50 mf=7 id=0 x=3.488 y=5.415 to=0,0 z=-0.052,-0.052 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=51 mf=8 id=0 x=3.501 y=5.328 to=0,0 z=-0.348,-0.348 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=52 mf=9 id=0 x=3.465 y=5.007 to=0,0 z=-0.771,-0.771 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=53 mf=10 id=0 x=3.502 y=5.466 to=0,0 z=-0.405,-0.405 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=54 mf=11 id=0 x=3.472 y=5.692 to=0,0 z=0.135,0.135 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=55 mf=12 id=0 x=3.423 y=5.878 to=0,0 z=0.415,0.415 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=56 mf=13 id=0 x=3.344 y=5.92 to=0,0 z=0.696,0.696 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=57 mf=14 id=0 x=3.368 y=5.712 to=0,0 z=0.648,0.648 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=58 mf=15 id=0 x=3.377 y=5.619 to=0,0 z=0.577,0.577 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=59 mf=16 id=0 x=3.415 y=5.439 to=0,0 z=0.406,0.406 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=60 mf=17 id=0 x=3.44 y=5.577 to=0,0 z=0.182,0.182 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=61 mf=18 id=0 x=3.447 y=5.33 to=0,0 z=0.165,0.165 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=62 mf=19 id=0 x=3.464 y=5.331 to=0,0 z=0.051,0.051 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=63 mf=20 id=0 x=3.477 y=5.364 to=0,0 z=-0.052,-0.052 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=64 mf=21 id=0 x=3.492 y=5.383 to=0,0 z=-0.209,-0.209 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=65 mf=22 id=0 x=3.499 y=5.438 to=0,0 z=-0.311,-0.311 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=66 mf=23 id=0 x=3.502 y=5.489 to=0,0 z=-0.38,-0.38 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=67 mf=24 id=0 x=3.503 y=5.528 to=0,0 z=-0.43,-0.43 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=68 mf=25 id=0 x=3.502 y=5.557 to=0,0 z=-0.469,-0.469 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=69 mf=26 id=0 x=3.501 y=5.578 to=0,0 z=-0.502,-0.502 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=70 mf=27 id=0 x=3.5 y=5.59 to=0,0 z=-0.523,-0.523 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=71 mf=28 id=0 x=3.498 y=5.601 to=0,0 z=-0.544,-0.544 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+gbox special_hi f=72 mf=29 id=0 x=3.497 y=5.609 to=0,0 z=-0.56,-0.56 r=5 dmg=10 ang=60 kbg=50 fkb=0 bkb=85 send=forward sit=0x3
+groot special_hi up=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,3.8,7.6,11.4,15.2,19,22.8,26.5,30.1,33.6,37,40.3,43.5,46.6,49.6,52.5,55.3,58,60.6,63.1,65.5,67.8,70,72.1,74.1,76,77.8,79.5,81.1,82.6,84 along=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+gmotion special_hi=1
+gcheck special_hi=0

@@ -101,6 +101,10 @@ const GRAB: Buttons = Buttons::from_bits_truncate(Buttons::FLICK_JUMP.bits() | B
 const STAND_TURN_STICK: i8 = 60;
 /// A grab return's hold ends if it hasn't thrown by then (`ground_frame`).
 const GRAB_HOLD_MAX: u32 = 90;
+/// A command grab special's catch to its throw's launch, at most (TAIGA-1-US-7): Falcon Dive holds about 20 frames before the throw.
+const COMMAND_GRAB_MAX: u32 = 150;
+/// Frames after a command grab's throw hit to wait for its launch to read (`sent_x`) before scoring without it.
+const COMMAND_THROW_READ: u32 = 20;
 // Held through the jump squat, for a full hop: its jump_squat_frame + 3 (6 for the 3 of every fighter but one), at least
 // JUMP_HOLD_FRAMES. Kazuya's squat is 6: let go after 6 frames, he short hops (Switch 1, 2026-11-17).
 const JUMP_HOLD_FRAMES: u32 = 6;
@@ -564,6 +568,9 @@ struct Rep {
     // A grab return (`GroundMove::Grab`, `DashGrab`): the frame the partner first held the target, and the way the throw sent it in
     // world x (+1 / -1, from the throw's motion and the partner's facing; 0 before a throw).
     grabbed: Option<u32>,
+    // A command grab special (TAIGA-1-US-7: Falcon Dive, Flame Choke ...): the frame the target was first held by it
+    // (`is_held_target`). Its launch is a throw that comes after the catch's boxes, so the rep waits for it (`ground_frame`).
+    target_held: Option<u32>,
     throw_dir: i8,
     // Where you were from the partner as the throw started (+1 / -1): the way a throw toward you goes. The target's place at the
     // rep's end can't tell: a strong throw (Bowser's, Wario's) carries it past you (PC lane gc1, 2026-11-24: 28 of Bowser's 48
@@ -752,6 +759,7 @@ impl Rep {
             attack_stopped: 0,
             ground_last_mf: -1.0,
             grabbed: None,
+            target_held: None,
             throw_dir: 0,
             throw_toward: 0,
             string_pressed: 0,
@@ -2008,6 +2016,9 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
     r.target_grounded = StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND;
     if r.target_grounded && r.launch_final.is_some() && r.target_landed_at.is_none() {
         r.target_landed_at = Some(now);
+    }
+    if r.attack_frame.is_some() && r.target_held.is_none() && is_held_target(StatusModule::status_kind(boma)) {
+        r.target_held = Some(now);
     }
     let energy = KineticModule::get_energy(boma, *FIGHTER_KINETIC_ENERGY_ID_DAMAGE) as *mut app::KineticEnergy;
     let (launch_x, launch_y) = (KineticEnergy::get_speed_x(energy), KineticEnergy::get_speed_y(energy));
@@ -4822,6 +4833,21 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     if r.attack_seen.is_some() && r.hit.is_none() && (*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status) {
         r.ground_motion = MotionModule::motion_kind(boma);
     }
+    // A command grab special that caught the target (TAIGA-1-US-7): its launch is the throw after the catch, past its boxes. Wait
+    // for the throw's hit and the launch it sets (`sent_x`), up to `COMMAND_GRAB_MAX` frames from the catch.
+    if special {
+        if let Some(held) = r.target_held {
+            let read = r.hit.map_or(false, |(f, _)| r.sent_x.is_some() || now > f + COMMAND_THROW_READ);
+            partner::publish(MappedInputs::empty(), None);
+            if read {
+                return Some(outcome(r));
+            }
+            if now.wrapping_sub(held) > COMMAND_GRAB_MAX {
+                return if r.hit.is_some() { Some(outcome(r)) } else { end(r, "no_throw", "Caught, no launch") };
+            }
+            return None;
+        }
+    }
     // The jab string's parts can each start a frame or two after the plan has them (`jab_string_press`'s taps): a little slack.
     let slack = if hit.string { JAB_STRING_SLACK } else { 0 };
     if on > press_on + last_box + ATTACK_DONE_AFTER + r.attack_stopped + slack {
@@ -4967,6 +4993,23 @@ fn jab_string_press(boma: *mut BattleObjectModuleAccessor, r: &mut Rep) -> bool 
 
 fn is_catching(status: i32) -> bool {
     status == *FIGHTER_STATUS_KIND_CATCH || status == *FIGHTER_STATUS_KIND_CATCH_DASH || status == *FIGHTER_STATUS_KIND_CATCH_TURN
+}
+
+/// The target held by a command grab special (TAIGA-1-US-7): the status its CATCH boxes put it in (Falcon Dive's CLUNG_CAPTAIN,
+/// Bowser's Flying Slam's KOOPA_DIVED, Flame Choke's CATCHED_GANON and its air forms, Dark Dive's CLUNG_GANON) or a grab's.
+fn is_held_target(status: i32) -> bool {
+    [
+        *FIGHTER_STATUS_KIND_CLUNG_CAPTAIN,
+        *FIGHTER_STATUS_KIND_KOOPA_DIVED,
+        *FIGHTER_STATUS_KIND_CATCHED_GANON,
+        *FIGHTER_STATUS_KIND_CATCHED_AIR_GANON,
+        *FIGHTER_STATUS_KIND_CATCHED_AIR_FALL_GANON,
+        *FIGHTER_STATUS_KIND_CLUNG_GANON,
+        *FIGHTER_STATUS_KIND_CAPTURE_PULLED,
+        *FIGHTER_STATUS_KIND_CAPTURE_WAIT,
+        *FIGHTER_STATUS_KIND_CAPTURE_DAMAGE,
+    ]
+    .contains(&status)
 }
 
 fn is_holding(status: i32) -> bool {

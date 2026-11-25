@@ -54,8 +54,10 @@ pub const GROUND_KIT_FILES: [(i32, &str, &str); 5] = [
 /// The built-in kits' plain ground specials (TAIGA-1-US-6), by fighter kind: `gbox`, `groot`, `gmotion` and `gcheck` lines for
 /// `special_n` .. `special_lw`, straight from the cast's specials capture (SSBU Reversing Agent `.lab/dtm/US-6/capture_kit.py`:
 /// each special tapped from standing on the box lane, 13.0.5). Kirby's Hammer Flip, Fox's Reflector; Mario's Cape only holds (set
-/// knockback: `BoxData::holds`) and Peach has no plain one. On the SD card a kit file carries its own.
-pub const SPECIAL_KIT_FILES: [(i32, &str); 2] = [
+/// knockback: `BoxData::holds`) and Peach has no plain one. Since TAIGA-1-US-7 the movement specials from the same capture (`.lab/dtm/US-7/move_kit.py`):
+/// Mario's Super Jump Punch, Fox's Fire Fox. On the SD card a kit file carries its own.
+pub const SPECIAL_KIT_FILES: [(i32, &str); 3] = [
+    (0, include_str!("../kits/generated/mario.gspk")),
     (6, include_str!("../kits/generated/kirby.gspk")),
     (7, include_str!("../kits/generated/fox.gspk")),
 ];
