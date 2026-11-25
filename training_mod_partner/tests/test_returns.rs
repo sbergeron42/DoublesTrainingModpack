@@ -138,6 +138,32 @@ fn the_reach_map_plans_the_same_as_trying_every_attack() {
     println!("{compared} plans compared");
 }
 
+/// A plan made in the air and tried again as it is (`check_plan`, DTM #12) gives that plan back, hit, margin and checks included:
+/// what the air replan keeps when a plan is still sure.
+#[test]
+fn a_plan_tried_again_as_it_is_gives_the_same_plan() {
+    use training_mod_partner::plan::{check_plan, plan_costed, Cost, Jumps, Kit};
+    let flights = load();
+    let mut compared = 0;
+    for allow in [Jumps::Auto, Jumps::Full, Jumps::Double] {
+        let kit = Kit { allow, ..ZELDA_KIT };
+        for ahead in [38.0, 78.0] {
+            for fl in &flights {
+                let start =
+                    Partner::Airborne { x: fl.falcon_x + ahead, vx: -0.4, airborne: 6, base_y: 0.01, stick_now: 0, attacking_since: None, double_from: 6, double_near: 0 };
+                let Some(made) = plan_costed(&kit, start, -1.0, &fl.target(), 1, &mut Cost::default()).filter(|p| p.miss.is_none()) else {
+                    continue;
+                };
+                let again = check_plan(&kit, start, -1.0, &fl.target(), 1, &made.plan, &mut Cost::default());
+                assert_eq!(again, Some(made), "{allow:?} {ahead} ahead, {:.1}%", fl.damage);
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 0);
+    println!("{compared} plans tried again");
+}
+
 /// For the moves whose wanted boxes are only some of them (the sweet spots, the neutral air's last hit, the down air's meteor), the
 /// shortcut also skips attacks only the other boxes reach: it still finds the same plan as trying every attack in full, and no plan
 /// where that finds none. Only the reason given for no plan may differ.
