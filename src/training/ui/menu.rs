@@ -205,9 +205,8 @@ unsafe fn draw_title(app: &App, root_pane: &Pane) {
         };
         format!("P{} \u{b7} {}", app.edit_cpu + 2, profile)
     } else if let Some(group) = app.group_title() {
-        // A group's page: the tab and the group, as "Partner · Grab & Throw"
-        let tab = app.tabs.state.selected().and_then(|i| app.tabs.items.get(i)).map_or("", |t| t.title);
-        format!("{tab} \u{b7} {group}")
+        // A group's page: its name (the tab's name shows in the tab bar; both together overrun the title box)
+        group.to_string()
     } else {
         "Modpack Menu".to_string()
     };
