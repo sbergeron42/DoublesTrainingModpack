@@ -5068,8 +5068,11 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
             -1 => " facing away",
             _ => "",
         };
+        // The grab as the notice tells it: "Pivot grab", not the kit's "pivot_grab" (the user, 2026-11-25, TAIGA-1-US-9).
+        let title = ground_move_title(hit.mv);
+        let named = format!("{}{}", title[..1].to_uppercase(), &title[1..]);
         return match r.grabbed {
-            _ if wrong => ("wrong_move", format!("Wrong move: status {} came out, not the {}", r.ground_status, hit.mv.name())),
+            _ if wrong => ("wrong_move", format!("Wrong move: status {} came out, not the {}", r.ground_status, title)),
             None if r.hit.is_some() => ("wrong_hitbox", "Hit, not grabbed".to_string()),
             None => ("out_of_reach", "Missed: the grab didn't take".to_string()),
             Some(_) if r.grab_want != 0 && r.grab_faced != r.grab_want => {
@@ -5078,7 +5081,7 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
             Some(_) if r.throw_dir == 0 => ("no_throw", "Grabbed, no throw".to_string()),
             Some(_) => {
                 if r.throw_dir == r.throw_toward {
-                    ("hit", format!("{}{facing}, thrown toward you{}", hit.mv.name(), reacted))
+                    ("hit", format!("{named}{facing}, thrown toward you{}", reacted))
                 } else {
                     ("wrong_way", "Thrown away from you".to_string())
                 }
