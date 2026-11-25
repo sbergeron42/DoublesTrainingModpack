@@ -30,6 +30,8 @@ pub mod combo;
 pub mod crouch;
 pub mod directional_influence;
 pub mod frame_counter;
+#[cfg(feature = "jostle_probe")]
+pub mod jostle_probe;
 pub mod ledge;
 pub mod partner;
 pub mod sdi;
@@ -114,6 +116,8 @@ pub unsafe fn handle_get_command_flag_cat(
     // This single FFI call replaces hundreds of downstream FFI calls.
     if category == FIGHTER_PAD_COMMAND_CATEGORY1 {
         refresh_is_training_mode();
+        #[cfg(feature = "jostle_probe")]
+        jostle_probe::on_fighter(module_accessor);
         // this must be run even outside of training mode
         // because otherwise it won't reset the shield_damage_mul
         // back to "normal" once you leave training mode.
