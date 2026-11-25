@@ -2293,12 +2293,62 @@ fn far_gap(px: f32, py: f32, reach: f32, target: &Target, ti: usize, bounds: &[O
     }
 }
 
+/// The rises `reach_map` tries (`rises`: none, and each of the kit's), sorted, for the aerial's own and each double jump's
+/// (forward, back). Made once a plan.
+struct SortedRises {
+    aerial: Vec<f32>,
+    double: [Vec<f32>; 2],
+}
+
+impl SortedRises {
+    fn new(kit: &Kit) -> SortedRises {
+        let sorted = |t: &[f32]| {
+            let mut v: Vec<f32> = core::iter::once(0.0).chain(t.iter().copied()).collect();
+            v.sort_by(f32::total_cmp);
+            v.dedup_by(|a, b| a.to_bits() == b.to_bits());
+            v
+        };
+        SortedRises {
+            aerial: sorted(kit.aerial_rise),
+            double: [sorted(DoubleAnim::pick(kit.double_anim.root, false)), sorted(DoubleAnim::pick(kit.double_anim.root, true))],
+        }
+    }
+
+    /// `rises(kit)`, sorted, with no rise first among them.
+    fn of(&self, kit: &Kit) -> &[f32] {
+        if kit.double_shown > 0 {
+            &self.double[kit.double_back as usize]
+        } else {
+            &self.aerial
+        }
+    }
+}
+
+/// The rise in `sorted` (ascending) that makes `g(r)` nearest 0, for a `g` that never falls as r grows: where a gap grows with
+/// how far it is from 0, the rise with the least gap (DTM #12: the reach map tried every rise, 40% of a plan's time).
+fn nearest_rise(sorted: &[f32], g: impl Fn(f32) -> f32) -> f32 {
+    let i = sorted.partition_point(|&r| g(r) < 0.0);
+    match (i.checked_sub(1).map(|j| sorted[j]), sorted.get(i).copied()) {
+        (Some(a), Some(b)) => {
+            if g(a).abs() <= g(b).abs() {
+                a
+            } else {
+                b
+            }
+        }
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => 0.0,
+    }
+}
+
 fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path_offset: u32, target: &Target, bounds: &[Option<Bound>],
-             out: &mut Vec<f32>) {
+             sorted: &SortedRises, out: &mut Vec<f32>) {
     out.clear();
     // An aerial its root moves can be up to `root_reach` from the path: nearer by as much at most.
     let root_reach = kit.attack.root_reach();
     let rises = rises(kit);
+    let sorted = sorted.of(kit);
     for n in path_from..=kit.hop.len() as u32 {
         let ti = (path_offset + (n - path_from)) as usize - 1;
         if ti >= target.path.len() || target.lands.map_or(false, |l| ti + LAND_MARGIN >= l) {
@@ -2307,8 +2357,19 @@ fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path
         }
         let (px, py) = path[(n - path_from) as usize];
         // Under an aerial the partner may be higher (`Kit::aerial_rise`): the map is never more than the real gap either way.
-        let far = far_gap(px, py, boxes.reach, target, ti, bounds);
-        let far = rises.iter().fold(far, |g, &r| g.min(far_gap(px, py + r, boxes.reach, target, ti, bounds)));
+        let far = match (target.shapes.get(ti), bounds.get(ti).copied().flatten()) {
+            // Against the circle around its real hurtboxes (`far_gap`) the gap only grows with how far the partner's height is
+            // from the circle's: one rise, the nearest, gives the least, the same number as trying every one.
+            (Some(Some(shape)), Some((_, cy, _))) if !shape.is_empty() => {
+                let ty = target.path[ti].1;
+                let r = nearest_rise(sorted, |r| py + r - ty - cy);
+                far_gap(px, py + r, boxes.reach, target, ti, bounds)
+            }
+            _ => {
+                let far = far_gap(px, py, boxes.reach, target, ti, bounds);
+                rises.iter().fold(far, |g, &r| g.min(far_gap(px, py + r, boxes.reach, target, ti, bounds)))
+            }
+        };
         out.push(far - root_reach);
     }
 }
@@ -2743,13 +2804,13 @@ fn us_since(t: std::time::Instant) -> u32 {
 /// Plans the return. `earliest` is the first offset an input may be applied on (the reaction rule). `lr` is the partner's
 /// facing.
 pub fn plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, 0, 0, None, &mut Cost::default())
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, 0, 0, None, &mut Cost::default(), None)
 }
 
 /// `plan` with the first input on offset `on` and no later: the jump then, or a run starting then. From the ground only (in the
 /// air there's no jump to time). Whether going now still reaches, which before the target's DI shows is asked of each DI's flight.
 pub fn plan_on(kit: &Kit, partner: Partner, lr: f32, target: &Target, on: u32, cost: &mut Cost) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, on, 0, false, 0, 0, None, cost)
+    plan_with(kit, partner, lr, target, on, 0, false, 0, 0, None, cost, None)
 }
 
 /// One part of a plan's search. Each is only tried while none before it reached, or only thinly (`steps` gives them in order), so a plan can be made one
@@ -2817,7 +2878,7 @@ pub fn steps(kit: &Kit, partner: Partner) -> Vec<Step> {
 
 /// `plan` for one of its steps alone, adding where its time went to `cost`. A step that doesn't reach still says why, as `plan` does.
 pub fn plan_step(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, step: Step, cost: &mut Cost) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, 0, 0, Some(&[step]), cost)
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, 0, 0, Some(&[step]), cost, None)
 }
 
 /// The steps every plan tries first: jumping from where it is, with or without a fast fall, a run first, a slingshot. A fast fall
@@ -2840,33 +2901,59 @@ pub const EXTRA_STEPS: [Step; 0] = [];
 /// `not_before` to `AFTER_WAIT` frames later.
 pub fn plan_steps_after(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, not_before: u32, only: &[Step],
                         cost: &mut Cost) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, MAX_WAIT + not_before, false, not_before, 0, Some(only), cost)
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT + not_before, false, not_before, 0, Some(only), cost, None)
 }
 
 /// `plan_steps_after`'s run, its stick from offset `start` exactly: one run start for every DI (the early whole return).
 pub fn plan_run_at(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, not_before: u32, start: u32, cost: &mut Cost)
                    -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, MAX_WAIT + not_before, false, not_before, start, Some(&[Step::Run]), cost)
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT + not_before, false, not_before, start, Some(&[Step::Run]), cost, None)
 }
 
 pub fn plan_steps(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, only: &[Step], cost: &mut Cost) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, 0, 0, Some(only), cost)
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, 0, 0, Some(only), cost, None)
 }
 
 /// `plan`, adding where its time went to `cost`.
 pub fn plan_costed(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, cost: &mut Cost) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, 0, 0, None, cost)
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, false, 0, 0, None, cost, None)
 }
+
+/// One plan made before, tried again as it is from where the partner is now: the same stick, double jump, fast fall and attack (in
+/// the air, where those are airborne frames). The answer is that plan's hit and margin, or its miss; None where it can't be made
+/// from here any more. Planning again in the air every frame cost up to 13.5 ms a frame on the Switch; a plan still on course
+/// needs one arc and one attack (DTM #12).
+pub fn check_plan(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, plan: &Plan, cost: &mut Cost) -> Option<Planned> {
+    plan_with(kit, partner, lr, target, earliest, 0, true, 0, 0, None, cost, Some(plan))
+}
+
+std::thread_local! {
+    static DEADLINE: core::cell::Cell<Option<std::time::Instant>> = const { core::cell::Cell::new(None) };
+    static CUT: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// A time the plans made from now on stop at, keeping what they found by then (`None`: no limit). On the Switch a whole plan took
+/// up to 98 ms in one frame (DTM #12): with a budget, no frame can.
+pub fn set_deadline(at: Option<std::time::Instant>) {
+    DEADLINE.with(|d| d.set(at));
+    CUT.with(|c| c.set(false));
+}
+
+/// Whether a plan stopped at the deadline since `set_deadline`.
+pub fn was_cut() -> bool {
+    CUT.with(|c| c.get())
+}
+
 
 /// `plan` without the reach map's shortcut: every attack is tried in full. The same plan, slower; for tests to check that by.
 #[doc(hidden)]
 pub fn plan_exhaustive(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32) -> Option<Planned> {
-    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, true, 0, 0, None, &mut Cost::default())
+    plan_with(kit, partner, lr, target, earliest, MAX_WAIT, true, 0, 0, None, &mut Cost::default(), None)
 }
 
 /// `wait`: how many frames past `earliest` a jump from the ground may come (`MAX_WAIT`, or 0 to go on `earliest`).
 fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, wait: u32, exhaustive: bool, not_before: u32, run_start: u32, only: Option<&[Step]>,
-             cost: &mut Cost) -> Option<Planned> {
+             cost: &mut Cost, fixed: Option<&Plan>) -> Option<Planned> {
     let started = std::time::Instant::now();
     let lands = target.lands;
     // Switch 2, 2026-11-10: 95% of exchanges' slowest plan took 2.2 ms with the short hop and double jump passes, most of it trying
@@ -2874,6 +2961,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
     let mut reach = Vec::new();
     let mut push = Vec::new();
     let boxes = Boxes::new(kit);
+    let sorted_rises = SortedRises::new(kit);
     let bounds: Vec<Option<Bound>> = target.shapes.iter().map(|s| s.as_deref().map(bound)).collect();
     let earliest = earliest.max(1);
     let last_attack = kit.hop.len() as u32;
@@ -2926,8 +3014,10 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
     // Enough to stop looking: a chosen hit's needs `CHOSEN_ENOUGH`.
     let enough = |b: &Plan| !chosen_hit || b.margin >= CHOSEN_ENOUGH;
     let margin_cap = if chosen_hit { f32::MAX } else { WANTED_MARGIN };
+    let deadline = DEADLINE.with(|d| d.get());
+    let fixed_attack = fixed.map_or(0, |f| f.attack_on);
     cost.setup_us += us_since(started);
-    for (i, &step) in list.iter().enumerate() {
+    'search: for (i, &step) in list.iter().enumerate() {
     // A later step is only tried while nothing before it reaches, or only thinly (`THIN_MARGIN`): for a thin plan, only while the
     // search has made fewer than `THIN_ARCS` arcs.
     // A double jump is tried all the same, and a short hop's fast falls: they can hit sooner than the plain jump that reached
@@ -3030,6 +3120,9 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
             _ => (x, vx),
         };
         for &stick in STICKS.iter() {
+            if fixed.map_or(false, |f| f.stick != stick) {
+                continue;
+            }
             // With the stick held along the run through the jump, it leaves the ground faster and steers from the first frame.
             let hold = sling == 0 && run > 0 && stick as f32 == lr;
             let (arc_x, arc_vx) = if sling > 0 {
@@ -3051,6 +3144,9 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
             let ff_here = ff_on && (!grounded || run > 0 || sling > 0 || jump_on <= earliest + FF_WAIT);
             for (short, base, frames) in variants.iter().cloned() {
             for double_on in frames {
+            if fixed.map_or(false, |f| f.double_on != double_on || f.short != short) {
+                continue;
+            }
             // A later double jump can only attack later: once its first attack would come after the target has landed, or after a
             // robust, deep plan already hits, no later one can do better.
             if double_on > 0 {
@@ -3076,6 +3172,15 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                 falls.insert(0, 0);
             }
             for fast_fall_on in falls {
+            if fixed.map_or(false, |f| f.fast_fall_on != fast_fall_on) {
+                continue;
+            }
+            // Past the frame's time budget (`set_deadline`), stop: what was found so far is the answer (DTM #12).
+            if deadline.map_or(false, |t| std::time::Instant::now() >= t) {
+                CUT.with(|c| c.set(true));
+                cost.us[pi] += us_since(pass_started);
+                break 'search;
+            }
             if fast_fall_on > 0 {
                 with_fast_fall(kit, jumped, fast_fall_on, &mut heights);
             }
@@ -3113,9 +3218,14 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
             arcs_here += 1;
             push_before(kit, lr, &path, from, path_offset, double_on, target, &mut push);
             if !exhaustive {
-                reach_map(kit, &boxes, &path, from, path_offset, target, &bounds, &mut reach);
+                reach_map(kit, &boxes, &path, from, path_offset, target, &bounds, &sorted_rises, &mut reach);
             }
-            for attack_on in attack_from.max(from).max(kit.first_attack)..=kit.hop.len() as u32 {
+            // A plan tried again (`check_plan`): its attack alone.
+            let (attack_lo, attack_hi) = match fixed_attack {
+                0 => (attack_from.max(from).max(kit.first_attack), kit.hop.len() as u32),
+                a => (a.max(attack_from.max(from).max(kit.first_attack)), a.min(kit.hop.len() as u32)),
+            };
+            for attack_on in attack_lo..=attack_hi {
                 if first_box_on(attack_on) > horizon && earliest_window != u32::MAX {
                     break; // this attack and every later one come out after the target has landed
                 }

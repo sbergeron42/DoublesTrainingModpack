@@ -46,6 +46,7 @@ use once_cell::sync::Lazy;
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
+use training_mod_partner::plan::{check_plan, set_deadline, was_cut};
 use training_mod_partner::plan::{plan_run_at, MAX_RUN, FastFall, 
     extend_fall, fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, Hold, Step, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
@@ -136,6 +137,9 @@ const JAB_STRING_SLACK: u32 = 8;
 const MAX_FRAMES: u32 = 420;
 // At The Hit, a plan that says no is tried again this many frames later: the partner's AI may have moved it into reach.
 const PLAN_EVERY: u32 = 3;
+/// The most a frame spends planning (DTM #12): past it a search stops with what it found, and goes on the next frame. On the Switch a
+/// whole plan took up to 98 ms in one frame, and the game's own work needs most of a 16.7 ms frame.
+const PLAN_BUDGET: core::time::Duration = core::time::Duration::from_micros(6000);
 // The stick that turns it around: a harder one starts a dash (Switch: 127 did, 60 didn't, from standing and from a walk).
 const TURN_STICK: i8 = 60;
 /// A turn before a drop (2026-11-24, PC lane capture pt1, Captain Falcon, KIT_PLATFORM items 488-492): the stick back under the
@@ -544,6 +548,14 @@ struct Rep {
     fan_checks: u32,
     fan_last: [u8; 9],
     fan_decided: bool,
+    /// The DI flight `check_going_now` (`drop_going_now`) last failed on: tried first the next frame (DTM #12). `usize::MAX`: none.
+    fan_hard: usize,
+    /// Air plans kept as they were (`check_plan`), and searches stopped at `PLAN_BUDGET`, this rep (DTM #12).
+    kept_in_air: u32,
+    plan_cuts: u32,
+    /// Where At The Hit's moves start next time: past the move a stopped search was on (DTM #12).
+    move_from: usize,
+    drop_hard: usize,
     early: Option<u32>,
     fan_us: u32,
     fan_plan_us: u32,
@@ -740,6 +752,11 @@ impl Rep {
             fan_checks: 0,
             fan_last: [b'-'; 9],
             fan_decided: false,
+            fan_hard: usize::MAX,
+            kept_in_air: 0,
+            plan_cuts: 0,
+            move_from: 0,
+            drop_hard: usize::MAX,
             early: None,
             fan_us: 0,
             fan_plan_us: 0,
@@ -1969,6 +1986,8 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
         r.fan_last = [b'-'; 9];
         r.hitlag_end = None;
         r.fan_decided = false;
+        r.fan_hard = usize::MAX;
+        r.drop_hard = usize::MAX;
         r.early = None;
         r.target_was_launched = false;
         r.target_landed_at = None;
@@ -2519,6 +2538,11 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         vec![(&PLAIN_STEPS[..], r.kit().fast_fall), (&EXTRA_STEPS[..], r.kit().fast_fall)]
     };
     let last_pass = passes.len() - 1;
+    // This frame's time budget (DTM #12). A search past it stops; with nothing landing, planning goes on the next frame from the
+    // move after the one it stopped on, so every move gets its turn.
+    set_deadline(Some(timer + PLAN_BUDGET));
+    let mut cut_at: Option<usize> = None;
+    let move_from = r.move_from % usable.len().max(1);
     'passes: for (pass_n, (pass, ff_mode)) in passes.into_iter().enumerate() {
     // The double jumps' pass (`EXTRA_STEPS`) is the last.
     let pass_i = if pass_n == last_pass { 1 } else { 0 };
@@ -2526,7 +2550,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         break;
     }
     extra_whole = pass_i == 1;
-    for (i, (hit, turns)) in usable.iter().enumerate().filter_map(|(i, u)| u.map(|u| (i, u))).filter(|_| forced.is_none()) {
+    for (i, (hit, turns)) in (0..usable.len()).map(|j| (j + move_from) % usable.len()).filter_map(|i| usable[i].map(|u| (i, u))).filter(|_| forced.is_none()) {
         if pass_i == 1 && cost.arcs.iter().sum::<u32>() >= FRAME_ARCS {
             extra_whole = false;
             break 'passes;
@@ -2614,10 +2638,22 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         if first_try.is_none() {
             first_try = Some((hit, best));
         }
+        if was_cut() {
+            cut_at = Some(i);
+            break 'passes;
+        }
     }
     if choice_mode && so_far.iter().any(|p| lands(p).map_or(false, |m| m >= THIN_MARGIN)) {
         break 'passes;
     }
+    }
+    set_deadline(None);
+    let cut = cut_at.is_some();
+    if let Some(i) = cut_at {
+        r.plan_cuts += 1;
+        r.move_from = i + 1;
+    } else {
+        r.move_from = 0;
     }
     // With a hit choice: every option planned, the best margin taken (`any_of` puts each chosen hit in both facings).
     if choice_mode && chosen.is_none() {
@@ -2629,7 +2665,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             }
         }
     }
-    if extra_whole && so_far.iter().all(|p| lands(p).is_none()) {
+    if extra_whole && !cut && so_far.iter().all(|p| lands(p).is_none()) {
         r.extra_found_none = true;
     }
     // None landed well: the first move that landed at all, else the first move's answer.
@@ -2801,7 +2837,8 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             r.refused = not_yet.and_then(|p| p.miss);
             r.first = not_yet.map(|p| (p.plan, p.miss));
             r.plan_miss = r.refused;
-            r.next_try = now + PLAN_EVERY;
+            // Stopped at the budget: the rest of the search the next frame.
+            r.next_try = now + if cut { 1 } else { PLAN_EVERY };
             r.busy_why = "plan";
             return Watched::Wait;
         }
@@ -3664,13 +3701,30 @@ fn drop_better(drop: &Option<Planned>, jump: &Option<Planned>) -> bool {
 /// Whole Drill before the DI shows: the drop from standing against every DI's flight (`check_going_now`'s fan), each reached with
 /// the wanted margin. The first DI's plan and the least margin.
 fn drop_going_now(r: &mut Rep, now: u32, x: f32, y: f32, lr: f32, hit: Hit) -> Option<(Plan, f32)> {
+    set_deadline(Some(Instant::now() + PLAN_BUDGET));
+    let got = drop_going_now_all(r, now, x, y, lr, hit);
+    if was_cut() {
+        r.plan_cuts += 1;
+    }
+    set_deadline(None);
+    got
+}
+
+fn drop_going_now_all(r: &mut Rep, now: u32, x: f32, y: f32, lr: f32, hit: Hit) -> Option<(Plan, f32)> {
     let start = Instant::now();
     r.set_hit(hit);
     let mut cost = NO_COST;
     let mut first: Option<Plan> = None;
     let mut least = f32::MAX;
     r.drop = true;
-    for k in 0..r.fan.len() {
+    // As `check_going_now`: the flight it last failed on first, the same answer (each flight's test stands alone).
+    let order: Vec<usize> = if r.drop_hard < r.fan.len() {
+        core::iter::once(r.drop_hard).chain((0..r.fan.len()).filter(|&k| k != r.drop_hard)).collect()
+    } else {
+        (0..r.fan.len()).collect()
+    };
+    let mut plans: [Option<Plan>; 9] = [None; 9];
+    for k in order {
         let planned = {
             let kit = r.kit();
             plan_steps(&kit, Partner::Standing { x, y }, lr, &r.fan_target(k, now), 1, &[Step::Full], &mut cost)
@@ -3678,14 +3732,19 @@ fn drop_going_now(r: &mut Rep, now: u32, x: f32, y: f32, lr: f32, hit: Hit) -> O
         match reaches(planned) {
             Some(p) if p.margin >= WANTED_MARGIN => {
                 least = least.min(p.margin);
-                first = first.or(Some(p));
+                if k < plans.len() {
+                    plans[k] = Some(p);
+                }
             }
             _ => {
-                first = None;
+                r.drop_hard = k;
+                least = f32::MAX;
+                plans = [None; 9];
                 break;
             }
         }
     }
+    first = plans.iter().flatten().next().copied();
     r.drop = false;
     r.fan_plan_us = r.fan_plan_us.max(us_since(start));
     first.map(|p| (p, least))
@@ -4076,9 +4135,27 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             }
         }
         let mut cost = NO_COST;
-        let replanned = {
+        // The plan under way first, as it is from here (DTM #12): planning again on every airborne frame cost up to 13.5 ms a frame on
+        // the Switch. Still a sure hit (robust, deep, the wanted margin), it stays, its timing worked out again; else a new search.
+        let still = r.plan.and_then(|p| {
             let kit = r.kit();
-            plan_costed(&kit, partner, lr, &r.target_from(now), 1, &mut cost)
+            check_plan(&kit, partner, lr, &r.target_from(now), 1, &p, &mut cost)
+        });
+        let replanned = match still.filter(|c| c.miss.is_none() && c.plan.robust && c.plan.deep && c.plan.margin >= WANTED_MARGIN) {
+            Some(c) => {
+                r.kept_in_air += 1;
+                Some(c)
+            }
+            None => {
+                set_deadline(Some(start + PLAN_BUDGET));
+                let kit = r.kit();
+                let p = plan_costed(&kit, partner, lr, &r.target_from(now), 1, &mut cost);
+                if was_cut() {
+                    r.plan_cuts += 1;
+                }
+                set_deadline(None);
+                p
+            }
         };
         // Only a plan that still lands replaces the one under way. A miss's closest try (often a double jump away) took over before,
         // and threw away a plan still on course: box, 2026-11-21, the Tipman A/B, every return in the air that missed (reps 1010,
@@ -4154,7 +4231,18 @@ fn fast_fall_flick(r: &mut Rep, shows_on: u32) -> i8 {
 /// DI's flight with the margin plans are wanted with, the same way (full or short hop, a run or not), which is all going commits to
 /// before the DI shows. If so, the no-DI plan, and it's decided (`early`). It stops at the first DI that fails. One quick plan a DI
 /// (`plan_on`: one jump frame), each frame until the DI shows.
+/// `check_going_now_all` within the frame's budget (DTM #12): a check stopped there that didn't pass waits for the next frame.
 fn check_going_now(r: &mut Rep, now: u32, from: Partner, lr: f32, hit: Hit) -> Option<Plan> {
+    set_deadline(Some(Instant::now() + PLAN_BUDGET));
+    let got = check_going_now_all(r, now, from, lr, hit);
+    if was_cut() {
+        r.plan_cuts += 1;
+    }
+    set_deadline(None);
+    got
+}
+
+fn check_going_now_all(r: &mut Rep, now: u32, from: Partner, lr: f32, hit: Hit) -> Option<Plan> {
     let start = Instant::now();
     r.set_hit(hit);
     r.fan_checks += 1;
@@ -4162,10 +4250,29 @@ fn check_going_now(r: &mut Rep, now: u32, from: Partner, lr: f32, hit: Hit) -> O
     let mut cost = NO_COST;
     let mut first: Option<Plan> = None;
     let mut all = true;
-    for k in 0..r.fan.len() {
+    // The flight that failed last frame first (DTM #12): one that fails alone (no plan, or too thin) fails the fan whatever the order,
+    // so the answer is the same, and a frame it fails again costs one plan instead of up to nine.
+    let hard = r.fan_hard;
+    let mut known: Option<(usize, Option<Planned>)> = None;
+    if hard < r.fan.len() {
         let planned = {
             let kit = r.kit();
-            plan_on(&kit, from, lr, &r.fan_target(k, now), 1, &mut cost)
+            plan_on(&kit, from, lr, &r.fan_target(hard, now), 1, &mut cost)
+        };
+        if !reaches(planned).map_or(false, |p| p.margin >= WANTED_MARGIN) {
+            r.fan_last[hard] = if reaches(planned).is_some() { b't' } else { b'n' };
+            r.fan_plan_us = r.fan_plan_us.max(us_since(start));
+            return None;
+        }
+        known = Some((hard, planned));
+    }
+    for k in 0..r.fan.len() {
+        let planned = match known {
+            Some((h, p)) if h == k => p,
+            _ => {
+                let kit = r.kit();
+                plan_on(&kit, from, lr, &r.fan_target(k, now), 1, &mut cost)
+            }
         };
         let got = reaches(planned);
         let same = match (first, got) {
@@ -4178,6 +4285,7 @@ fn check_going_now(r: &mut Rep, now: u32, from: Partner, lr: f32, hit: Hit) -> O
             None => b'n',
         };
         if r.fan_last[k] != b'y' {
+            r.fan_hard = k;
             all = false;
             break;
         }
@@ -4298,7 +4406,7 @@ pub fn detail() -> String {
          remembered={} predict_us={} plan_us={} replan_us={} cost_us={} cost_setup={} cost_outside={} cost_arcs={} cost_trials={} cost_skipped={} cost_checks={} \
          recost_us={} recost_arcs={} recost_trials={} recost_skipped={} recost_checks={} plan_tick={} replan_tick={} watch={} target_entry={} taken={} busy={} why={} decided_status={} \
          attacker_color={} from_air={} start_vx={:.4} tries={} turn={} held_at={} let_go_at={} status_at_hit={} move={} wanted={} moves={} \
-         fan_hit={} hitlag_read={} hitlag_end={} fan_checks={} fan_last={} early={} early_mode={} fan_us={} fan_plan_us={} fan_err20={:.3} fan_di={} \
+         fan_hit={} hitlag_read={} hitlag_end={} fan_checks={} fan_last={} early={} early_mode={} fan_us={} fan_plan_us={} kept_air={} plan_cuts={} fan_err20={:.3} fan_di={} \
          special={} press_on={} second_on={} steer={} age_charge={} special_hit_on={} special_id={} special_damage={:.2} \
          special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} \
          ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} ground_motion={} grabbed={} throw_dir={} throw_toward={} string_taps={} choice={} after_hits={} result={}",
@@ -4438,6 +4546,8 @@ pub fn detail() -> String {
         if cfg!(feature = "partner_shadow_early") { "shadow" } else { "live" },
         r.fan_us,
         r.fan_plan_us,
+        r.kept_in_air,
+        r.plan_cuts,
         r.fan_err20,
         r.fan_di,
         match r.special {
