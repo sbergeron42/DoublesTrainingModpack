@@ -109,7 +109,10 @@ pub struct TrainingModpackMenu {
     pub partner_positioning: PartnerPositioning,
     pub partner_target_escape: TargetEscape,
     pub partner_auto_reset: OnOff,
-    pub partner_mode: PartnerMode,
+    // The Mode row (Throw Feeder / Return, partner_mode) became these two, under their own keys (TAIGA-1-US-11, 2026-11-25): the
+    // partner can grab on reset and return in the same rep. training_mod_tui::migrate_menu converts a saved Mode row.
+    pub partner_grab_on_reset: OnOff,
+    pub partner_return: OnOff,
     pub partner_takeover: PartnerTakeover,
     pub partner_stimulus: PartnerStimulus,
     pub partner_reaction: Delay,
@@ -266,7 +269,8 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_positioning: PartnerPositioning::SAVED,
     partner_target_escape: TargetEscape::NEVER,
     partner_auto_reset: OnOff::ON,
-    partner_mode: PartnerMode::THROW_FEEDER,
+    partner_grab_on_reset: OnOff::ON,
+    partner_return: OnOff::OFF,
     partner_takeover: PartnerTakeover::WHOLE_DRILL,
     partner_stimulus: PartnerStimulus::MOVE_START,
     partner_reaction: Delay::D15,
@@ -1152,14 +1156,21 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     partner_tab_submenus.push(PartnerFighter::to_submenu(
         "Partner",
         "partner",
-        "Partner: A CPU on your team the mod plays, to feed you throws.\nThe drill uses the save state slot: Arrange Fighters, then Save State.",
+        "Partner: A CPU on your team the mod plays: it grabs on reset, returns what you hit, or both.\nThe drill uses the save state slot: Arrange Fighters, then Save State.",
         ToggleSingle,
         false,
     ));
-    partner_tab_submenus.push(PartnerMode::to_submenu(
-        "Mode",
-        "partner_mode",
-        "Mode: Throw Feeder: the partner grabs and throws the opponent for your followup.\nReturn: you hit the opponent, and the partner (Zelda) hits it back to you with forward air's late hit.",
+    partner_tab_submenus.push(OnOff::to_submenu(
+        "Grab on Reset",
+        "partner_grab_on_reset",
+        "Grab on Reset: On: each rep starts with the partner grabbing the opponent, pummeling and throwing it (Throw, Pummels)\nfor your followup. With Return on too, it then returns what your followup hits. Off: no grab.",
+        ToggleSingle,
+        false,
+    ));
+    partner_tab_submenus.push(OnOff::to_submenu(
+        "Return",
+        "partner_return",
+        "Return: On: when you hit the opponent, the partner hits it back to you with Return Move (Grab included).\nWith Grab on Reset on too, it returns your followup after its throw. Off: no returns.",
         ToggleSingle,
         false,
     ));
@@ -1173,14 +1184,14 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     partner_tab_submenus.push(PartnerThrow::to_submenu(
         "Throw",
         "partner_throws",
-        "Throw: Which throw the partner uses. Several: one at random each rep.\nSmart: forward or back, whichever goes toward you at that moment.",
+        "Throw (Grab on Reset): Which throw the partner uses. Several: one at random each rep.\nSmart: forward or back, whichever goes toward you at that moment.",
         ToggleMultiple,
         false,
     ));
     partner_tab_submenus.push(PartnerPummels::to_submenu(
         "Pummels",
         "partner_pummels",
-        "Pummels: How many times the partner pummels before throwing. Several: one at random each rep.",
+        "Pummels (Grab on Reset): How many times the partner pummels before throwing. Several: one at random each rep.",
         ToggleMultiple,
         false,
     ));

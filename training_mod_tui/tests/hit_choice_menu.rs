@@ -224,3 +224,32 @@ fn the_old_return_move_row_migrates() {
     migrate_return_move_row(m.as_object_mut().unwrap());
     assert_eq!(m[RETURN_MOVE_ROW], serde_json::json!([0, 1]));
 }
+
+/// TAIGA-1-US-11: the Mode row (Throw Feeder / Return) becomes Grab on Reset and Return, in both saved menus.
+#[test]
+fn the_old_mode_row_migrates() {
+    let rows = |old: serde_json::Value| {
+        let mut m = serde_json::json!({ OLD_MODE_ROW: old, "partner_takeover": [1, 0] });
+        migrate_menu(m.as_object_mut().unwrap());
+        assert!(m.get(OLD_MODE_ROW).is_none());
+        assert_eq!(m["partner_takeover"], serde_json::json!([1, 0]));
+        (m.get(GRAB_ON_RESET_ROW).cloned(), m.get(RETURN_ROW).cloned())
+    };
+    // Throw Feeder: grab on, return off. Return: grab off, return on. On/Off rows are [on, off].
+    assert_eq!(rows(serde_json::json!([1, 0])), (Some(serde_json::json!([1, 0])), Some(serde_json::json!([0, 1]))));
+    assert_eq!(rows(serde_json::json!([0, 1])), (Some(serde_json::json!([0, 1])), Some(serde_json::json!([1, 0]))));
+    // Anything else: dropped, the rows' defaults load.
+    assert_eq!(rows(serde_json::json!([1, 1])), (None, None));
+    assert_eq!(rows(serde_json::json!("x")), (None, None));
+    // Rows saved already are kept.
+    let mut m = serde_json::json!({ OLD_MODE_ROW: [0, 1], GRAB_ON_RESET_ROW: [1, 0], RETURN_ROW: [1, 0] });
+    migrate_menu(m.as_object_mut().unwrap());
+    assert_eq!((m[GRAB_ON_RESET_ROW].clone(), m[RETURN_ROW].clone()), (serde_json::json!([1, 0]), serde_json::json!([1, 0])));
+    // Both migrations in one file (a settings file from before TAIGA-1-US-9).
+    let mut old = vec![0u8; OLD_RETURN_MOVE_LEN];
+    old[27] = 1;
+    let mut m = serde_json::json!({ OLD_MODE_ROW: [0, 1], OLD_RETURN_MOVE_ROW: old });
+    migrate_menu(m.as_object_mut().unwrap());
+    assert_eq!(m[RETURN_ROW], serde_json::json!([1, 0]));
+    assert_eq!(m[RETURN_MOVE_ROW].as_array().unwrap()[OLD_RETURN_MOVE_LEN - 3], serde_json::json!(1));
+}

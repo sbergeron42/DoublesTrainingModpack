@@ -393,6 +393,9 @@ struct Rep {
     target_was_launched: bool,
     // At The Hit: the partner is a CPU until `taken`, the frame the mod took it.
     watch: bool,
+    // Whole Drill after the partner's own throw (Grab on Reset and Return both on, TAIGA-1-US-11): only your hit is the pass, as At
+    // The Hit tells it (the attacker colour), not the throw's damage; a whiffed attack starts over.
+    p1_only: bool,
     partner: i32,
     taken: Option<u32>,
     // At The Hit: whether its AI is stopped, waiting for the return; the frames that started and ended; whether it's over for this
@@ -645,6 +648,7 @@ impl Rep {
             damage: [None; 4],
             target_was_launched: false,
             watch: false,
+            p1_only: false,
             partner: -1,
             taken: None,
             held: false,
@@ -1917,6 +1921,20 @@ pub fn watch(partner: i32) {
     }
 }
 
+/// Whole Drill, from a new `begin`, after the partner's throw (Grab on Reset and Return both on): the rep is on, and only your hit
+/// counts as the pass (`Rep::p1_only`).
+pub fn after_throw() {
+    if let Ok(mut r) = REP.lock() {
+        r.p1_only = true;
+        r.began = Some(frame_counter::ingame_frames());
+    }
+}
+
+/// Whether your pass has hit the opponent this exchange: from then the return is under way.
+pub fn has_contact() -> bool {
+    REP.lock().map_or(false, |r| r.contact.is_some())
+}
+
 /// Whether the mod has taken the partner for this exchange.
 #[cfg(feature = "partner_test")]
 pub fn is_taken() -> bool {
@@ -1951,7 +1969,7 @@ pub unsafe fn on_p1_frame(boma: *mut BattleObjectModuleAccessor) {
     let status = StatusModule::status_kind(boma);
     let attacking = is_attack_status(status);
     r.p1_throwing = status == *FIGHTER_STATUS_KIND_THROW;
-    if r.watch && r.contact.is_none() && !attacking {
+    if (r.watch || r.p1_only) && r.contact.is_none() && !attacking {
         // An attack that whiffed isn't a pass: the next one starts over.
         r.move_start = None;
         r.first_hitbox = None;
@@ -1984,7 +2002,7 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
     // Hit, the partner's AI can hit them too, so it has to be your move, and the latest hit counts until it's taken over.
     let open = r.contact.is_none() || (r.watch && r.taken.is_none());
     let color = WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_ATTACKER_COLOR);
-    if rose && r.attack_frame.is_none() && open && (!r.watch || color == P1_ATTACKER_COLOR || r.p1_throwing) {
+    if rose && r.attack_frame.is_none() && open && (!(r.watch || r.p1_only) || color == P1_ATTACKER_COLOR || r.p1_throwing) {
         r.target = Some(entry);
         r.contact = Some(now);
         r.launch_final = None;
@@ -3780,6 +3798,15 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     }
     if now.wrapping_sub(r.taken.unwrap_or(began)) > MAX_FRAMES {
         return end(r, "timeout", "Timed out");
+    }
+    // After its own throw (`p1_only`), the partner can't act until the throw is over: nothing is planned until then, so a quick
+    // followup isn't planned from a partner still in its throw (Whole Drill's plans start from it standing). Later plans just have
+    // less time, and say so ("too late") if there isn't enough.
+    if r.p1_only && r.plan.is_none() && r.jump_frame.is_none() && r.ground_plan.is_none() && r.special_plan.is_none() {
+        let status = StatusModule::status_kind(boma);
+        if status == *FIGHTER_STATUS_KIND_THROW || is_holding(status) || is_catching(status) {
+            return None;
+        }
     }
 
     if let Some((hit_frame, _)) = r.hit {

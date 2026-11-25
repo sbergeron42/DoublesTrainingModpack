@@ -65,6 +65,35 @@ pub fn migrate_return_move_row(menu: &mut serde_json::Map<String, serde_json::Va
     menu.insert(RETURN_MOVE_ROW.to_string(), row.into());
 }
 
+/// The Partner tab's Mode row (Throw Feeder / Return) before TAIGA-1-US-11, and the two On/Off rows that replaced it.
+pub const OLD_MODE_ROW: &str = "partner_mode";
+pub const GRAB_ON_RESET_ROW: &str = "partner_grab_on_reset";
+pub const RETURN_ROW: &str = "partner_return";
+
+/// A saved menu from before TAIGA-1-US-11: Mode = Throw Feeder becomes Grab on Reset On and Return Off; Mode = Return becomes
+/// Grab on Reset Off and Return On. The old key always goes; anything else in it is dropped (the rows' defaults), and rows saved
+/// already are kept.
+pub fn migrate_mode_row(menu: &mut serde_json::Map<String, serde_json::Value>) {
+    let Some(old) = menu.remove(OLD_MODE_ROW) else { return };
+    if menu.contains_key(GRAB_ON_RESET_ROW) || menu.contains_key(RETURN_ROW) {
+        return;
+    }
+    // On/Off rows are saved as [on, off].
+    let (grab, ret): ([u8; 2], [u8; 2]) = match serde_json::from_value::<Vec<u8>>(old).as_deref() {
+        Ok([1, 0]) => ([1, 0], [0, 1]),
+        Ok([0, 1]) => ([0, 1], [1, 0]),
+        _ => return,
+    };
+    menu.insert(GRAB_ON_RESET_ROW.to_string(), grab.to_vec().into());
+    menu.insert(RETURN_ROW.to_string(), ret.to_vec().into());
+}
+
+/// Every migration a saved menu ("menu" or "defaults_menu") needs, oldest first.
+pub fn migrate_menu(menu: &mut serde_json::Map<String, serde_json::Value>) {
+    migrate_return_move_row(menu);
+    migrate_mode_row(menu);
+}
+
 #[derive(PartialEq, Debug, Serialize, Clone, Copy)]
 pub enum AppPage {
     /// The profile header on the CPU profile tabs: Left/Right choose the edited CPU's profile.

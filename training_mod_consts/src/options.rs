@@ -845,15 +845,6 @@ byteflags! {
 impl_submenutrait!(TargetEscape);
 
 byteflags! {
-    pub struct PartnerMode {
-        pub THROW_FEEDER = "Throw Feeder",
-        pub RETURN = "Return",
-    }
-}
-
-impl_submenutrait!(PartnerMode);
-
-byteflags! {
     pub struct PartnerTakeover {
         pub WHOLE_DRILL = "Whole Drill",
         pub AT_THE_HIT = "At The Hit",

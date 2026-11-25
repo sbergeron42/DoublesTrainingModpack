@@ -56,8 +56,9 @@ fn deserialize_menu_file() -> bool {
     };
     for part in ["menu", "defaults_menu"] {
         if let Some(m) = v.get_mut(part).and_then(|m| m.as_object_mut()) {
-            // The Return Move row from before TAIGA-1-US-9 (Dash Grab and Pivot Grab) loads as the new row.
-            training_mod_tui::migrate_return_move_row(m);
+            // The Return Move row from before TAIGA-1-US-9 (Dash Grab and Pivot Grab) and the Mode row from before TAIGA-1-US-11
+            // (Throw Feeder / Return) load as their new rows.
+            training_mod_tui::migrate_menu(m);
         }
     }
 
