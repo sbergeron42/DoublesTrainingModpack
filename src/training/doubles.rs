@@ -2508,6 +2508,9 @@ static PLAYER_DAMAGE_PREV_ENTRY: AtomicI32 = AtomicI32::new(i32::MAX);
 static PLAYER_DAMAGE_PASS_APPLY: AtomicBool = AtomicBool::new(false);
 /// What the game's cache holds after our last apply. Anything else means the game wrote it.
 static PLAYER_DAMAGE_LAST_STORED: AtomicI32 = AtomicI32::new(DAMAGE_UNKNOWN);
+/// The value the hook last wrote into the row (+0xB44) itself, on a switch or when following a player's damage;
+/// DAMAGE_UNKNOWN before the first. While the row still holds it, nobody pressed Left/Right on it.
+static PLAYER_DAMAGE_ROW_WRITTEN: AtomicI32 = AtomicI32::new(DAMAGE_UNKNOWN);
 
 /// New Training session: every player starts from the menu's damage again.
 fn reset_player_damage() {
@@ -2521,6 +2524,7 @@ fn reset_player_damage() {
     PLAYER_DAMAGE_SWITCH.store(0, Ordering::Relaxed);
     PLAYER_DAMAGE_PREV_ENTRY.store(i32::MAX, Ordering::Relaxed);
     PLAYER_DAMAGE_LAST_STORED.store(DAMAGE_UNKNOWN, Ordering::Relaxed);
+    PLAYER_DAMAGE_ROW_WRITTEN.store(DAMAGE_UNKNOWN, Ordering::Relaxed);
     PLAYER_DAMAGE_TITLE.reset();
     PLAYER_COUNT_TITLE.reset();
     reset_kb_mode_panes();
@@ -2619,6 +2623,7 @@ pub unsafe fn player_damage_apply_hook(ctx: &mut skyline::hooks::InlineCtx) {
             if *row_value != shown || row_entry != edit {
                 *row_value = shown;
                 set_damage_label(menu, shown);
+                PLAYER_DAMAGE_ROW_WRITTEN.store(shown, Ordering::Relaxed);
             }
             PLAYER_DAMAGE_EDIT.store(edit, Ordering::Relaxed);
         } else {
@@ -2637,8 +2642,13 @@ pub unsafe fn player_damage_apply_hook(ctx: &mut skyline::hooks::InlineCtx) {
         if PLAYER_DAMAGE_LAST_STORED.load(Ordering::Relaxed) == DAMAGE_UNKNOWN {
             PLAYER_DAMAGE_LAST_STORED.store(game_cached, Ordering::Relaxed);
         }
+        // The game's own flag is ignored while the row holds a value the hook put there itself: the game raises it
+        // when the row's value changes, and a switch (or following a player's damage) changing it must not
+        // re-apply a set player's damage. Only Left/Right on the row does (TAIGA-1-US-10; on MORTALITY, R onto P3
+        // set at 12 put Falcon back from 18.7% to 12.0%).
+        let row_ours = *row_value == PLAYER_DAMAGE_ROW_WRITTEN.load(Ordering::Relaxed);
         let mut dirty = game_cached != PLAYER_DAMAGE_LAST_STORED.load(Ordering::Relaxed)
-            || (*apply_slot != 0 && game_cached == *row_value);
+            || (*apply_slot != 0 && game_cached == *row_value && !row_ours);
         for &e in &players[1..] {
             if !PLAYER_DAMAGE_SET[e as usize].load(Ordering::Relaxed) {
                 continue;
