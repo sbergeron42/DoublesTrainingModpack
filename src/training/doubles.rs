@@ -2484,9 +2484,16 @@ const DAMAGE_UNKNOWN: i32 = i32::MIN;
 const PLAYER_DAMAGE_TITLE_TEXT: &str = "Player Damage %";
 const PLAYER_DAMAGE_HELP_TEXT: &str = "Set each player's damage percent.";
 
-/// Each player's damage (entries 0-3), -1 until first seen. P1 starts from P1 Damage %, the others from CPU
-/// Damage %.
+/// Each player's damage (entries 0-3), -1 until first seen. Until the player's value is changed on the row
+/// (PLAYER_DAMAGE_SET), it follows the fighter's current damage while the menu is open (TAIGA-1-US-10); without a
+/// fighter to read, P1 starts from P1 Damage % and the others from CPU Damage %.
 static PLAYER_DAMAGE: [AtomicI32; 4] = [AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1)];
+/// The player's value was changed on the row this session. Only then does the menu apply it to the fighter, so
+/// opening the menu never touches the damage of a player nobody set.
+static PLAYER_DAMAGE_SET: [AtomicBool; 4] =
+    [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+/// The highest damage the row shows.
+const DAMAGE_MAX: i32 = 999;
 /// The damage last applied to each entry after P1, -1 = nothing yet.
 static PLAYER_DAMAGE_APPLIED: [AtomicI32; 4] = [AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1)];
 /// The player the row is editing.
@@ -2501,11 +2508,15 @@ static PLAYER_DAMAGE_PREV_ENTRY: AtomicI32 = AtomicI32::new(i32::MAX);
 static PLAYER_DAMAGE_PASS_APPLY: AtomicBool = AtomicBool::new(false);
 /// What the game's cache holds after our last apply. Anything else means the game wrote it.
 static PLAYER_DAMAGE_LAST_STORED: AtomicI32 = AtomicI32::new(DAMAGE_UNKNOWN);
+/// The value the hook last wrote into the row (+0xB44) itself, on a switch or when following a player's damage;
+/// DAMAGE_UNKNOWN before the first. While the row still holds it, nobody pressed Left/Right on it.
+static PLAYER_DAMAGE_ROW_WRITTEN: AtomicI32 = AtomicI32::new(DAMAGE_UNKNOWN);
 
 /// New Training session: every player starts from the menu's damage again.
 fn reset_player_damage() {
     for i in 0..4 {
         PLAYER_DAMAGE[i].store(-1, Ordering::Relaxed);
+        PLAYER_DAMAGE_SET[i].store(false, Ordering::Relaxed);
         PLAYER_DAMAGE_APPLIED[i].store(-1, Ordering::Relaxed);
     }
     PLAYER_DAMAGE_EDIT.store(0, Ordering::Relaxed);
@@ -2513,11 +2524,37 @@ fn reset_player_damage() {
     PLAYER_DAMAGE_SWITCH.store(0, Ordering::Relaxed);
     PLAYER_DAMAGE_PREV_ENTRY.store(i32::MAX, Ordering::Relaxed);
     PLAYER_DAMAGE_LAST_STORED.store(DAMAGE_UNKNOWN, Ordering::Relaxed);
+    PLAYER_DAMAGE_ROW_WRITTEN.store(DAMAGE_UNKNOWN, Ordering::Relaxed);
     PLAYER_DAMAGE_TITLE.reset();
     PLAYER_COUNT_TITLE.reset();
     reset_kb_mode_panes();
     ROW_HELP.store(0, Ordering::Relaxed);
     ROW_HELP_ROOT.store(0, Ordering::Relaxed);
+}
+
+/// An entry's damage now, as the whole number the HUD shows (0-999); None without a fighter.
+unsafe fn current_damage(entry: i32) -> Option<i32> {
+    let fm_addr = training_mod_sync::read(&FIGHTER_MANAGER_ADDR);
+    if fm_addr == 0 {
+        return None;
+    }
+    let fm = *(fm_addr as *mut *mut app::FighterManager);
+    if fm.is_null() {
+        return None;
+    }
+    let fighter_entry = FighterManager::get_fighter_entry(fm, app::FighterEntryID(entry)) as *mut app::FighterEntry;
+    if fighter_entry.is_null() {
+        return None;
+    }
+    let boma = app::sv_battle_object::module_accessor(FighterEntry::current_fighter_id(fighter_entry) as u32);
+    if boma.is_null() {
+        return None;
+    }
+    let damage = DamageModule::damage(boma, 0);
+    if !damage.is_finite() {
+        return None;
+    }
+    Some((damage as i32).clamp(0, DAMAGE_MAX))
 }
 
 /// Redraws the CPU Damage % row's number, as the menu does when the value changes.
@@ -2553,47 +2590,69 @@ pub unsafe fn player_damage_apply_hook(ctx: &mut skyline::hooks::InlineCtx) {
     if entry <= PLAYER_DAMAGE_PREV_ENTRY.load(Ordering::Relaxed) {
         let game_cached = *cache;
         let players = players_present();
-        if PLAYER_DAMAGE_ROW_ENTRY.load(Ordering::Relaxed) < 0 {
-            // The row still holds the game's CPU Damage %: P1 starts from P1 Damage %, everyone else from it.
+        // A change on the row is that player's own setting from now on.
+        let row_entry = PLAYER_DAMAGE_ROW_ENTRY.load(Ordering::Relaxed);
+        if row_entry >= 0 && PLAYER_DAMAGE[row_entry as usize].load(Ordering::Relaxed) != *row_value {
+            PLAYER_DAMAGE[row_entry as usize].store(*row_value, Ordering::Relaxed);
+            PLAYER_DAMAGE_SET[row_entry as usize].store(true, Ordering::Relaxed);
+        }
+        // A player nobody set starts from the damage they have now (TAIGA-1-US-10). The game is paused while the
+        // menu is open, so this is the damage at the open.
+        for &e in &players {
+            if !PLAYER_DAMAGE_SET[e as usize].load(Ordering::Relaxed) {
+                if let Some(now) = current_damage(e) {
+                    PLAYER_DAMAGE[e as usize].store(now, Ordering::Relaxed);
+                }
+            }
+        }
+        if row_entry < 0 {
+            // No fighter to read: P1 starts from P1 Damage %, everyone else from the row's CPU Damage %.
             own_value(&PLAYER_DAMAGE, 0, *p1_value);
             for &e in &players[1..] {
                 own_value(&PLAYER_DAMAGE, e, *row_value);
             }
         }
         if let Some(mut edit) = edit_entry(&PLAYER_DAMAGE_EDIT, &players) {
-            let row_entry = PLAYER_DAMAGE_ROW_ENTRY.load(Ordering::Relaxed);
-            if row_entry == edit {
-                PLAYER_DAMAGE[edit as usize].store(*row_value, Ordering::Relaxed);
-            }
             let step = PLAYER_DAMAGE_SWITCH.swap(0, Ordering::Relaxed);
             if step != 0 && players.len() > 1 {
-                if row_entry >= 0 {
-                    PLAYER_DAMAGE[row_entry as usize].store(*row_value, Ordering::Relaxed);
-                }
                 edit = stepped_entry(&players, edit, step);
             }
-            if PLAYER_DAMAGE_ROW_ENTRY.swap(edit, Ordering::Relaxed) != edit {
-                let shown = own_value(&PLAYER_DAMAGE, edit, *row_value);
+            PLAYER_DAMAGE_ROW_ENTRY.store(edit, Ordering::Relaxed);
+            // Shown when the row switches players, or when the shown player's damage is followed.
+            let shown = own_value(&PLAYER_DAMAGE, edit, *row_value);
+            if *row_value != shown || row_entry != edit {
                 *row_value = shown;
                 set_damage_label(menu, shown);
+                PLAYER_DAMAGE_ROW_WRITTEN.store(shown, Ordering::Relaxed);
             }
             PLAYER_DAMAGE_EDIT.store(edit, Ordering::Relaxed);
         } else {
             PLAYER_DAMAGE_SWITCH.store(0, Ordering::Relaxed);
         }
-        // P1 goes through the game's own P1 Damage % path (its row is hidden), a frame later.
-        *p1_value = own_value(&PLAYER_DAMAGE, 0, *p1_value);
+        // P1 goes through the game's own P1 Damage % path (its row is hidden), a frame later; only once P1's value
+        // was set, so the game's whole-number apply never cuts P1's damage on its own.
+        if PLAYER_DAMAGE_SET[0].load(Ordering::Relaxed) {
+            *p1_value = own_value(&PLAYER_DAMAGE, 0, *p1_value);
+        }
 
-        // Every entry or none, each with its own damage: when an entry's damage changed, or the game wrote its
-        // cache. The game's own flag still counts when its cache matches the row (it also sets it in a state of
-        // its own, not only on a change). A session's first pass starts from the game's cache, so opening the
-        // menu doesn't reset damage the fighters took.
+        // Every set entry or none, each with its own damage: when a set entry's damage changed, or the game wrote
+        // its cache. The game's own flag still counts when its cache matches the row (it also sets it in a state
+        // of its own, not only on a change). A session's first pass starts from the game's cache, so opening the
+        // menu doesn't reset damage the fighters took. Entries nobody set are left alone (see below).
         if PLAYER_DAMAGE_LAST_STORED.load(Ordering::Relaxed) == DAMAGE_UNKNOWN {
             PLAYER_DAMAGE_LAST_STORED.store(game_cached, Ordering::Relaxed);
         }
+        // The game's own flag is ignored while the row holds a value the hook put there itself: the game raises it
+        // when the row's value changes, and a switch (or following a player's damage) changing it must not
+        // re-apply a set player's damage. Only Left/Right on the row does (TAIGA-1-US-10; on MORTALITY, R onto P3
+        // set at 12 put Falcon back from 18.7% to 12.0%).
+        let row_ours = *row_value == PLAYER_DAMAGE_ROW_WRITTEN.load(Ordering::Relaxed);
         let mut dirty = game_cached != PLAYER_DAMAGE_LAST_STORED.load(Ordering::Relaxed)
-            || (*apply_slot != 0 && game_cached == *row_value);
+            || (*apply_slot != 0 && game_cached == *row_value && !row_ours);
         for &e in &players[1..] {
+            if !PLAYER_DAMAGE_SET[e as usize].load(Ordering::Relaxed) {
+                continue;
+            }
             if PLAYER_DAMAGE_APPLIED[e as usize].load(Ordering::Relaxed) < 0 {
                 PLAYER_DAMAGE_APPLIED[e as usize].store(game_cached, Ordering::Relaxed);
             }
@@ -2603,6 +2662,12 @@ pub unsafe fn player_damage_apply_hook(ctx: &mut skyline::hooks::InlineCtx) {
     }
     PLAYER_DAMAGE_PREV_ENTRY.store(entry, Ordering::Relaxed);
 
+    // A player nobody set keeps the damage they have: the menu applies nothing to them (no whole-number cut, no
+    // new respawn damage, Nana untouched).
+    if !PLAYER_DAMAGE_SET[entry as usize].load(Ordering::Relaxed) {
+        *apply_slot = 0;
+        return;
+    }
     let desired = own_value(&PLAYER_DAMAGE, entry, *row_value);
     *damage_slot = desired;
     ctx.registers_f[8].set_s(desired as f32);
