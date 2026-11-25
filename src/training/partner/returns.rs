@@ -140,6 +140,11 @@ const PLAN_EVERY: u32 = 3;
 /// The most a frame spends planning (DTM #12): past it a search stops with what it found, and goes on the next frame. On the Switch a
 /// whole plan took up to 98 ms in one frame, and the game's own work needs most of a 16.7 ms frame.
 const PLAN_BUDGET: core::time::Duration = core::time::Duration::from_micros(6000);
+/// The same for At The Hit's planning frame and the DI fan checks: off. Cut at 6 ms on Switch 1 (2026-11-25, the 24-rep hit-choice
+/// batch), a search started again from its soonest jumps each frame and never reached the later ones its neutral and forward airs
+/// needed: 15 hits of 24 against 20 and 18 without. A cut there needs the search carried on across frames, not started again.
+const AT_HIT_BUDGET: Option<core::time::Duration> = None;
+const FAN_BUDGET: Option<core::time::Duration> = None;
 // The stick that turns it around: a harder one starts a dash (Switch: 127 did, 60 didn't, from standing and from a walk).
 const TURN_STICK: i8 = 60;
 /// A turn before a drop (2026-11-24, PC lane capture pt1, Captain Falcon, KIT_PLATFORM items 488-492): the stick back under the
@@ -2540,7 +2545,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     let last_pass = passes.len() - 1;
     // This frame's time budget (DTM #12). A search past it stops; with nothing landing, planning goes on the next frame from the
     // move after the one it stopped on, so every move gets its turn.
-    set_deadline(Some(timer + PLAN_BUDGET));
+    set_deadline(AT_HIT_BUDGET.map(|b| timer + b));
     let mut cut_at: Option<usize> = None;
     let move_from = r.move_from % usable.len().max(1);
     'passes: for (pass_n, (pass, ff_mode)) in passes.into_iter().enumerate() {
@@ -3701,7 +3706,7 @@ fn drop_better(drop: &Option<Planned>, jump: &Option<Planned>) -> bool {
 /// Whole Drill before the DI shows: the drop from standing against every DI's flight (`check_going_now`'s fan), each reached with
 /// the wanted margin. The first DI's plan and the least margin.
 fn drop_going_now(r: &mut Rep, now: u32, x: f32, y: f32, lr: f32, hit: Hit) -> Option<(Plan, f32)> {
-    set_deadline(Some(Instant::now() + PLAN_BUDGET));
+    set_deadline(FAN_BUDGET.map(|b| Instant::now() + b));
     let got = drop_going_now_all(r, now, x, y, lr, hit);
     if was_cut() {
         r.plan_cuts += 1;
@@ -4233,7 +4238,7 @@ fn fast_fall_flick(r: &mut Rep, shows_on: u32) -> i8 {
 /// (`plan_on`: one jump frame), each frame until the DI shows.
 /// `check_going_now_all` within the frame's budget (DTM #12): a check stopped there that didn't pass waits for the next frame.
 fn check_going_now(r: &mut Rep, now: u32, from: Partner, lr: f32, hit: Hit) -> Option<Plan> {
-    set_deadline(Some(Instant::now() + PLAN_BUDGET));
+    set_deadline(FAN_BUDGET.map(|b| Instant::now() + b));
     let got = check_going_now_all(r, now, from, lr, hit);
     if was_cut() {
         r.plan_cuts += 1;
