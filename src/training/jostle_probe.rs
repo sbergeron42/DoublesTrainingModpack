@@ -6,9 +6,9 @@
 //! `JP f=<frame> training=<0|1> team_battle=<byte> team_attack=<byte> entry=<id> kind=<fighter kind> team_no=<n>
 //!  hit_team=<n> jostle_team=<n> vt=<jostle module vtable, main offset> rate=<jostle_team_overlap_rate> x=<pos x>`
 //!
-//! 13.0.5 only: the jostle module is accessor + 0x118 (lua_bind JostleModule__*_impl), its team at + 0x48 (its set_team,
-//! FUN_7100478ca0, vtable slot 0x160 of 0x4f6ecc8), and battle_object.prc's block at *(main + 0x52b8540) holds
-//! jostle_team_overlap_rate at + 0x23c (FUN_7100475c00).
+//! 13.0.5 only: the jostle module is accessor + 0x118 (lua_bind JostleModule__*_impl; a fighter's has vtable 0x4f883e8),
+//! its team at + 0x48 (set_team, FUN_7100478ca0, vtable slot 0x160), and battle_object.prc's block at
+//! **(main + 0x52b8540) holds jostle_team_overlap_rate at + 0x23c (FUN_7100475c00).
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::io::Write;
 
@@ -25,10 +25,8 @@ const TEAM_OVERLAP_RATE: usize = 0x23c;
 const TEAM_BATTLE_FLAG: usize = 0x52c51e8;
 const TEAM_ATTACK_FLAG: usize = 0x52c51c4;
 
-static FRAMES: [AtomicU32; 8] = [
-    AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
-    AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
-];
+/// A counter per entry, and a second set for Nana (she shares Popo's entry id).
+static FRAMES: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
 
 /// Called for each fighter once a frame (command category 1), before the training mode check.
 pub unsafe fn on_fighter(boma: &mut BattleObjectModuleAccessor) {
@@ -39,7 +37,9 @@ pub unsafe fn on_fighter(boma: &mut BattleObjectModuleAccessor) {
     if !(0..8).contains(&entry) {
         return;
     }
-    let frame = FRAMES[entry as usize].fetch_add(1, Ordering::Relaxed);
+    let kind = smash::app::utility::get_kind(boma);
+    let slot = entry as usize + if kind == *FIGHTER_KIND_NANA { 8 } else { 0 };
+    let frame = FRAMES[slot].fetch_add(1, Ordering::Relaxed);
     if frame % EVERY != 0 {
         return;
     }
@@ -50,7 +50,8 @@ pub unsafe fn on_fighter(boma: &mut BattleObjectModuleAccessor) {
     } else {
         ((*(module as *const usize)).wrapping_sub(base), *((module + JOSTLE_TEAM) as *const i32))
     };
-    let params = *((base + BATTLE_OBJECT_PARAMS) as *const usize);
+    let holder = *((base + BATTLE_OBJECT_PARAMS) as *const usize);
+    let params = if holder == 0 { 0 } else { *(holder as *const usize) };
     let rate = if params == 0 { f32::NAN } else { *((params + TEAM_OVERLAP_RATE) as *const f32) };
     let line = format!(
         "JP f={} training={} team_battle={} team_attack={} entry={} kind={} team_no={} hit_team={} jostle_team={} vt={:#x} rate={} x={:.2}\n",
@@ -59,7 +60,7 @@ pub unsafe fn on_fighter(boma: &mut BattleObjectModuleAccessor) {
         *((base + TEAM_BATTLE_FLAG) as *const u8),
         *((base + TEAM_ATTACK_FLAG) as *const u8),
         entry,
-        smash::app::utility::get_kind(boma),
+        kind,
         TeamModule::team_no(boma),
         TeamModule::hit_team_no(boma),
         team,
