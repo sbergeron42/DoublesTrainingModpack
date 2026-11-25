@@ -4768,7 +4768,11 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     // stays false for a ground attacker in hitlag, and its motion creeps (21.0, 21.0, 21.0, 21.1 ...: Captain Falcon's up smash Hit
     // 1, 9 frames, PC lane us1/us2, 2026-11-22: the watcher ended the rep at frame 745, before Hit 2's frames at about 750, and filed
     // every such rep `multi_only`).
-    if r.attack_seen.is_some() && (*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status) {
+    // A special counts its hitlag in whatever status it has moved on to (a fighter's own statuses after the common one): its
+    // multi-hits ended before their last hit without it (Luigi's and Dr. Mario's down specials, DK's up special: PC lane us6b,
+    // 2026-11-25, `multi_only`).
+    let special = matches!(hit.mv, GroundMove::SpecialN | GroundMove::SpecialS | GroundMove::SpecialHi | GroundMove::SpecialLw);
+    if r.attack_seen.is_some() && (special || (*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status)) {
         let mf = MotionModule::frame(boma);
         if StopModule::is_stop(boma) || (r.ground_last_mf >= 0.0 && mf >= r.ground_last_mf && mf - r.ground_last_mf < 0.5) {
             r.attack_stopped += 1;
@@ -4776,7 +4780,9 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         r.ground_last_mf = mf;
     }
     if r.attack_frame.is_some() && r.attack_seen.is_none()
-        && ((*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status) || is_catching(status))
+        && ((*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status)
+            || is_catching(status)
+            || (special && status == ground_move_status(hit.mv)))
     {
         r.attack_seen = Some(now);
         r.ground_status = status;
