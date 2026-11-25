@@ -204,6 +204,10 @@ unsafe fn draw_title(app: &App, root_pane: &Pane) {
             format!("Profile {}", app.edit_profile() + 1)
         };
         format!("P{} \u{b7} {}", app.edit_cpu + 2, profile)
+    } else if let Some(group) = app.group_title() {
+        // A group's page: the tab and the group, as "Partner · Grab & Throw"
+        let tab = app.tabs.state.selected().and_then(|i| app.tabs.items.get(i)).map_or("", |t| t.title);
+        format!("{tab} \u{b7} {group}")
     } else {
         "Modpack Menu".to_string()
     };
@@ -266,6 +270,7 @@ unsafe fn render_profile_header_page(app: &mut App, root_pane: &Pane) {
 unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) {
     let root_tabs_clone = app.tabs.clone();
     let profile_tabs_clone = app.profile_tabs.clone();
+    let app_checkboxes = app.checkboxes.clone();
     let tab = app.selected_tab();
     for row in 0..NX_SUBMENU_ROWS {
         let menu_button_row = root_pane
@@ -345,9 +350,16 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
                     title_text.set_color(178, 199, 211, 255);
                 }
                 menu_button.set_visible(true);
+                // A checkbox setting (Grab on Reset) shows its box, ticked when on, as a toggle page's buttons do
+                let checkbox = app_checkboxes.contains(&submenu.id);
+                if checkbox {
+                    menu_button
+                        .find_pane_by_name_recursive_expect("check")
+                        .set_visible(true);
+                }
                 menu_button
                     .find_pane_by_name_recursive_expect("Icon")
-                    .set_visible(true);
+                    .set_visible(!checkbox || App::checkbox_on(submenu));
             }
         }
     }

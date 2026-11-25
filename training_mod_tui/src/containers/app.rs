@@ -94,6 +94,9 @@ pub fn migrate_menu(menu: &mut serde_json::Map<String, serde_json::Value>) {
     migrate_mode_row(menu);
 }
 
+/// The Partner tab's Grab & Throw button: its own page of the grab settings (TAIGA-1-US-14). The rows keep their saved keys.
+pub const GRAB_THROW_GROUP: &str = "partner_grab_throw";
+
 #[derive(PartialEq, Debug, Serialize, Clone, Copy)]
 pub enum AppPage {
     /// The profile header on the CPU profile tabs: Left/Right choose the edited CPU's profile.
@@ -142,6 +145,13 @@ pub struct App<'a> {
     pub active_hit_child: Option<&'a str>,
     pub runtime_submenus: HashMap<&'a str, RuntimeSubMenu>,
     pub runtime_partner_kind: Option<i32>,
+    /// Buttons on a root tab that open a page of more buttons (a group), by the button's id. The button itself holds no
+    /// setting and isn't saved; the group's settings are saved under their own ids, like a tab's.
+    pub groups: HashMap<&'a str, Tab<'a>>,
+    /// The group whose page is open (its buttons replace the tab's).
+    pub active_group: Option<&'a str>,
+    /// On/Off settings shown as a checkbox on their button: A flips them, with no page of their own.
+    pub checkboxes: Vec<&'a str>,
     /// Root-level tabs (global settings)
     pub tabs: StatefulList<Tab<'a>>,
     /// Per-CPU profile tabs (Mash, Override, Defensive)
@@ -179,6 +189,9 @@ impl<'a> App<'a> {
             active_hit_child: None,
             runtime_submenus: HashMap::new(),
             runtime_partner_kind: None,
+            groups: HashMap::new(),
+            active_group: None,
+            checkboxes: Vec::new(),
             tabs: StatefulList::new(),
             profile_tabs: StatefulList::new(),
             editing_profile_idx: Some(0),
@@ -272,35 +285,68 @@ impl<'a> App<'a> {
     pub fn update_all_from_json(&mut self, json: &str) {
         let all_settings: HashMap<String, Vec<u8>> =
             serde_json::from_str(json).expect("Could not parse the json!");
-        for tab in self.tabs.iter_mut() {
-            for submenu_opt in tab.submenus.iter_mut() {
-                if let Some(submenu) = submenu_opt {
-                    if let Some(val) = all_settings.get(submenu.id) {
-                        submenu.update_from_vec(val.clone());
-                    }
-                }
+        for submenu in self.root_settings_mut() {
+            if let Some(val) = all_settings.get(submenu.id) {
+                submenu.update_from_vec(val.clone());
             }
         }
         self.save_settings();
     }
 
-    #[allow(unused_labels)]
     pub fn update_one_from_json(&mut self, json: &str, submenu_id: &str) {
         let all_settings: HashMap<String, Vec<u8>> =
             serde_json::from_str(json).expect("Could not parse the json!");
         if let Some(val) = all_settings.get(submenu_id) {
-            'tabs_scope: for tab in self.tabs.iter_mut() {
-                'submenus_scope: for submenu_opt in tab.submenus.iter_mut() {
-                    if let Some(submenu) = submenu_opt {
-                        if submenu.id == submenu_id {
-                            submenu.update_from_vec(val.clone());
-                            break 'tabs_scope;
-                        }
-                    }
-                }
+            if let Some(submenu) = self.root_settings_mut().find(|s| s.id == submenu_id) {
+                submenu.update_from_vec(val.clone());
             }
         }
         self.save_settings();
+    }
+
+    /// Every saved root setting: the root tabs' buttons, and the buttons on their groups' pages (a group's own button isn't one).
+    pub fn root_settings(&self) -> impl Iterator<Item = &SubMenu<'a>> {
+        let groups = &self.groups;
+        self.tabs
+            .iter()
+            .flat_map(|tab| tab.submenus.iter())
+            .filter(move |s| !groups.contains_key(s.id))
+            .chain(self.groups.values().flat_map(|tab| tab.submenus.iter()))
+    }
+
+    fn root_settings_mut(&mut self) -> impl Iterator<Item = &mut SubMenu<'a>> {
+        let Self { tabs, groups, .. } = self;
+        let ids: Vec<&'a str> = groups.keys().copied().collect();
+        tabs.iter_mut()
+            .flat_map(|tab| tab.submenus.iter_mut().flatten())
+            .filter(move |s| !ids.contains(&s.id))
+            .chain(groups.values_mut().flat_map(|tab| tab.submenus.iter_mut().flatten()))
+    }
+
+    /// Whether `id` is an On/Off setting shown as a checkbox (A flips it on its button).
+    pub fn is_checkbox(&self, id: &str) -> bool {
+        self.checkboxes.contains(&id)
+    }
+
+    /// Whether a checkbox setting is on: its first toggle (On) is selected.
+    pub fn checkbox_on(submenu: &SubMenu) -> bool {
+        submenu.toggles.get(0, 0).map_or(false, |t| t.value > 0)
+    }
+
+    /// Flip a checkbox setting: On and Off swap.
+    fn flip_checkbox(submenu: &mut SubMenu) {
+        let on = !Self::checkbox_on(submenu);
+        if let Some(t) = submenu.toggles.get_mut(0, 0) {
+            t.value = on as u8;
+        }
+        if let Some(t) = submenu.toggles.get_mut(0, 1) {
+            t.value = !on as u8;
+        }
+    }
+
+    /// The open group's title, for the menu's title line.
+    pub fn group_title(&self) -> Option<&'a str> {
+        self.active_group.and_then(|id| self.groups.get(id)).map(|g| g.title)
     }
 
     // --- Profile tab serialization ---
@@ -362,6 +408,9 @@ impl<'a> App<'a> {
     }
 
     pub fn selected_tab(&mut self) -> &mut Tab<'a> {
+        if let Some(id) = self.active_group {
+            return self.groups.get_mut(id).expect("Missing group");
+        }
         self.active_tabs_mut()
             .get_selected()
             .expect("No tab selected!")
@@ -371,9 +420,7 @@ impl<'a> App<'a> {
         if let Some(id) = self.active_hit_child {
             return self.hit_children.get_mut(id).expect("Missing hit child");
         }
-        self.active_tabs_mut()
-            .get_selected()
-            .expect("No tab selected!")
+        self.selected_tab()
             .submenus
             .get_selected()
             .expect("No submenu selected!")
@@ -450,6 +497,7 @@ impl<'a> App<'a> {
     /// only the root tabs are shown. The plugin reloads the profile tabs (`loaded_profile` is cleared).
     pub fn open(&mut self) {
         self.active_hit_child = None;
+        self.active_group = None;
         self.page = AppPage::SUBMENU;
         self.profile_return_page = AppPage::SUBMENU;
         self.snap_to_active_cpu();
@@ -524,13 +572,11 @@ impl<'a> Serialize for App<'a> {
     where
         S: Serializer,
     {
-        // Always serialize root tabs for the main menu JSON
-        let len: usize = self.tabs.iter().map(|tab| tab.len()).sum();
-        let mut map = serializer.serialize_map(Some(len))?;
-        for tab in self.tabs.iter() {
-            for submenu in tab.submenus.iter() {
-                map.serialize_entry(submenu.id, submenu)?;
-            }
+        // Always serialize root tabs for the main menu JSON, with their groups' settings
+        let settings: Vec<&SubMenu> = self.root_settings().collect();
+        let mut map = serializer.serialize_map(Some(settings.len()))?;
+        for submenu in settings {
+            map.serialize_entry(submenu.id, submenu)?;
         }
         map.end()
     }
@@ -538,6 +584,20 @@ impl<'a> Serialize for App<'a> {
 
 impl<'a> InputControl for App<'a> {
     fn on_a(&mut self) {
+        if self.page == AppPage::SUBMENU {
+            let id = self.selected_submenu().id;
+            if self.active_group.is_none() && self.groups.contains_key(id) {
+                // A group's button: its page of buttons, from the first
+                self.active_group = Some(id);
+                self.selected_tab().submenus.select(0, 0);
+                return;
+            }
+            if self.is_checkbox(id) {
+                Self::flip_checkbox(self.selected_submenu());
+                self.save_settings();
+                return;
+            }
+        }
         match self.page {
             AppPage::PROFILE => self.page = self.profile_return_page,
             AppPage::SUBMENU => {
@@ -576,8 +636,11 @@ impl<'a> InputControl for App<'a> {
         match self.page {
             AppPage::PROFILE => self.page = self.profile_return_page,
             AppPage::SUBMENU => {
-                // Close the menu (the plugin saves the profile being edited)
-                self.page = AppPage::CLOSE;
+                // Back from a group's page to its tab, with the group's button selected; from a tab, close the menu (the
+                // plugin saves the profile being edited)
+                if self.active_group.take().is_none() {
+                    self.page = AppPage::CLOSE;
+                }
             }
             AppPage::TOGGLE => {
                 if self.active_hit_child.take().is_none() {
@@ -729,6 +792,7 @@ impl<'a> InputControl for App<'a> {
         match self.page {
             AppPage::SUBMENU | AppPage::PROFILE => {
                 self.page = AppPage::SUBMENU;
+                self.active_group = None;
                 if self.editing_profile_idx.is_some() {
                     if self.profile_tabs.state.selected() == Some(0) && !self.tabs.items.is_empty()
                     {
@@ -755,6 +819,7 @@ impl<'a> InputControl for App<'a> {
         match self.page {
             AppPage::SUBMENU | AppPage::PROFILE => {
                 self.page = AppPage::SUBMENU;
+                self.active_group = None;
                 if self.editing_profile_idx.is_some() {
                     let last = self.profile_tabs.items.len().saturating_sub(1);
                     if self.profile_tabs.state.selected() == Some(last)

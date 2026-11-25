@@ -1156,17 +1156,57 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     partner_tab_submenus.push(PartnerFighter::to_submenu(
         "Partner",
         "partner",
-        "Partner: A CPU on your team the mod plays: it grabs on reset, returns what you hit, or both.\nThe drill uses the save state slot: Arrange Fighters, then Save State.",
+        "Partner: A CPU on your team the mod plays: it grabs on reset (Grab & Throw), returns what you hit, or both.\nThe drill uses the save state slot: Arrange Fighters, then Save State.",
         ToggleSingle,
         false,
     ));
-    partner_tab_submenus.push(OnOff::to_submenu(
+    // Grab & Throw: one button on the Partner tab opening a page of the grab's settings (TAIGA-1-US-14). Its rows keep their keys.
+    let mut grab_throw_submenus: Vec<SubMenu> = Vec::new();
+    grab_throw_submenus.push(OnOff::to_submenu(
         "Grab on Reset",
         "partner_grab_on_reset",
-        "Grab on Reset: On: each rep starts with the partner grabbing the opponent, pummeling and throwing it (Throw, Pummels)\nfor your followup. With Return on too, it then returns what your followup hits. Off: no grab.",
+        "Grab on Reset (A: tick or untick): Ticked: each rep starts with the partner grabbing the opponent, pummeling and throwing\nit (Throw, Pummels) for your followup. With Return on too, it then returns what your followup hits. Unticked: no grab.",
         ToggleSingle,
         false,
     ));
+    grab_throw_submenus.push(PartnerThrow::to_submenu(
+        "Throw",
+        "partner_throws",
+        "Throw: Which throw the partner uses. Several: one at random each rep.\nSmart: forward or back, whichever goes toward you at that moment.",
+        ToggleMultiple,
+        false,
+    ));
+    grab_throw_submenus.push(PartnerPummels::to_submenu(
+        "Pummels",
+        "partner_pummels",
+        "Pummels: How many times the partner pummels before throwing. Several: one at random each rep.",
+        ToggleMultiple,
+        false,
+    ));
+    grab_throw_submenus.push(TargetEscape::to_submenu(
+        "Target Escape",
+        "partner_target_escape",
+        "Target Escape: Never: the opponent holds still until thrown, and the grab can't run out.\nUse Profile: it acts on its own settings, and can escape.",
+        ToggleSingle,
+        false,
+    ));
+    partner_tab_submenus.push(SubMenu {
+        title: "Grab & Throw",
+        id: training_mod_tui::GRAB_THROW_GROUP,
+        help_text: "Grab & Throw: The partner's grab at each reset: Grab on Reset (on or off), Throw, Pummels and Target Escape.\nA: open. B there: back.",
+        submenu_type: ToggleSingle,
+        toggles: StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, Vec::new()),
+        slider: None,
+    });
+    overall_menu.groups.insert(
+        training_mod_tui::GRAB_THROW_GROUP,
+        Tab {
+            id: training_mod_tui::GRAB_THROW_GROUP,
+            title: "Grab & Throw",
+            submenus: StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, grab_throw_submenus),
+        },
+    );
+    overall_menu.checkboxes.push(training_mod_tui::GRAB_ON_RESET_ROW);
     partner_tab_submenus.push(OnOff::to_submenu(
         "Return",
         "partner_return",
@@ -1181,31 +1221,10 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         ToggleSingle,
         false,
     ));
-    partner_tab_submenus.push(PartnerThrow::to_submenu(
-        "Throw",
-        "partner_throws",
-        "Throw (Grab on Reset): Which throw the partner uses. Several: one at random each rep.\nSmart: forward or back, whichever goes toward you at that moment.",
-        ToggleMultiple,
-        false,
-    ));
-    partner_tab_submenus.push(PartnerPummels::to_submenu(
-        "Pummels",
-        "partner_pummels",
-        "Pummels (Grab on Reset): How many times the partner pummels before throwing. Several: one at random each rep.",
-        ToggleMultiple,
-        false,
-    ));
     partner_tab_submenus.push(PartnerPositioning::to_submenu(
         "Positioning",
         "partner_positioning",
         "Positioning: Where each rep starts.\nThrow Side: forward and back throws leave toward you. Free Random: the partner and opponent move, on either side.",
-        ToggleSingle,
-        false,
-    ));
-    partner_tab_submenus.push(TargetEscape::to_submenu(
-        "Target Escape",
-        "partner_target_escape",
-        "Target Escape: Never: the opponent holds still until thrown, and the grab can't run out.\nUse Profile: it acts on its own settings, and can escape.",
         ToggleSingle,
         false,
     ));
