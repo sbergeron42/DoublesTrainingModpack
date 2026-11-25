@@ -417,7 +417,8 @@ const KIT_GM_ITEMS: [u32; 21] = [
 ];
 // KIT_GROUND's cycle: the attacks, then the ground movement.
 // The walk first (each fighter's walk table, hurtfiles/gm_walk.py), then its attacks, so a short capture of the cast has them.
-const KIT_GROUND_CYCLE: [u32; 216] = [
+const KIT_GROUND_CYCLE: [u32; 224] = [
+    KIT_SP_G_N, KIT_SP_G_S, KIT_SP_G_HI, KIT_SP_G_LW, KIT_SP_A_N, KIT_SP_A_S, KIT_SP_A_HI, KIT_SP_A_LW,
     KIT_GM_JC_STAND, KIT_GM_DD_SRT_UTILT_2, KIT_GM_DD_SRT_DTILT_2, KIT_GM_DD_SRT_FTILT_2, KIT_GM_DD_SRT_FTILT_1, KIT_GM_DD_SRT_UTILT_1, KIT_GM_DD_SRT_JC_FWD, KIT_GM_DD_SRT_PG_1, KIT_GM_DD_SRT_PG_3, KIT_GM_PG_RUN_TURN_0, KIT_GM_PG_RUN_TURN_1, KIT_GM_PG_RUN_TURN_2, KIT_GM_PG_RUN_TURN_3, KIT_GM_DD_RUN108_PIVOT, KIT_GM_DD_RUN108_TURN_PIVOT, KIT_GM_DD_BB_3, KIT_GM_DD_BB_5, KIT_GM_DD_BB_6, KIT_GM_DD_BB_10, KIT_GM_DD_BB_12, KIT_GM_DD_BB_14, KIT_GM_DD_BB_15, KIT_GM_DD_BB_17, KIT_GM_DD_BB_18, KIT_GM_DD_BTROT_10, KIT_GM_DD_BTROT_12, KIT_GM_DD_BTROT_14, KIT_GM_DD_BTROT_15, KIT_GM_DD_BTROT_17, KIT_GM_DD_BACK_3, KIT_GM_DD_BACK_5, KIT_GM_DD_BACK_6, KIT_GM_DD_BACK_7, KIT_GM_DD_BACK_8, KIT_GM_DD_BACK_10, KIT_GM_DD_BACK_12, KIT_GM_DD_BACK_13, KIT_GM_DD_BACK_14, KIT_GM_DD_BACK_15, KIT_GM_DD_BACK_16, KIT_GM_DD_BACK_18, KIT_GM_DD_BACK_22, KIT_GM_DD_TROT_6, KIT_GM_DD_TROT_10, KIT_GM_DD_TROT_12, KIT_GM_DD_TROT_13, KIT_GM_DD_TROT_14, KIT_GM_DD_TROT_15, KIT_GM_DD_TROT_16, KIT_GM_DD_TROT_18, KIT_GM_DD_TROT_24, KIT_GM_DD_TROT2_15, KIT_GM_DD_HOLD_127, KIT_GM_DD_HOLD_120, KIT_GM_DD_HOLD_114, KIT_GM_DD_HOLD_110, KIT_GM_DD_HOLD_108, KIT_GM_DD_FLICK_HOLD_110, KIT_GM_DD_TROT_HOLD_110_15,
     KIT_GM_PG_TURN_1, KIT_GM_PG_TURN_2, KIT_GM_PG_TURN_3, KIT_GM_PG_TURN_4, KIT_GM_PG_TURN_5, KIT_GM_PG_TURN_6, KIT_GM_PG_TURN_NEUTRAL_8, KIT_GM_PG_DASH_FLICK_0, KIT_GM_PG_DASH_FLICK_1, KIT_GM_PG_DASH_FLICK_2, KIT_GM_PG_DASH_FLICK_3, KIT_GM_PG_DBACK_1, KIT_GM_PG_DBACK_2, KIT_GM_PG_DBACK_3, KIT_GM_PG_DBACK_4, KIT_GM_PG_RUN_TURN_0, KIT_GM_PG_RUN_TURN_1, KIT_GM_PG_RUN_TURN_2, KIT_GM_PG_RUN_TURN_3, KIT_GM_PG_WALK_GRAB, KIT_GM_PG_WALK_GRAB_NEUTRAL, KIT_GM_JC_STAND_A, KIT_GM_JC_DASH_3, KIT_GM_JC_DASH_3_BACK, KIT_GM_JC_DASH_3_UPBACK, KIT_GM_JC_DBACK_1, KIT_GM_JC_DBACK_1_FWD, KIT_GM_JC_RUN_BACK, KIT_GM_JC_RUN_BACK_FWD, KIT_GM_JC_DASH_3_LATE, KIT_GM_JC_DBACK_1_NEUTRAL,
     KIT_GM_JC_RUN_FLICK_FWD, KIT_GM_JC_RUN_HOLD_FWD, KIT_GM_JC_RUN_TURN_FWD, KIT_GM_JC_DBACK_6_FWD, KIT_GM_JC_DBACK_6_BACK, KIT_GM_JC_DBACK_6_HOLD_FWD, KIT_GM_JC_WALK_BACK_FWD,
@@ -735,6 +736,20 @@ const KIT_DINS_RUN_FRAMES: u32 = 160;
 const KIT_AIR_PRESS_AT: u32 = 15;
 const KIT_FW_STICK_FRAMES: u32 = 40;
 const KIT_SPECIAL_RUN_FRAMES: u32 = 200;
+// The specials capture (TAIGA-1-US-6, 2026-11-25): any fighter's four specials, each tapped once with its stick (neutral, forward,
+// up, down), from standing on KIT_PRESS_AT and from a full hop on KIT_AIR_PRESS_AT, then the stick let go. The drill log's
+// statuses, positions, boxes (H) and objects (A) show which are plain hitbox specials: boxes on the fighter, no object, no travel.
+// They open KIT_GROUND_CYCLE, so the ground capture lane runs them first.
+const KIT_SP_G_N: u32 = 520;
+const KIT_SP_G_S: u32 = 521;
+const KIT_SP_G_HI: u32 = 522;
+const KIT_SP_G_LW: u32 = 523;
+const KIT_SP_A_N: u32 = 524;
+const KIT_SP_A_S: u32 = 525;
+const KIT_SP_A_HI: u32 = 526;
+const KIT_SP_A_LW: u32 = 527;
+const KIT_PLAIN_SPECIAL_ITEMS: [u32; 8] =
+    [KIT_SP_G_N, KIT_SP_G_S, KIT_SP_G_HI, KIT_SP_G_LW, KIT_SP_A_N, KIT_SP_A_S, KIT_SP_A_HI, KIT_SP_A_LW];
 // The stick on a diagonal (127 / sqrt 2), and half way.
 const DIAG: i32 = 90;
 const HALF: i32 = 64;
@@ -1645,6 +1660,19 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
                 (inputs(base, 0), None)
             })
         }
+        _ if KIT_PLAIN_SPECIAL_ITEMS.contains(&scenario) && f >= KIT_SPECIAL_RUN_FRAMES => None,
+        _ if KIT_PLAIN_SPECIAL_ITEMS.contains(&scenario) => {
+            let air = scenario >= KIT_SP_A_N;
+            let at = if air { KIT_AIR_PRESS_AT } else { KIT_PRESS_AT };
+            let base = if air { jump_or_neutral } else { NEUTRAL };
+            let (sx, sy) = match scenario {
+                KIT_SP_G_S | KIT_SP_A_S => (forward, 0),
+                KIT_SP_G_HI | KIT_SP_A_HI => (0, STICK),
+                KIT_SP_G_LW | KIT_SP_A_LW => (0, -STICK),
+                _ => (0, 0),
+            };
+            Some(if f == at { (inputs_xy(SPECIAL, sx, sy), None) } else { (inputs(base, 0), None) })
+        }
         KIT_NAYRU_G | KIT_NAYRU_A | KIT_PHANTOM_A => {
             let air = scenario != KIT_NAYRU_G;
             let at = if air { KIT_AIR_PRESS_AT } else { KIT_PRESS_AT };
@@ -2346,6 +2374,11 @@ fn parse_rep(line: &str) -> Option<ListRep> {
                         rep.grab_test = match v { "stand_grab" => 1, "dash_grab" => 2, "pivot_grab" => 3, _ => 4 };
                         PartnerMove::GRAB
                     }
+                    // Plain hitbox specials from the ground (TAIGA-1-US-6).
+                    "special_n" => PartnerMove::NEUTRAL_SPECIAL,
+                    "special_s" => PartnerMove::SIDE_SPECIAL,
+                    "special_hi" => PartnerMove::UP_SPECIAL,
+                    "special_lw" => PartnerMove::DOWN_SPECIAL,
                     _ => return None,
                 }
             }
@@ -2736,7 +2769,7 @@ fn watch_sweep() {
                 menu.partner_reaction = reaction;
                 menu.save_state_slot = slot;
                 if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) {
-                    menu.partner_return_move_row = list_rep(step).map_or(PartnerMove::AUTO, |r| r.moves);
+                    menu.partner_return_move_list = list_rep(step).map_or(PartnerMove::AUTO, |r| r.moves);
                     if let Some(f) = list_rep(step).and_then(|r| r.grab_facing) {
                         menu.partner_grab_facing = f;
                     }
@@ -2956,7 +2989,7 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         keep_line(format!("K f={} jump={}", frame, menu.partner_jump));
     } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == MOVE_ROW {
         let mut menu = lock_write(&MENU);
-        menu.partner_return_move_row = match menu.partner_return_move_row {
+        menu.partner_return_move_list = match menu.partner_return_move_list {
             PartnerMove::AUTO => PartnerMove::FORWARD_AIR,
             PartnerMove::FORWARD_AIR => PartnerMove::BACK_AIR,
             PartnerMove::BACK_AIR => PartnerMove::FAIR_SWEET_SPOT,
@@ -2971,7 +3004,7 @@ fn handle_dpad(p1: &Controller, frame: u32) {
             PartnerMove::FARORES_WIND => PartnerMove::NAYRUS_LOVE,
             _ => PartnerMove::AUTO,
         };
-        keep_line(format!("K f={} move={}", frame, menu.partner_return_move_row));
+        keep_line(format!("K f={} move={}", frame, menu.partner_return_move_list));
     } else if p1.just_down.dpad_right() && [RETURN_SWEEP, TWO_OPPONENT_SWEEP, SPECIAL_SWEEP].contains(&SCENARIO.load(Relaxed)) {
         SWEEP_TABLE.store(
             match SCENARIO.load(Relaxed) {
@@ -3412,6 +3445,14 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
                             FAIR_STILL => "fair",
                             BAIR_STILL => "bair",
                             UAIR_STILL => "uair",
+                            KIT_SP_G_N => "sp_g_n",
+                            KIT_SP_G_S => "sp_g_s",
+                            KIT_SP_G_HI => "sp_g_hi",
+                            KIT_SP_G_LW => "sp_g_lw",
+                            KIT_SP_A_N => "sp_a_n",
+                            KIT_SP_A_S => "sp_a_s",
+                            KIT_SP_A_HI => "sp_a_hi",
+                            KIT_SP_A_LW => "sp_a_lw",
                             KIT_JAB => "jab",
                             KIT_FTILT => "ftilt",
                             KIT_UTILT => "utilt",

@@ -41,28 +41,55 @@ pub fn return_hit_id(title: &str) -> Option<&'static str> {
 /// Grab's own page (X on Grab in the Return Move row): Facing Toward or Facing Away, one of them (TAIGA-1-US-9).
 pub const GRAB_FACING_ID: &str = "grab_facing";
 
-/// The Return Move row's saved key, and the key it had before Dash Grab and Pivot Grab became Grab's facing (TAIGA-1-US-9).
-pub const RETURN_MOVE_ROW: &str = "partner_return_move_row";
+/// The Return Move row's saved key since Playtest Build 2 (TAIGA-1-US-13): one Grab by facing (TAIGA-1-US-9) and the four plain
+/// ground specials (TAIGA-1-US-6), 30 entries.
+pub const RETURN_MOVE_ROW: &str = "partner_return_move_list";
+/// Grab's index in every Return Move row: the 26th entry.
+pub const RETURN_MOVE_GRAB: usize = 25;
+/// The row before TAIGA-1-US-9 and TAIGA-1-US-6: Grab, then Dash Grab and Pivot Grab (28 entries).
 pub const OLD_RETURN_MOVE_ROW: &str = "partner_return_moves";
-/// The old row's length: Grab was its 26th entry, Dash Grab and Pivot Grab the last two.
 pub const OLD_RETURN_MOVE_LEN: usize = 28;
+/// TAIGA-1-US-9's builds: the one Grab last (26 entries).
+pub const FACING_RETURN_MOVE_ROW: &str = "partner_return_move_row";
+pub const FACING_RETURN_MOVE_LEN: usize = 26;
+/// TAIGA-1-US-6's builds: the old row with the four specials after Pivot Grab (32 entries).
+pub const SPECIALS_RETURN_MOVE_ROW: &str = "partner_return_move_set";
+pub const SPECIALS_RETURN_MOVE_LEN: usize = 32;
 
-/// A saved menu (a settings file's "menu" or "defaults_menu") from before TAIGA-1-US-9: its Return Move row, under the old key,
-/// becomes the new row, the same entries, with Dash Grab or Pivot Grab as Grab. The old key always goes: a row of another length
-/// is dropped, to load as Auto, never failing the whole settings file (a row's saved length must match).
+/// A saved menu (a settings file's "menu" or "defaults_menu") from before Playtest Build 2: a Return Move row under any of the
+/// three older keys becomes the current row with the same choices. Dash Grab or Pivot Grab becomes Grab (its facing defaults to
+/// Toward), and specials saved by TAIGA-1-US-6's builds are kept. The old keys always go: a row of an unexpected length is dropped,
+/// to load as Auto, never failing the whole settings file (a row's saved length must match). The newest saved row wins.
 pub fn migrate_return_move_row(menu: &mut serde_json::Map<String, serde_json::Value>) {
-    let Some(old) = menu.remove(OLD_RETURN_MOVE_ROW) else { return };
+    let olds: Vec<(&str, Option<serde_json::Value>)> = [SPECIALS_RETURN_MOVE_ROW, FACING_RETURN_MOVE_ROW, OLD_RETURN_MOVE_ROW]
+        .into_iter()
+        .map(|k| (k, menu.remove(k)))
+        .collect();
     if menu.contains_key(RETURN_MOVE_ROW) {
         return;
     }
-    let Ok(old) = serde_json::from_value::<Vec<u8>>(old) else { return };
-    if old.len() != OLD_RETURN_MOVE_LEN {
+    let g = RETURN_MOVE_GRAB;
+    for (key, old) in olds {
+        let Some(Ok(old)) = old.map(serde_json::from_value::<Vec<u8>>) else { continue };
+        let row: Vec<u8> = match (key, old.len()) {
+            (SPECIALS_RETURN_MOVE_ROW, SPECIALS_RETURN_MOVE_LEN) => {
+                let mut row = old[..=g].to_vec();
+                row[g] |= old[g + 1] | old[g + 2];
+                row.extend_from_slice(&old[g + 3..]);
+                row
+            }
+            (FACING_RETURN_MOVE_ROW, FACING_RETURN_MOVE_LEN) => [&old[..], &[0; 4]].concat(),
+            (OLD_RETURN_MOVE_ROW, OLD_RETURN_MOVE_LEN) => {
+                let mut row = old[..=g].to_vec();
+                row[g] |= old[g + 1] | old[g + 2];
+                row.extend_from_slice(&[0; 4]);
+                row
+            }
+            _ => continue,
+        };
+        menu.insert(RETURN_MOVE_ROW.to_string(), row.into());
         return;
     }
-    let grab = OLD_RETURN_MOVE_LEN - 3;
-    let mut row = old[..=grab].to_vec();
-    row[grab] |= old[grab + 1] | old[grab + 2];
-    menu.insert(RETURN_MOVE_ROW.to_string(), row.into());
 }
 
 /// The Partner tab's Mode row (Throw Feeder / Return) before TAIGA-1-US-11, and the two On/Off rows that replaced it.

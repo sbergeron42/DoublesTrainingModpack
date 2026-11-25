@@ -1,0 +1,5 @@
+# fox's plain ground specials (TAIGA-1-US-6), from the capture sweep sp1 (13.0.5, box lane), SSBU Reversing Agent .lab/dtm/US-6/capture_kit.py
+gbox special_lw f=3 mf=2 id=0 x=0 y=7.02 to=0,0 z=0,0 r=7.5 dmg=2 ang=10 kbg=32 fkb=0 bkb=66 send=pos sit=0x1
+gbox special_lw f=3 mf=2 id=1 x=0 y=7.02 to=0,0 z=0,0 r=7.5 dmg=2 ang=24 kbg=45 fkb=0 bkb=66 send=pos sit=0x2
+gmotion special_lw=0
+gcheck special_lw=0

@@ -51,9 +51,19 @@ pub const GROUND_KIT_FILES: [(i32, &str, &str); 5] = [
     (17, include_str!("../kits/generated/zelda.gkit"), include_str!("../kits/generated/zelda.gatk")),
 ];
 
-/// A built-in kit's ground lines by fighter kind, or none.
+/// The built-in kits' plain ground specials (TAIGA-1-US-6), by fighter kind: `gbox`, `groot`, `gmotion` and `gcheck` lines for
+/// `special_n` .. `special_lw`, straight from the cast's specials capture (SSBU Reversing Agent `.lab/dtm/US-6/capture_kit.py`:
+/// each special tapped from standing on the box lane, 13.0.5). Kirby's Hammer Flip, Fox's Reflector; Mario's Cape only holds (set
+/// knockback: `BoxData::holds`) and Peach has no plain one. On the SD card a kit file carries its own.
+pub const SPECIAL_KIT_FILES: [(i32, &str); 2] = [
+    (6, include_str!("../kits/generated/kirby.gspk")),
+    (7, include_str!("../kits/generated/fox.gspk")),
+];
+
+/// A built-in kit's ground lines by fighter kind, its plain specials' included, or none.
 pub fn ground_kit_file(kind: i32) -> String {
-    GROUND_KIT_FILES.iter().find(|(k, _, _)| *k == kind).map_or(String::new(), |(_, g, a)| format!("{g}{a}"))
+    let specials = SPECIAL_KIT_FILES.iter().find(|(k, _)| *k == kind).map_or("", |(_, s)| *s);
+    GROUND_KIT_FILES.iter().find(|(k, _, _)| *k == kind).map_or(String::new(), |(_, g, a)| format!("{g}{a}{specials}"))
 }
 
 /// The cast's generated kit files on the SD card, `<fighter kind>.kit`, `jostle` lines included (SSBU Reversing Agent
@@ -213,10 +223,17 @@ pub enum GroundMove {
     DashGrab,
     /// The pivot grab (CATCH_TURN): out of a dash, the stick back with the grab.
     PivotGrab,
+    /// Plain hitbox specials from the ground (TAIGA-1-US-6, Milestone 4a, 2026-11-25): a special whose boxes are on the fighter, with
+    /// no projectile, summon, charge or travel (SSBU Reversing Agent docs/PARTNER_PLAIN_SPECIALS.md). A fighter's kit has lines for
+    /// the ones that are plain for it; the rest have none and aren't planned.
+    SpecialN,
+    SpecialS,
+    SpecialHi,
+    SpecialLw,
 }
 
 /// How many ground moves there are (`GROUND_MOVES`).
-pub const GROUND_MOVE_COUNT: usize = 15;
+pub const GROUND_MOVE_COUNT: usize = 19;
 
 pub const GROUND_MOVES: [GroundMove; GROUND_MOVE_COUNT] = [
     GroundMove::Jab,
@@ -234,6 +251,10 @@ pub const GROUND_MOVES: [GroundMove; GROUND_MOVE_COUNT] = [
     GroundMove::Grab,
     GroundMove::DashGrab,
     GroundMove::PivotGrab,
+    GroundMove::SpecialN,
+    GroundMove::SpecialS,
+    GroundMove::SpecialHi,
+    GroundMove::SpecialLw,
 ];
 
 impl GroundMove {
@@ -254,6 +275,10 @@ impl GroundMove {
             GroundMove::Grab => "grab",
             GroundMove::DashGrab => "dash_grab",
             GroundMove::PivotGrab => "pivot_grab",
+            GroundMove::SpecialN => "special_n",
+            GroundMove::SpecialS => "special_s",
+            GroundMove::SpecialHi => "special_hi",
+            GroundMove::SpecialLw => "special_lw",
         }
     }
 
@@ -297,6 +322,7 @@ impl GroundMove {
             GroundMove::PivotGrab => GroundKind::PivotGrab,
             GroundMove::Usmash => GroundKind::UpSmash,
             GroundMove::Dsmash => GroundKind::DownSmash,
+            GroundMove::SpecialN | GroundMove::SpecialS | GroundMove::SpecialHi | GroundMove::SpecialLw => GroundKind::Special,
         }
     }
 }

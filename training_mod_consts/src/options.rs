@@ -930,6 +930,12 @@ byteflags! {
         // TAIGA-1-US-9 (2026-11-25): which way the partner faces is chosen (`PartnerGrabFacing`, X on Grab), and the planner picks
         // the standing, dash or pivot grab that has it. Dash Grab and Pivot Grab were the two after it (a row of 28).
         pub GRAB = "Grab",
+        // Plain hitbox specials from the ground (TAIGA-1-US-6, 2026-11-25), for any fighter whose special is plain. Merged after the
+        // one Grab in Playtest Build 2 (TAIGA-1-US-13): a row of 30, saved as partner_return_move_list.
+        pub NEUTRAL_SPECIAL = "Neutral Special",
+        pub SIDE_SPECIAL = "Side Special",
+        pub UP_SPECIAL = "Up Special",
+        pub DOWN_SPECIAL = "Down Special",
     }
 }
 

@@ -1822,7 +1822,7 @@ pub fn begin() {
         PartnerJump::DOUBLE_JUMP => Jumps::Double,
         _ => Jumps::Auto,
     };
-    let moves = read_with(&MENU, |m| m.partner_return_move_row);
+    let moves = read_with(&MENU, |m| m.partner_return_move_list);
     if let Ok(mut r) = REP.lock() {
         let (mut path, mut stun) = (core::mem::take(&mut r.path), core::mem::take(&mut r.stun));
         let (mut shapes, scratch) = (core::mem::take(&mut r.shapes), core::mem::take(&mut r.scratch));
@@ -1868,6 +1868,11 @@ fn ground_move_of(moves: PartnerMove) -> Option<GroundMove> {
         PartnerMove::FSMASH_DOWN => Some(GroundMove::FsmashLw),
         // One Grab, by facing (TAIGA-1-US-9): `watch_ground` plans the standing, dash and pivot grab that have it.
         PartnerMove::GRAB => Some(GroundMove::Grab),
+        // Plain hitbox specials from the ground (TAIGA-1-US-6).
+        PartnerMove::NEUTRAL_SPECIAL => Some(GroundMove::SpecialN),
+        PartnerMove::SIDE_SPECIAL => Some(GroundMove::SpecialS),
+        PartnerMove::UP_SPECIAL => Some(GroundMove::SpecialHi),
+        PartnerMove::DOWN_SPECIAL => Some(GroundMove::SpecialLw),
         _ => None,
     }
 }
@@ -4651,6 +4656,10 @@ fn ground_move_title(mv: GroundMove) -> &'static str {
         GroundMove::Grab => "grab",
         GroundMove::DashGrab => "dash grab",
         GroundMove::PivotGrab => "pivot grab",
+        GroundMove::SpecialN => "neutral special",
+        GroundMove::SpecialS => "side special",
+        GroundMove::SpecialHi => "up special",
+        GroundMove::SpecialLw => "down special",
     }
 }
 
@@ -4828,7 +4837,11 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     // stays false for a ground attacker in hitlag, and its motion creeps (21.0, 21.0, 21.0, 21.1 ...: Captain Falcon's up smash Hit
     // 1, 9 frames, PC lane us1/us2, 2026-11-22: the watcher ended the rep at frame 745, before Hit 2's frames at about 750, and filed
     // every such rep `multi_only`).
-    if r.attack_seen.is_some() && (*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status) {
+    // A special counts its hitlag in whatever status it has moved on to (a fighter's own statuses after the common one): its
+    // multi-hits ended before their last hit without it (Luigi's and Dr. Mario's down specials, DK's up special: PC lane us6b,
+    // 2026-11-25, `multi_only`).
+    let special = matches!(hit.mv, GroundMove::SpecialN | GroundMove::SpecialS | GroundMove::SpecialHi | GroundMove::SpecialLw);
+    if r.attack_seen.is_some() && (special || (*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status)) {
         let mf = MotionModule::frame(boma);
         if StopModule::is_stop(boma) || (r.ground_last_mf >= 0.0 && mf >= r.ground_last_mf && mf - r.ground_last_mf < 0.5) {
             r.attack_stopped += 1;
@@ -4836,7 +4849,9 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         r.ground_last_mf = mf;
     }
     if r.attack_frame.is_some() && r.attack_seen.is_none()
-        && ((*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status) || is_catching(status))
+        && ((*FIGHTER_STATUS_KIND_ATTACK..=*FIGHTER_STATUS_KIND_ATTACK_HI4).contains(&status)
+            || is_catching(status)
+            || (special && status == ground_move_status(hit.mv)))
     {
         r.attack_seen = Some(now);
         r.ground_status = status;
@@ -4974,6 +4989,11 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
             GroundMove::FsmashHi | GroundMove::FsmashLw => {
                 pad_xy(SMASH, lr * ANGLED_SMASH_XY.0, hit.mv.angle() * ANGLED_SMASH_XY.1)
             }
+            // Plain specials (TAIGA-1-US-6): the special button with the stick neutral, toward the facing, up or down.
+            GroundMove::SpecialN => pad(SPECIAL, 0),
+            GroundMove::SpecialS => pad(SPECIAL, lr * STICK),
+            GroundMove::SpecialHi => pad_xy(SPECIAL, 0, STICK),
+            GroundMove::SpecialLw => pad_xy(SPECIAL, 0, -STICK),
         }
     } else if hit.mv.angle() != 0 && on > press_on && on <= press_on + r.attack.boxes.iter().map(|b| b.frame).min().unwrap_or(0) {
         let (x, y) = if hit.mv.kind() == training_mod_partner::plan::GroundKind::Tilt { ANGLED_TILT_XY } else { ANGLED_SMASH_XY };
@@ -5047,6 +5067,11 @@ fn ground_move_status(mv: GroundMove) -> i32 {
         GroundMove::Grab => *FIGHTER_STATUS_KIND_CATCH,
         GroundMove::DashGrab => *FIGHTER_STATUS_KIND_CATCH_DASH,
         GroundMove::PivotGrab => *FIGHTER_STATUS_KIND_CATCH_TURN,
+        // A special's first status is the common one; many fighters move on to their own statuses after it.
+        GroundMove::SpecialN => *FIGHTER_STATUS_KIND_SPECIAL_N,
+        GroundMove::SpecialS => *FIGHTER_STATUS_KIND_SPECIAL_S,
+        GroundMove::SpecialHi => *FIGHTER_STATUS_KIND_SPECIAL_HI,
+        GroundMove::SpecialLw => *FIGHTER_STATUS_KIND_SPECIAL_LW,
     }
 }
 

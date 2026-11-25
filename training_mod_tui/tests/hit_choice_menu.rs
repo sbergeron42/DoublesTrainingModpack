@@ -26,7 +26,7 @@ fn app() -> App<'static> {
     let mut app = App::new();
     app.editing_profile_idx = None;
     let mut row = submenu(
-        "partner_return_move_row",
+        "partner_return_move_list",
         &["Auto", "Forward Air", "Fair Sweet Spot", "Din's Fire"],
     );
     row.submenu_type = SubMenuType::ToggleSingle;
@@ -213,7 +213,7 @@ fn the_old_return_move_row_migrates() {
     for (old_on, new_on) in [(0, 0), (1, 1), (24, 24), (25, 25), (26, 25), (27, 25)] {
         let mut old = vec![0u8; OLD_RETURN_MOVE_LEN];
         old[old_on] = 1;
-        let mut want = vec![0u8; OLD_RETURN_MOVE_LEN - 2];
+        let mut want = vec![0u8; 30];
         want[new_on] = 1;
         assert_eq!(row(old), Some(serde_json::json!(want)), "old entry {old_on}");
     }
@@ -223,6 +223,48 @@ fn the_old_return_move_row_migrates() {
     let mut m = serde_json::json!({ OLD_RETURN_MOVE_ROW: vec![0u8; 28], RETURN_MOVE_ROW: [0, 1] });
     migrate_return_move_row(m.as_object_mut().unwrap());
     assert_eq!(m[RETURN_MOVE_ROW], serde_json::json!([0, 1]));
+}
+
+/// TAIGA-1-US-13 (Playtest Build 2): rows saved by TAIGA-1-US-9's builds (26, one Grab) and TAIGA-1-US-6's builds (32, Dash and
+/// Pivot Grab then the four specials) load as the merged row of 30 (one Grab, then the four specials).
+#[test]
+fn the_facing_and_specials_rows_migrate() {
+    let row = |key: &str, old: Vec<u8>| {
+        let mut m = serde_json::Map::new();
+        m.insert(key.to_string(), old.into());
+        migrate_menu(&mut m);
+        assert!(m.get(key).is_none(), "{key} left behind");
+        m.get(RETURN_MOVE_ROW).cloned()
+    };
+    let want = |on: usize| {
+        let mut w = vec![0u8; 30];
+        w[on] = 1;
+        Some(serde_json::json!(w))
+    };
+    // TAIGA-1-US-9's row: the same entries, specials off.
+    for on in [0, 24, 25] {
+        let mut old = vec![0u8; FACING_RETURN_MOVE_LEN];
+        old[on] = 1;
+        assert_eq!(row(FACING_RETURN_MOVE_ROW, old), want(on), "facing row entry {on}");
+    }
+    // TAIGA-1-US-6's row: Dash and Pivot Grab become Grab, specials move up two.
+    for (old_on, new_on) in [(0, 0), (25, 25), (26, 25), (27, 25), (28, 26), (29, 27), (30, 28), (31, 29)] {
+        let mut old = vec![0u8; SPECIALS_RETURN_MOVE_LEN];
+        old[old_on] = 1;
+        assert_eq!(row(SPECIALS_RETURN_MOVE_ROW, old), want(new_on), "specials row entry {old_on}");
+    }
+    // Wrong lengths load as Auto.
+    assert_eq!(row(FACING_RETURN_MOVE_ROW, vec![1; 28]), None);
+    assert_eq!(row(SPECIALS_RETURN_MOVE_ROW, vec![1; 26]), None);
+    // Several old keys in one file: the newest (specials) wins and all old keys go.
+    let mut a = vec![0u8; SPECIALS_RETURN_MOVE_LEN];
+    a[31] = 1;
+    let mut m = serde_json::json!({ OLD_RETURN_MOVE_ROW: vec![1u8; 28], FACING_RETURN_MOVE_ROW: vec![0u8; 26], SPECIALS_RETURN_MOVE_ROW: a });
+    migrate_menu(m.as_object_mut().unwrap());
+    assert_eq!(m.get(RETURN_MOVE_ROW).cloned(), want(29));
+    for k in [OLD_RETURN_MOVE_ROW, FACING_RETURN_MOVE_ROW, SPECIALS_RETURN_MOVE_ROW] {
+        assert!(m.get(k).is_none());
+    }
 }
 
 /// TAIGA-1-US-11: the Mode row (Throw Feeder / Return) becomes Grab on Reset and Return, in both saved menus.
