@@ -1812,7 +1812,7 @@ pub fn begin() {
         PartnerJump::DOUBLE_JUMP => Jumps::Double,
         _ => Jumps::Auto,
     };
-    let moves = read_with(&MENU, |m| m.partner_return_moves);
+    let moves = read_with(&MENU, |m| m.partner_return_move_set);
     if let Ok(mut r) = REP.lock() {
         let (mut path, mut stun) = (core::mem::take(&mut r.path), core::mem::take(&mut r.stun));
         let (mut shapes, scratch) = (core::mem::take(&mut r.shapes), core::mem::take(&mut r.scratch));
@@ -1859,6 +1859,10 @@ fn ground_move_of(moves: PartnerMove) -> Option<GroundMove> {
         PartnerMove::GRAB => Some(GroundMove::Grab),
         PartnerMove::DASH_GRAB => Some(GroundMove::DashGrab),
         PartnerMove::PIVOT_GRAB => Some(GroundMove::PivotGrab),
+        PartnerMove::NEUTRAL_SPECIAL => Some(GroundMove::SpecialN),
+        PartnerMove::SIDE_SPECIAL => Some(GroundMove::SpecialS),
+        PartnerMove::UP_SPECIAL => Some(GroundMove::SpecialHi),
+        PartnerMove::DOWN_SPECIAL => Some(GroundMove::SpecialLw),
         _ => None,
     }
 }
@@ -4596,6 +4600,10 @@ fn ground_move_title(mv: GroundMove) -> &'static str {
         GroundMove::Grab => "grab",
         GroundMove::DashGrab => "dash grab",
         GroundMove::PivotGrab => "pivot grab",
+        GroundMove::SpecialN => "neutral special",
+        GroundMove::SpecialS => "side special",
+        GroundMove::SpecialHi => "up special",
+        GroundMove::SpecialLw => "down special",
     }
 }
 
@@ -4901,6 +4909,11 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
             GroundMove::FsmashHi | GroundMove::FsmashLw => {
                 pad_xy(SMASH, lr * ANGLED_SMASH_XY.0, hit.mv.angle() * ANGLED_SMASH_XY.1)
             }
+            // Plain specials (TAIGA-1-US-6): the special button with the stick neutral, toward the facing, up or down.
+            GroundMove::SpecialN => pad(SPECIAL, 0),
+            GroundMove::SpecialS => pad(SPECIAL, lr * STICK),
+            GroundMove::SpecialHi => pad_xy(SPECIAL, 0, STICK),
+            GroundMove::SpecialLw => pad_xy(SPECIAL, 0, -STICK),
         }
     } else if hit.mv.angle() != 0 && on > press_on && on <= press_on + r.attack.boxes.iter().map(|b| b.frame).min().unwrap_or(0) {
         let (x, y) = if hit.mv.kind() == training_mod_partner::plan::GroundKind::Tilt { ANGLED_TILT_XY } else { ANGLED_SMASH_XY };
@@ -4974,6 +4987,11 @@ fn ground_move_status(mv: GroundMove) -> i32 {
         GroundMove::Grab => *FIGHTER_STATUS_KIND_CATCH,
         GroundMove::DashGrab => *FIGHTER_STATUS_KIND_CATCH_DASH,
         GroundMove::PivotGrab => *FIGHTER_STATUS_KIND_CATCH_TURN,
+        // A special's first status is the common one; many fighters move on to their own statuses after it.
+        GroundMove::SpecialN => *FIGHTER_STATUS_KIND_SPECIAL_N,
+        GroundMove::SpecialS => *FIGHTER_STATUS_KIND_SPECIAL_S,
+        GroundMove::SpecialHi => *FIGHTER_STATUS_KIND_SPECIAL_HI,
+        GroundMove::SpecialLw => *FIGHTER_STATUS_KIND_SPECIAL_LW,
     }
 }
 

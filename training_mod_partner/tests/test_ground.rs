@@ -24,7 +24,9 @@ fn the_built_in_kits_read_their_ground_moves() {
             // planned wherever the fighter has it (Fox's forward smash doesn't angle: no boxes).
             let has = k.ground_boxes.iter().any(|b| b.mv == g);
             let grab = matches!(g, GroundMove::Grab | GroundMove::DashGrab | GroundMove::PivotGrab);
-            assert!(k.ground_planned(g) == ((g.angle() == 0 && !grab) || has), "{} {}: {:?} {:?}", k.name, g.name(), k.ground_check, k.ground_moves);
+            // Plain specials (TAIGA-1-US-6), like the grabs, only where the kit has their lines.
+            let special = g.kind() == training_mod_partner::plan::GroundKind::Special;
+            assert!(k.ground_planned(g) == ((g.angle() == 0 && !grab && !special) || has), "{} {}: {:?} {:?}", k.name, g.name(), k.ground_check, k.ground_moves);
         }
         // Mario's and Kirby's forward tilts angle (Fox's and Peach's don't).
         assert!(matches!(kind, 7 | 13) || k.ground_planned(GroundMove::FtiltHi), "{}", k.name);

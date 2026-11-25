@@ -213,10 +213,17 @@ pub enum GroundMove {
     DashGrab,
     /// The pivot grab (CATCH_TURN): out of a dash, the stick back with the grab.
     PivotGrab,
+    /// Plain hitbox specials from the ground (TAIGA-1-US-6, Milestone 4a, 2026-11-25): a special whose boxes are on the fighter, with
+    /// no projectile, summon, charge or travel (SSBU Reversing Agent docs/PARTNER_PLAIN_SPECIALS.md). A fighter's kit has lines for
+    /// the ones that are plain for it; the rest have none and aren't planned.
+    SpecialN,
+    SpecialS,
+    SpecialHi,
+    SpecialLw,
 }
 
 /// How many ground moves there are (`GROUND_MOVES`).
-pub const GROUND_MOVE_COUNT: usize = 15;
+pub const GROUND_MOVE_COUNT: usize = 19;
 
 pub const GROUND_MOVES: [GroundMove; GROUND_MOVE_COUNT] = [
     GroundMove::Jab,
@@ -234,6 +241,10 @@ pub const GROUND_MOVES: [GroundMove; GROUND_MOVE_COUNT] = [
     GroundMove::Grab,
     GroundMove::DashGrab,
     GroundMove::PivotGrab,
+    GroundMove::SpecialN,
+    GroundMove::SpecialS,
+    GroundMove::SpecialHi,
+    GroundMove::SpecialLw,
 ];
 
 impl GroundMove {
@@ -254,6 +265,10 @@ impl GroundMove {
             GroundMove::Grab => "grab",
             GroundMove::DashGrab => "dash_grab",
             GroundMove::PivotGrab => "pivot_grab",
+            GroundMove::SpecialN => "special_n",
+            GroundMove::SpecialS => "special_s",
+            GroundMove::SpecialHi => "special_hi",
+            GroundMove::SpecialLw => "special_lw",
         }
     }
 
@@ -297,6 +312,7 @@ impl GroundMove {
             GroundMove::PivotGrab => GroundKind::PivotGrab,
             GroundMove::Usmash => GroundKind::UpSmash,
             GroundMove::Dsmash => GroundKind::DownSmash,
+            GroundMove::SpecialN | GroundMove::SpecialS | GroundMove::SpecialHi | GroundMove::SpecialLw => GroundKind::Special,
         }
     }
 }

@@ -1406,6 +1406,9 @@ impl GroundStarts {
             // A grab comes out where a jab does; the pivot grab only from its own search (`plan_ground`).
             GroundKind::Grab => self.jab,
             GroundKind::PivotGrab => false,
+            // A plain special is planned standing or walking in, where a jab is (TAIGA-1-US-6). Out of a dash or a run the game brings
+            // specials out too, but none of that is captured yet.
+            GroundKind::Special => self.jab,
         }
     }
 }
@@ -1425,6 +1428,8 @@ pub enum GroundKind {
     Grab,
     /// The pivot grab (CATCH_TURN): out of a dash, the stick back with the grab.
     PivotGrab,
+    /// A plain hitbox special (TAIGA-1-US-6): the special button, with the stick neutral, forward, up or down.
+    Special,
 }
 
 impl GroundKind {

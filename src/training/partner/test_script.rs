@@ -2334,6 +2334,11 @@ fn parse_rep(line: &str) -> Option<ListRep> {
                     "grab" => PartnerMove::GRAB,
                     "dash_grab" => PartnerMove::DASH_GRAB,
                     "pivot_grab" => PartnerMove::PIVOT_GRAB,
+                    // Plain hitbox specials from the ground (TAIGA-1-US-6).
+                    "special_n" => PartnerMove::NEUTRAL_SPECIAL,
+                    "special_s" => PartnerMove::SIDE_SPECIAL,
+                    "special_hi" => PartnerMove::UP_SPECIAL,
+                    "special_lw" => PartnerMove::DOWN_SPECIAL,
                     _ => return None,
                 }
             }
@@ -2723,7 +2728,7 @@ fn watch_sweep() {
                 menu.partner_reaction = reaction;
                 menu.save_state_slot = slot;
                 if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) {
-                    menu.partner_return_moves = list_rep(step).map_or(PartnerMove::AUTO, |r| r.moves);
+                    menu.partner_return_move_set = list_rep(step).map_or(PartnerMove::AUTO, |r| r.moves);
                 }
             }
             if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) {
@@ -2940,7 +2945,7 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         keep_line(format!("K f={} jump={}", frame, menu.partner_jump));
     } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == MOVE_ROW {
         let mut menu = lock_write(&MENU);
-        menu.partner_return_moves = match menu.partner_return_moves {
+        menu.partner_return_move_set = match menu.partner_return_move_set {
             PartnerMove::AUTO => PartnerMove::FORWARD_AIR,
             PartnerMove::FORWARD_AIR => PartnerMove::BACK_AIR,
             PartnerMove::BACK_AIR => PartnerMove::FAIR_SWEET_SPOT,
@@ -2955,7 +2960,7 @@ fn handle_dpad(p1: &Controller, frame: u32) {
             PartnerMove::FARORES_WIND => PartnerMove::NAYRUS_LOVE,
             _ => PartnerMove::AUTO,
         };
-        keep_line(format!("K f={} move={}", frame, menu.partner_return_moves));
+        keep_line(format!("K f={} move={}", frame, menu.partner_return_move_set));
     } else if p1.just_down.dpad_right() && [RETURN_SWEEP, TWO_OPPONENT_SWEEP, SPECIAL_SWEEP].contains(&SCENARIO.load(Relaxed)) {
         SWEEP_TABLE.store(
             match SCENARIO.load(Relaxed) {

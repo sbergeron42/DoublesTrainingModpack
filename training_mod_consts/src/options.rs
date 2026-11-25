@@ -939,6 +939,12 @@ byteflags! {
         pub GRAB = "Grab",
         pub DASH_GRAB = "Dash Grab",
         pub PIVOT_GRAB = "Pivot Grab",
+        // Plain hitbox specials from the ground (TAIGA-1-US-6, 2026-11-25), for any fighter whose special is plain; the row's key
+        // changed with them (`partner_return_move_set`).
+        pub NEUTRAL_SPECIAL = "Neutral Special",
+        pub SIDE_SPECIAL = "Side Special",
+        pub UP_SPECIAL = "Up Special",
+        pub DOWN_SPECIAL = "Down Special",
     }
 }
 

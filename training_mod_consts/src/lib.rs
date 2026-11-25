@@ -116,9 +116,10 @@ pub struct TrainingModpackMenu {
     // Added after the beta: a settings file without it loads with the default (the struct's serde(default)).
     pub partner_jump: PartnerJump,
     // Added after the Return Jump row, under its own key: a settings file without it loads with Auto. Renamed from partner_move when
-    // the neutral, up and down airs were added, from partner_moves when Zelda's specials were, and from partner_return_movess when the
-    // ground attacks were (milestone 3): a saved row of the old length would fail to load and take the whole file with it.
-    pub partner_return_moves: PartnerMove,
+    // the neutral, up and down airs were added, from partner_moves when Zelda's specials were, from partner_return_movess when the
+    // ground attacks were (milestone 3), and from partner_return_moves when the plain specials were (TAIGA-1-US-6): a saved row of
+    // the old length would fail to load and take the whole file with it.
+    pub partner_return_move_set: PartnerMove,
     // Added 2026-11-20 as partner_fast_fall (Auto/Always); Auto/Yes/No under its own key since 2026-11-21: a settings file
     // without it loads with Auto (serde(default)).
     pub partner_ff_use: PartnerFastFall,
@@ -267,7 +268,7 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_stimulus: PartnerStimulus::MOVE_START,
     partner_reaction: Delay::D15,
     partner_jump: PartnerJump::AUTO,
-    partner_return_moves: PartnerMove::AUTO,
+    partner_return_move_set: PartnerMove::AUTO,
     partner_ff_use: PartnerFastFall::AUTO,
     partner_follow_through: PartnerFollowThrough::OFF,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
@@ -1238,10 +1239,10 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     ));
     partner_tab_submenus.push(PartnerMove::to_submenu(
         "Return Move",
-        "partner_return_moves",
+        "partner_return_move_set",
         "Return Move (Return): What the partner hits with. X on a move: choose which of its hits it lands (Knee, Tipper...); none = any.
 Auto: an aerial that sends the opponent your way (Zelda: her late forward or back air). Sweet Spot, Meteor: the strongest hit.
-Jab, Dash Attack, Tilts, Smashes: standing, walking, dashing or running in; Up / Down: the forward tilt or smash angled. Grab: grabs the opponent as it lands, throws it toward you. Auto uses aerials only.
+Jab, Dash Attack, Tilts, Smashes: standing, walking, dashing or running in; Up / Down: the forward tilt or smash angled. Grab: grabs the opponent as it lands, throws it toward you. Neutral/Side/Up/Down Special: from the ground, for fighters whose special hits with its own body (no projectile, charge or travel). Auto uses aerials only.
 Zelda only: Din's Fire and Phantom Slash facing you, Farore's Wind past the opponent, Nayru's Love when it comes close.",
         ToggleSingle,
         false,
