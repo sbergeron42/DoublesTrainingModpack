@@ -2572,7 +2572,8 @@ fn pre_roll_input(case: PreRoll, t: u32) -> MappedInputs {
 
 /// Once a frame, from the partner's fighter hook, during the starts sweep. The return takes over when it stops or takes the partner.
 fn pre_roll() {
-    if returns::is_taken() || returns::is_held() {
+    // Whole Drill: the rep's plan is the partner's input from then on (the pre-roll runs to LAUNCH_AT + 45, past the jump).
+    if returns::is_taken() || returns::is_held() || (sweep_takeover() == PartnerTakeover::WHOLE_DRILL && returns::is_planned()) {
         return;
     }
     let t = WATCH_FRAME.load(Relaxed);
@@ -2582,6 +2583,11 @@ fn pre_roll() {
         return;
     };
     if !(PRE_ROLL_FROM..PRE_ROLL_TO).contains(&t) {
+        // Whole Drill (`sweep_takeover`): the rep owns the partner from its start, and isn't `taken`; letting go here dropped
+        // every input it planned (PC lane wdA, 2026-11-25: 16 of 24 reps "interrupted" on the jump's squat).
+        if sweep_takeover() == PartnerTakeover::WHOLE_DRILL && t >= PRE_ROLL_TO {
+            return;
+        }
         if partner::owns(ENTRY) {
             partner::set_owner(None);
         }
@@ -2649,9 +2655,20 @@ fn apply_list_rep(index: u32) {
     }
 }
 
+/// The takeover a sweep runs in: At The Hit, or Whole Drill with `partner/whole_drill` on the SD (2026-11-25, the user: drops
+/// worked At The Hit but not in Whole Drill, which no lane had run).
+fn sweep_takeover() -> PartnerTakeover {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::path::Path::new("sd:/ultimate/TrainingModpack/partner/whole_drill").exists()) {
+        PartnerTakeover::WHOLE_DRILL
+    } else {
+        PartnerTakeover::AT_THE_HIT
+    }
+}
+
 /// Once a frame during the At The Hit sweep: loads the save state at the start of each cycle, and sets the rows for its step.
 fn watch_sweep() {
-    if read_with(&MENU, |m| m.partner_takeover) != PartnerTakeover::AT_THE_HIT {
+    if read_with(&MENU, |m| m.partner_takeover) != sweep_takeover() {
         return;
     }
     let t = WATCH_FRAME.fetch_add(1, Relaxed);
@@ -2901,7 +2918,7 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         WATCH_FRAME.store(0, Relaxed);
         WATCH_CYCLES.store(0, Relaxed);
         rep::set_tag(0);
-        lock_write(&MENU).partner_takeover = PartnerTakeover::AT_THE_HIT;
+        lock_write(&MENU).partner_takeover = sweep_takeover();
         WATCH_SWEEPING.store(true, Relaxed);
         keep_line(format!("K f={} watch_sweep=1", frame));
     } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == TAKEOVER {
@@ -3025,7 +3042,7 @@ pub fn on_p1_mapped(out: *mut MappedInputs) {
     if !P1_SCRIPTED.load(Relaxed) {
         return;
     }
-    if WATCH_SWEEPING.load(Relaxed) && read_with(&MENU, |m| m.partner_takeover) == PartnerTakeover::AT_THE_HIT {
+    if WATCH_SWEEPING.load(Relaxed) && read_with(&MENU, |m| m.partner_takeover) == sweep_takeover() {
         if WATCH_FRAME.load(Relaxed) == WATCH_TILT_AT {
             // A rep list's rep may ask for the forward smash: the full stick on the frame A is pressed reads as a smash input.
             let stick = if P1_SMASH.load(Relaxed) { STICK } else { TILT_STICK };

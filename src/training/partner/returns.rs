@@ -428,6 +428,8 @@ struct Rep {
     // down, whose squat is the drop's ground frames (`DROP_SQUAT`) and whose hop is its fall to the floor below (`drop_fall`).
     drop: bool,
     drop_hop: Vec<f32>,
+    // Whole Drill: whether this rep's floors and drop fall are read (`whole_drill_drop_ready`), once, from where it stands.
+    wd_floors: bool,
     // The stage's floors (`stage_floors`; empty on a stage without platforms), the same less the platform a drop goes through, and
     // the full and short hop falling on past their takeoff height to the lowest floor (`plan::extend_fall`), for arcs that land
     // on a platform or leave one (`plan::land_on`).
@@ -663,6 +665,7 @@ impl Rep {
             air_hop: Vec::new(),
             drop: false,
             drop_hop: Vec::new(),
+            wd_floors: false,
             floors: Vec::new(),
             floors_drop: Vec::new(),
             hop_ext: Vec::new(),
@@ -1892,6 +1895,12 @@ pub fn watch(partner: i32) {
 #[cfg(feature = "partner_test")]
 pub fn is_taken() -> bool {
     REP.lock().map_or(false, |r| r.taken.is_some())
+}
+
+/// Whether this rep has a plan (or a special, or has jumped): Whole Drill's test sweep stops its pre-roll there.
+#[cfg(feature = "partner_test")]
+pub fn is_planned() -> bool {
+    REP.lock().map_or(false, |r| r.plan.is_some() || r.jump_frame.is_some() || r.special_plan.is_some() || r.ground_plan.is_some())
 }
 
 /// Whether the mod has stopped the partner's AI for this exchange, waiting for the return.
@@ -3614,6 +3623,74 @@ fn drop_only() -> bool {
 }
 
 /// Whether it can drop through the floor it's on: standing still on a platform.
+/// Whole Drill: whether the partner can drop through what it stands on now (`can_drop`, a full hop allowed), reading the stage's
+/// floors and the drop's fall the first time it can (At The Hit's planning reads them at the launch).
+unsafe fn whole_drill_drop_ready(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, x: f32, y: f32, vx: f32) -> bool {
+    if r.jumps == Jumps::Short || r.jumps == Jumps::Double || r.special.is_some() || r.ground_move.is_some() {
+        return false;
+    }
+    let status = StatusModule::status_kind(boma);
+    if !can_drop(boma, status, vx) {
+        return false;
+    }
+    if !r.wd_floors {
+        r.wd_floors = true;
+        set_floors(r, boma, x, y);
+        r.drop_hop = drop_fall(boma, x, y);
+    }
+    !r.drop_hop.is_empty()
+}
+
+/// The rep's move as a drop from standing at `x`, against the target's flight now.
+fn drop_plan(r: &mut Rep, now: u32, x: f32, y: f32, facing: f32, earliest: u32, cost: &mut Cost) -> Option<Planned> {
+    r.drop = true;
+    let pd = {
+        let kit = r.kit();
+        plan_steps(&kit, Partner::Standing { x, y }, facing, &r.target_from(now), earliest, &[Step::Full], cost)
+    };
+    r.drop = false;
+    pd
+}
+
+/// At The Hit's rule for a drop over a jump: the drop reaches, and the jump doesn't, or the drop hits sooner with a thin margin.
+fn drop_better(drop: &Option<Planned>, jump: &Option<Planned>) -> bool {
+    match (reaches(*drop), reaches(*jump)) {
+        (Some(_), None) => true,
+        (Some(d), Some(j)) => d.margin >= THIN_MARGIN && d.hit_on < j.hit_on,
+        _ => false,
+    }
+}
+
+/// Whole Drill before the DI shows: the drop from standing against every DI's flight (`check_going_now`'s fan), each reached with
+/// the wanted margin. The first DI's plan and the least margin.
+fn drop_going_now(r: &mut Rep, now: u32, x: f32, y: f32, lr: f32, hit: Hit) -> Option<(Plan, f32)> {
+    let start = Instant::now();
+    r.set_hit(hit);
+    let mut cost = NO_COST;
+    let mut first: Option<Plan> = None;
+    let mut least = f32::MAX;
+    r.drop = true;
+    for k in 0..r.fan.len() {
+        let planned = {
+            let kit = r.kit();
+            plan_steps(&kit, Partner::Standing { x, y }, lr, &r.fan_target(k, now), 1, &[Step::Full], &mut cost)
+        };
+        match reaches(planned) {
+            Some(p) if p.margin >= WANTED_MARGIN => {
+                least = least.min(p.margin);
+                first = first.or(Some(p));
+            }
+            _ => {
+                first = None;
+                break;
+            }
+        }
+    }
+    r.drop = false;
+    r.fan_plan_us = r.fan_plan_us.max(us_since(start));
+    first.map(|p| (p, least))
+}
+
 unsafe fn can_drop(boma: &mut BattleObjectModuleAccessor, status: i32, vx: f32) -> bool {
     (status == *FIGHTER_STATUS_KIND_WAIT || status == *FIGHTER_STATUS_KIND_WALK || status == *FIGHTER_STATUS_KIND_WALK_BRAKE)
         && vx.abs() < STANDING_SPEED
@@ -3737,7 +3814,9 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             let (hit, turns) = choices(r.moves, away)[0].unwrap_or((fallback_hit(), false));
             let turn = if turns { frames_to_turn(Start::Ground, StatusModule::status_kind(boma)) } else { 0 };
             if r.launch_final.is_none() && !r.fan.is_empty() && !turns && !r.fan_decided {
-                plan_before_di(r, now, x, PostureModule::pos_y(boma), lr, gate, hit);
+                let y = PostureModule::pos_y(boma);
+                let drop = now + 1 >= gate && whole_drill_drop_ready(r, boma, x, y, vx);
+                plan_before_di(r, now, x, y, lr, gate, hit, drop);
             }
             if r.plan.is_none() && r.launch_final.is_some() && (!turns || (turn > 0 && now + 1 >= gate)) {
                 // The launch is final: plan the whole return from here.
@@ -3759,6 +3838,21 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
                 let planned = {
                     let kit = r.kit();
                     plan_costed(&kit, from, facing, &r.target_from(now), earliest, &mut cost)
+                };
+                // The same move as a drop through the platform it stands on (2026-11-25, the user: drops worked At The Hit but
+                // not in Whole Drill, whose planning had none): At The Hit's rule at the launch, taken where the jump doesn't
+                // reach, or where the drop hits sooner with at least a thin margin.
+                let (planned, turn) = if whole_drill_drop_ready(r, boma, x, y, vx) {
+                    let drop_from = if turns { DROP_TURN + 1 } else { earliest };
+                    let pd = drop_plan(r, now, x, y, facing, drop_from, &mut cost);
+                    if drop_better(&pd, &planned) {
+                        r.drop = true;
+                        (pd, if turns { DROP_TURN } else { 0 })
+                    } else {
+                        (planned, turn)
+                    }
+                } else {
+                    (planned, turn)
                 };
                 let took = us_since(start);
                 if took > r.plan_us {
@@ -4099,15 +4193,27 @@ fn check_going_now(r: &mut Rep, now: u32, from: Partner, lr: f32, hit: Hit) -> O
 }
 
 /// Whole Drill, before the target's DI shows: goes now if `check_going_now` says so. The plan is made again once the DI shows, in the
-/// air.
-fn plan_before_di(r: &mut Rep, now: u32, x: f32, y: f32, lr: f32, gate: u32, hit: Hit) {
+/// air. `drop`: it stands where it can drop through (`whole_drill_drop_ready`); the drop is checked against every DI's flight too,
+/// and taken as `early_return` takes it: where the jump doesn't reach them all, or where it hits sooner with a thin margin.
+fn plan_before_di(r: &mut Rep, now: u32, x: f32, y: f32, lr: f32, gate: u32, hit: Hit, drop: bool) {
     if now + 1 < gate {
         return;
     }
-    let Some(plan) = check_going_now(r, now, Partner::Standing { x, y }, lr, hit) else { return };
+    let jumped = check_going_now(r, now, Partner::Standing { x, y }, lr, hit);
+    let dropped = if drop { drop_going_now(r, now, x, y, lr, hit) } else { None };
+    let (plan, is_drop) = match (jumped, dropped) {
+        (j, Some((d, least))) if j.map_or(true, |j| least >= THIN_MARGIN && d.hit_on < j.hit_on) => (d, true),
+        (Some(j), _) => (j, false),
+        _ => return,
+    };
+    if is_drop {
+        r.fan_decided = true;
+        r.early = Some(now + 1);
+    }
     if cfg!(feature = "partner_shadow_early") {
         return;
     }
+    r.drop = is_drop;
     r.first = Some((plan, None));
     r.plan = Some(plan);
     r.plan_miss = None;
