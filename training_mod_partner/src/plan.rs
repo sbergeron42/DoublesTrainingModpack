@@ -1689,6 +1689,18 @@ pub struct GroundPlanned {
     pub miss: Option<Miss>,
 }
 
+/// The best of several ground plans that land (`miss` none), for one return with more than one way to do it (TAIGA-1-US-9: Grab
+/// with a facing, planned as the standing, dash and pivot grab that have it): one that lands by `THIN_MARGIN` or more first; then
+/// robust and deep; then the soonest hit; then the widest margin. Each candidate is tagged (`T`: its hit) and comes back with its
+/// plan. None: none lands.
+pub fn best_ground<T: Copy>(cands: &[(T, Option<GroundPlanned>)]) -> Option<(T, GroundPlanned)> {
+    let key = |p: &GroundPlan| (p.margin < THIN_MARGIN, !(p.robust && p.deep), p.hit_on, -p.margin);
+    cands
+        .iter()
+        .filter_map(|(t, p)| p.filter(|p| p.miss.is_none()).map(|p| (*t, p)))
+        .min_by(|(_, a), (_, b)| key(&a.plan).partial_cmp(&key(&b.plan)).unwrap_or(core::cmp::Ordering::Equal))
+}
+
 /// A dash held this long at most before a ground attack, as a run before a jump (`MAX_RUN`).
 pub const GROUND_MAX_HOLD: u32 = MAX_RUN;
 /// After letting a dash go, an attack's input up to this many frames after the first it may come on (`ground_starts`).

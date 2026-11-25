@@ -1,9 +1,11 @@
 //! The throw feeder: the partner grabs the opponent, pummels a chosen number of times and throws, so you can practise the
 //! followup. Then the scene resets and it goes again. The Partner menu tab sets it up.
 //!
-//! The Mode row's other drill, Return (`returns.rs`), runs in the same reps: you hit the opponent and the partner hits it
-//! back to you. This file handles the reps for both. Return's At The Hit has no reps: the partner plays as a CPU, nothing
-//! resets, and each exchange starts at your hit.
+//! Return (`returns.rs`) runs in the same reps: you hit the opponent and the partner hits it back to you. Since TAIGA-1-US-11
+//! the two are rows of their own, Grab on Reset and Return, and both may be on: the rep starts with the grab and throw, and the
+//! return follows your followup. This file handles the reps for both. Return's At The Hit has no reps: the partner plays as a
+//! CPU, nothing resets, and each exchange starts at your hit; with Grab on Reset on too, each load starts with the grab and
+//! throw, played by the mod, and the watch begins as it throws.
 //!
 //! A rep's throw and pummels are rolled once, when it begins. Inputs go through the partner's channel like any other: published
 //! in a fighter hook on frame N, written by the control call on frame N + 1.
@@ -109,8 +111,21 @@ static LAST_FRAME: AtomicU32 = AtomicU32::new(u32::MAX);
 static LAST_PARTNER_FRAME: AtomicU32 = AtomicU32::new(u32::MAX);
 static LAST_TARGET_FRAME: AtomicU32 = AtomicU32::new(u32::MAX);
 static REPS_FINISHED: AtomicU32 = AtomicU32::new(0);
-// The Mode row as this rep started.
+// The Return and Grab on Reset rows as this rep started.
 static RETURNING: AtomicBool = AtomicBool::new(false);
+static FEEDING: AtomicBool = AtomicBool::new(false);
+// Whether `returns` is running in this rep: from its start without Grab on Reset, from the throw with it.
+static RETURN_LIVE: AtomicBool = AtomicBool::new(false);
+
+/// The Grab on Reset row (TAIGA-1-US-11): each rep starts with the partner's grab, pummels and throw.
+fn grab_on_reset() -> bool {
+    read_with(&MENU, |m| m.partner_grab_on_reset) == OnOff::ON
+}
+
+/// The Return row (TAIGA-1-US-11): the partner returns what you hit.
+fn return_on() -> bool {
+    read_with(&MENU, |m| m.partner_return) == OnOff::ON
+}
 
 /// How many reps have ended.
 pub fn reps_finished() -> u32 {
@@ -183,7 +198,7 @@ unsafe fn slot_fits_match() -> bool {
 
 /// Whether Return's At The Hit is on. It needs no save states: nothing resets.
 fn at_the_hit() -> bool {
-    read_with(&MENU, |m| m.partner_mode == PartnerMode::RETURN && m.partner_takeover == PartnerTakeover::AT_THE_HIT)
+    return_on() && read_with(&MENU, |m| m.partner_takeover) == PartnerTakeover::AT_THE_HIT
 }
 
 fn usable_partner(entry: i32) -> bool {
@@ -197,6 +212,11 @@ unsafe fn wanted_partner() -> i32 {
         UNUSABLE_FRAMES.store(0, Relaxed);
         return NONE;
     };
+    // Neither Grab on Reset nor Return: nothing for the partner to do, so it stays a CPU.
+    if !grab_on_reset() && !return_on() {
+        UNUSABLE_FRAMES.store(0, Relaxed);
+        return NONE;
+    }
     if !doubles::is_team_mode() || !is_ready_go() {
         UNUSABLE_FRAMES.store(0, Relaxed);
         return NONE;
@@ -258,6 +278,8 @@ fn stop_rep(reason: &'static str) {
 /// At The Hit: the partner is a CPU again, and the next pass is watched for.
 fn start_watching() {
     RETURNING.store(true, Relaxed);
+    FEEDING.store(false, Relaxed);
+    RETURN_LIVE.store(true, Relaxed);
     TARGET.store(NONE, Relaxed);
     returns::begin();
     returns::watch(PARTNER.load(Relaxed));
@@ -320,18 +342,22 @@ unsafe fn start_rep(from_load: bool) {
     THROW_MOTION.store(0, Relaxed);
     TARGET_FREE.store(0, Relaxed);
     TARGET_DEAD.store(false, Relaxed);
-    let returning = read_with(&MENU, |m| m.partner_mode) == PartnerMode::RETURN;
+    let (feeding, returning) = (grab_on_reset(), return_on());
     RETURNING.store(returning, Relaxed);
-    if returning {
+    FEEDING.store(feeding, Relaxed);
+    // With Grab on Reset the return starts at the throw (`return_after_throw`).
+    RETURN_LIVE.store(returning && !feeding, Relaxed);
+    if returning && !feeding {
         returns::begin();
     }
     // Whole Drill: the partner is the mod's for every rep. It was taken only when chosen (`hand_over`), so a return that let it go
     // (a ground return's AI let go, or taking it with no entry) left it to its AI for every rep after (MORTALITY, 2026-11-22).
-    if !WATCHING.load(Relaxed) {
+    // At The Hit, the mod plays its grab and throw (Grab on Reset), then gives it back.
+    if !WATCHING.load(Relaxed) || feeding {
         partner::set_owner(Some(partner_entry));
     }
-    // In a return, the target is yours to hit: it isn't held.
-    let hold_target = !returning && read_with(&MENU, |m| m.partner_target_escape) == TargetEscape::NEVER;
+    // In a return, the target is yours to hit: it isn't held. Grabbed, it's held until the throw.
+    let hold_target = feeding && read_with(&MENU, |m| m.partner_target_escape) == TargetEscape::NEVER;
     partner::set_held(if hold_target { Some(target) } else { None });
     if from_load {
         rep::begin_from_load();
@@ -366,7 +392,8 @@ unsafe fn place(boma: *mut BattleObjectModuleAccessor) {
     let (partner_entry, target) = (PARTNER.load(Relaxed), TARGET.load(Relaxed));
     let (me, them, you) = (save_states::saved_spot(partner_entry), save_states::saved_spot(target), save_states::saved_spot(0));
     let positioning = read_with(&MENU, |m| m.partner_positioning);
-    if RETURNING.load(Relaxed) {
+    // A rep that starts with a grab is placed for the grab, whether a return follows or not.
+    if RETURNING.load(Relaxed) && !FEEDING.load(Relaxed) {
         // The partner faces you, to send the opponent back your way. Free Random moves it a little, if there's ground.
         let mut x = me.x;
         if positioning == PartnerPositioning::FREE_RANDOM && me.grounded {
@@ -408,7 +435,7 @@ unsafe fn place(boma: *mut BattleObjectModuleAccessor) {
 }
 
 fn log_detail() {
-    if rep::logging() && RETURNING.load(Relaxed) {
+    if rep::logging() && RETURN_LIVE.load(Relaxed) {
         rep::set_detail(format!(
             "partner={} target={} pos={} {}",
             PARTNER.load(Relaxed),
@@ -445,7 +472,7 @@ const HUMAN_LOG_MAX: u64 = 1 << 20;
 /// logs", and a release build wrote none): the mode, the outcome, its message and the rep's detail (`returns::detail`).
 fn human_log(result: &str, message: &str) {
     use std::io::Write;
-    if !RETURNING.load(Relaxed) {
+    if !RETURN_LIVE.load(Relaxed) {
         return;
     }
     if std::fs::metadata(HUMAN_LOG).map_or(false, |m| m.len() > HUMAN_LOG_MAX) {
@@ -514,7 +541,22 @@ unsafe fn on_frame(boma: *mut BattleObjectModuleAccessor) {
         rep::set_logging(true);
     }
     P1_X.store(PostureModule::pos_x(boma).to_bits(), Relaxed);
-    if watching {
+    // At The Hit with Grab on Reset: a load starts the mod's grab and throw (the feeder's own steps, below), and the watch begins as
+    // it throws (`return_after_throw`).
+    let feeding_now = matches!(phase(), Phase::Reset | Phase::Grab | Phase::Hold | Phase::Throw);
+    if watching && !feeding_now {
+        let paused = arrange::active() || read(&VANILLA_MENU_ACTIVE) || read(&QUICK_MENU_ACTIVE);
+        if grab_on_reset() && save_states::is_loading() && !paused && slot_fits_match() {
+            WATCH_RESET_AT.store(0, Relaxed);
+            stop_rep("load");
+            start_rep(true);
+            return;
+        }
+        // A grab-and-throw rep that ended without a throw (missed, escaped): the partner is a CPU again, watched.
+        if phase() != Phase::Watch {
+            partner::set_owner(None);
+            start_watching();
+        }
         let reset_at = WATCH_RESET_AT.load(Relaxed);
         if reset_at != 0 && save_states::is_loading() {
             // Loaded already (your Load State, or a test cycle's): nothing left to reset.
@@ -574,16 +616,18 @@ unsafe fn on_frame(boma: *mut BattleObjectModuleAccessor) {
             }
             if rep::state() == rep::RepState::Running {
                 save_states::clear_placements();
-                if RETURNING.load(Relaxed) {
+                if FEEDING.load(Relaxed) {
+                    set_phase(Phase::Grab);
+                } else {
                     returns::on_running();
                     set_phase(Phase::Return);
                     returns::on_p1_frame(boma);
-                } else {
-                    set_phase(Phase::Grab);
                 }
             }
         }
         Phase::Return if !loading => returns::on_p1_frame(boma),
+        // Grab on Reset and Return: your followup is watched for from the throw (`return_after_throw`).
+        Phase::Followup if !loading && RETURN_LIVE.load(Relaxed) => returns::on_p1_frame(boma),
         Phase::Off => {}
         _ => {
             // The Load State combo, or Save State Autoload after a KO.
@@ -627,6 +671,24 @@ unsafe fn resolve_smart(module_accessor: &mut BattleObjectModuleAccessor) {
     let p1_in_front = to_p1 * PostureModule::lr(module_accessor) >= 0.0;
     assign(&THROW, if p1_in_front { PartnerThrow::FORWARD } else { PartnerThrow::BACK });
     SMART_USED.store(true, Relaxed);
+}
+
+/// Grab on Reset and Return both on (TAIGA-1-US-11): the throw is under way, and the return follows your followup. Whole Drill: the
+/// same rep goes on, `returns` counting only your hit as the pass (`returns::after_throw`); the Followup phase still ends it if you
+/// never hit. At The Hit: the grab-and-throw rep ends here, the partner is a CPU again, and your followup is watched for.
+fn return_after_throw() {
+    if WATCHING.load(Relaxed) {
+        log_detail();
+        rep::end("thrown");
+        REPS_FINISHED.fetch_add(1, Relaxed);
+        partner::set_held(None);
+        partner::set_owner(None);
+        start_watching();
+        return;
+    }
+    returns::begin();
+    returns::after_throw();
+    RETURN_LIVE.store(true, Relaxed);
 }
 
 /// The partner let go early: the target got out, or someone broke it up.
@@ -691,6 +753,9 @@ unsafe fn on_partner_frame(module_accessor: &mut BattleObjectModuleAccessor, sta
                     Relaxed,
                 );
                 set_phase(Phase::Followup);
+                if RETURNING.load(Relaxed) {
+                    return_after_throw();
+                }
             } else if !is_holding(status) {
                 hold_ended(status);
             } else if in_phase_frames() > THROW_TIMEOUT_FRAMES {
@@ -717,6 +782,16 @@ unsafe fn on_partner_frame(module_accessor: &mut BattleObjectModuleAccessor, sta
             }
         }
         Phase::Followup => {
+            // A return following the throw: it ends the rep once your hit has started it, else the followup's own ends do.
+            if RETURN_LIVE.load(Relaxed) {
+                if let Some((result, message)) = returns::on_partner_frame(module_accessor) {
+                    finish(result, Some(&message));
+                    return;
+                }
+                if returns::has_contact() {
+                    return;
+                }
+            }
             if TARGET_DEAD.load(Relaxed) {
                 finish("ko", None);
             } else if TARGET_FREE.load(Relaxed) >= FOLLOWUP_FREE_FRAMES {
@@ -793,17 +868,23 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
         if LAST_PARTNER_FRAME.swap(frame, Relaxed) != frame {
             on_partner_frame(module_accessor, status);
         }
-    } else if matches!(phase(), Phase::Return | Phase::Watch) {
-        // The return's target is whichever opponent gets hit.
-        let partner_entry = PARTNER.load(Relaxed);
-        if (1..4).contains(&entry)
-            && !doubles::are_teammates(entry, partner_entry)
-            && LAST_OPPONENT_FRAME[entry as usize].swap(frame, Relaxed) != frame
-        {
-            let partner_hit = accessor(partner_entry).map_or(false, |boma| AttackModule::is_infliction_status(boma, *COLLISION_KIND_MASK_HIT));
-            returns::on_opponent_frame(module_accessor, entry, partner_hit);
+    } else {
+        let returning_phase = matches!(phase(), Phase::Return | Phase::Watch);
+        // The return's target is whichever opponent gets hit: in a return's own phases, and in the followup after a throw when a
+        // return follows it (Grab on Reset and Return both on).
+        if returning_phase || (phase() == Phase::Followup && RETURN_LIVE.load(Relaxed)) {
+            let partner_entry = PARTNER.load(Relaxed);
+            if (1..4).contains(&entry)
+                && !doubles::are_teammates(entry, partner_entry)
+                && LAST_OPPONENT_FRAME[entry as usize].swap(frame, Relaxed) != frame
+            {
+                let partner_hit =
+                    accessor(partner_entry).map_or(false, |boma| AttackModule::is_infliction_status(boma, *COLLISION_KIND_MASK_HIT));
+                returns::on_opponent_frame(module_accessor, entry, partner_hit);
+            }
         }
-    } else if entry == TARGET.load(Relaxed) && LAST_TARGET_FRAME.swap(frame, Relaxed) != frame {
-        on_target_frame(module_accessor, status);
+        if !returning_phase && entry == TARGET.load(Relaxed) && LAST_TARGET_FRAME.swap(frame, Relaxed) != frame {
+            on_target_frame(module_accessor, status);
+        }
     }
 }

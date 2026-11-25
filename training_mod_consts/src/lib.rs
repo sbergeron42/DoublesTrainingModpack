@@ -109,7 +109,10 @@ pub struct TrainingModpackMenu {
     pub partner_positioning: PartnerPositioning,
     pub partner_target_escape: TargetEscape,
     pub partner_auto_reset: OnOff,
-    pub partner_mode: PartnerMode,
+    // The Mode row (Throw Feeder / Return, partner_mode) became these two, under their own keys (TAIGA-1-US-11, 2026-11-25): the
+    // partner can grab on reset and return in the same rep. training_mod_tui::migrate_menu converts a saved Mode row.
+    pub partner_grab_on_reset: OnOff,
+    pub partner_return: OnOff,
     pub partner_takeover: PartnerTakeover,
     pub partner_stimulus: PartnerStimulus,
     pub partner_reaction: Delay,
@@ -117,13 +120,17 @@ pub struct TrainingModpackMenu {
     pub partner_jump: PartnerJump,
     // Added after the Return Jump row, under its own key: a settings file without it loads with Auto. Renamed from partner_move when
     // the neutral, up and down airs were added, from partner_moves when Zelda's specials were, and from partner_return_movess when the
-    // ground attacks were (milestone 3): a saved row of the old length would fail to load and take the whole file with it.
-    pub partner_return_moves: PartnerMove,
+    // ground attacks were (milestone 3): a saved row of the old length would fail to load and take the whole file with it. Renamed
+    // from partner_return_moves when Dash Grab and Pivot Grab became Grab's facing (TAIGA-1-US-9): common::menu migrates the old row.
+    pub partner_return_move_row: PartnerMove,
     // Added 2026-11-20 as partner_fast_fall (Auto/Always); Auto/Yes/No under its own key since 2026-11-21: a settings file
     // without it loads with Auto (serde(default)).
     pub partner_ff_use: PartnerFastFall,
     // Added 2026-11-22 under its own key: a settings file without it loads with Off (serde(default)).
     pub partner_follow_through: PartnerFollowThrough,
+    // Added 2026-11-25 (TAIGA-1-US-9) under its own key: a settings file without it loads with Facing Toward (serde(default)). Not
+    // a row of the Partner tab: Grab's own page (X on Grab) sets it, and common::menu carries it into the saved menu.
+    pub partner_grab_facing: PartnerGrabFacing,
     #[serde(default)]
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
 }
@@ -262,14 +269,16 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_positioning: PartnerPositioning::SAVED,
     partner_target_escape: TargetEscape::NEVER,
     partner_auto_reset: OnOff::ON,
-    partner_mode: PartnerMode::THROW_FEEDER,
+    partner_grab_on_reset: OnOff::ON,
+    partner_return: OnOff::OFF,
     partner_takeover: PartnerTakeover::WHOLE_DRILL,
     partner_stimulus: PartnerStimulus::MOVE_START,
     partner_reaction: Delay::D15,
     partner_jump: PartnerJump::AUTO,
-    partner_return_moves: PartnerMove::AUTO,
+    partner_return_move_row: PartnerMove::AUTO,
     partner_ff_use: PartnerFastFall::AUTO,
     partner_follow_through: PartnerFollowThrough::OFF,
+    partner_grab_facing: PartnerGrabFacing::TOWARD,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
 };
 
@@ -1147,14 +1156,21 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     partner_tab_submenus.push(PartnerFighter::to_submenu(
         "Partner",
         "partner",
-        "Partner: A CPU on your team the mod plays, to feed you throws.\nThe drill uses the save state slot: Arrange Fighters, then Save State.",
+        "Partner: A CPU on your team the mod plays: it grabs on reset, returns what you hit, or both.\nThe drill uses the save state slot: Arrange Fighters, then Save State.",
         ToggleSingle,
         false,
     ));
-    partner_tab_submenus.push(PartnerMode::to_submenu(
-        "Mode",
-        "partner_mode",
-        "Mode: Throw Feeder: the partner grabs and throws the opponent for your followup.\nReturn: you hit the opponent, and the partner (Zelda) hits it back to you with forward air's late hit.",
+    partner_tab_submenus.push(OnOff::to_submenu(
+        "Grab on Reset",
+        "partner_grab_on_reset",
+        "Grab on Reset: On: each rep starts with the partner grabbing the opponent, pummeling and throwing it (Throw, Pummels)\nfor your followup. With Return on too, it then returns what your followup hits. Off: no grab.",
+        ToggleSingle,
+        false,
+    ));
+    partner_tab_submenus.push(OnOff::to_submenu(
+        "Return",
+        "partner_return",
+        "Return: On: when you hit the opponent, the partner hits it back to you with Return Move (Grab included).\nWith Grab on Reset on too, it returns your followup after its throw. Off: no returns.",
         ToggleSingle,
         false,
     ));
@@ -1168,14 +1184,14 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     partner_tab_submenus.push(PartnerThrow::to_submenu(
         "Throw",
         "partner_throws",
-        "Throw: Which throw the partner uses. Several: one at random each rep.\nSmart: forward or back, whichever goes toward you at that moment.",
+        "Throw (Grab on Reset): Which throw the partner uses. Several: one at random each rep.\nSmart: forward or back, whichever goes toward you at that moment.",
         ToggleMultiple,
         false,
     ));
     partner_tab_submenus.push(PartnerPummels::to_submenu(
         "Pummels",
         "partner_pummels",
-        "Pummels: How many times the partner pummels before throwing. Several: one at random each rep.",
+        "Pummels (Grab on Reset): How many times the partner pummels before throwing. Several: one at random each rep.",
         ToggleMultiple,
         false,
     ));
@@ -1238,10 +1254,10 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     ));
     partner_tab_submenus.push(PartnerMove::to_submenu(
         "Return Move",
-        "partner_return_moves",
+        "partner_return_move_row",
         "Return Move (Return): What the partner hits with. X on a move: choose which of its hits it lands (Knee, Tipper...); none = any.
 Auto: an aerial that sends the opponent your way (Zelda: her late forward or back air). Sweet Spot, Meteor: the strongest hit.
-Jab, Dash Attack, Tilts, Smashes: standing, walking, dashing or running in; Up / Down: the forward tilt or smash angled. Grab: grabs the opponent as it lands, throws it toward you. Auto uses aerials only.
+Jab, Dash Attack, Tilts, Smashes: standing, walking, dashing or running in; Up / Down: the forward tilt or smash angled. Grab: grabs the opponent as it lands, throws it toward you; X on Grab: facing you or away. Auto uses aerials only.
 Zelda only: Din's Fire and Phantom Slash facing you, Farore's Wind past the opponent, Nayru's Love when it comes close.",
         ToggleSingle,
         false,

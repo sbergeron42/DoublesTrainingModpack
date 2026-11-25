@@ -393,6 +393,9 @@ struct Rep {
     target_was_launched: bool,
     // At The Hit: the partner is a CPU until `taken`, the frame the mod took it.
     watch: bool,
+    // Whole Drill after the partner's own throw (Grab on Reset and Return both on, TAIGA-1-US-11): only your hit is the pass, as At
+    // The Hit tells it (the attacker colour), not the throw's damage; a whiffed attack starts over.
+    p1_only: bool,
     partner: i32,
     taken: Option<u32>,
     // At The Hit: whether its AI is stopped, waiting for the return; the frames that started and ended; whether it's over for this
@@ -569,6 +572,10 @@ struct Rep {
     // rep's end can't tell: a strong throw (Bowser's, Wario's) carries it past you (PC lane gc1, 2026-11-24: 28 of Bowser's 48
     // grabs scored wrong_way, thrown toward you and landing beyond).
     throw_toward: i8,
+    // Grab's facing (TAIGA-1-US-9): the one asked for (+1 facing you, -1 facing away, 0 either: a test rep's forced grab), and the
+    // one the partner had as it first held the target (0 before).
+    grab_want: i8,
+    grab_faced: i8,
     /// The jab string's parts pressed for so far (follow-through, `jab_string_press`): the last part pressed from.
     string_pressed: u32,
     /// Frames `jab_string_press` has run in a window (it taps on every other one), and each tap's part and the part's frame, for
@@ -641,6 +648,7 @@ impl Rep {
             damage: [None; 4],
             target_was_launched: false,
             watch: false,
+            p1_only: false,
             partner: -1,
             taken: None,
             held: false,
@@ -754,6 +762,8 @@ impl Rep {
             grabbed: None,
             throw_dir: 0,
             throw_toward: 0,
+            grab_want: 0,
+            grab_faced: 0,
             string_pressed: 0,
             string_last_tap: 0,
             string_taps: Vec::new(),
@@ -1812,7 +1822,7 @@ pub fn begin() {
         PartnerJump::DOUBLE_JUMP => Jumps::Double,
         _ => Jumps::Auto,
     };
-    let moves = read_with(&MENU, |m| m.partner_return_moves);
+    let moves = read_with(&MENU, |m| m.partner_return_move_row);
     if let Ok(mut r) = REP.lock() {
         let (mut path, mut stun) = (core::mem::take(&mut r.path), core::mem::take(&mut r.stun));
         let (mut shapes, scratch) = (core::mem::take(&mut r.shapes), core::mem::take(&mut r.scratch));
@@ -1856,10 +1866,30 @@ fn ground_move_of(moves: PartnerMove) -> Option<GroundMove> {
         PartnerMove::FTILT_DOWN => Some(GroundMove::FtiltLw),
         PartnerMove::FSMASH_UP => Some(GroundMove::FsmashHi),
         PartnerMove::FSMASH_DOWN => Some(GroundMove::FsmashLw),
+        // One Grab, by facing (TAIGA-1-US-9): `watch_ground` plans the standing, dash and pivot grab that have it.
         PartnerMove::GRAB => Some(GroundMove::Grab),
-        PartnerMove::DASH_GRAB => Some(GroundMove::DashGrab),
-        PartnerMove::PIVOT_GRAB => Some(GroundMove::PivotGrab),
         _ => None,
+    }
+}
+
+/// The grabs Grab plans with (TAIGA-1-US-9): standing (or turned round where it stands), out of a dash, and the pivot grab.
+const GRAB_MOTIONS: [GroundMove; 3] = [GroundMove::Grab, GroundMove::DashGrab, GroundMove::PivotGrab];
+
+/// A test rep's grab (`test_script`'s `dash_grab`, `pivot_grab`, `grab_any`): 0 none (the menu's facing, all three grabs), else
+/// 1 + the one grab of `GRAB_MOTIONS` (or 4 for all three) planned facing either way, as before TAIGA-1-US-9.
+pub static TEST_GRAB: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// The grabs to plan and the facing they must have (+1 facing you, -1 away, 0 either) for a Grab return.
+fn grab_plan_set() -> (&'static [GroundMove], i8) {
+    match TEST_GRAB.load(Relaxed) {
+        1 => (&GRAB_MOTIONS[0..1], 0),
+        2 => (&GRAB_MOTIONS[1..2], 0),
+        3 => (&GRAB_MOTIONS[2..3], 0),
+        4 => (&GRAB_MOTIONS, 0),
+        _ => {
+            let away = crate::training::partner::hit_choice::grab_facing() == training_mod_consts::PartnerGrabFacing::AWAY;
+            (&GRAB_MOTIONS, if away { -1 } else { 1 })
+        }
     }
 }
 
@@ -1889,6 +1919,20 @@ pub fn watch(partner: i32) {
         r.partner = partner;
         r.began = Some(frame_counter::ingame_frames());
     }
+}
+
+/// Whole Drill, from a new `begin`, after the partner's throw (Grab on Reset and Return both on): the rep is on, and only your hit
+/// counts as the pass (`Rep::p1_only`).
+pub fn after_throw() {
+    if let Ok(mut r) = REP.lock() {
+        r.p1_only = true;
+        r.began = Some(frame_counter::ingame_frames());
+    }
+}
+
+/// Whether your pass has hit the opponent this exchange: from then the return is under way.
+pub fn has_contact() -> bool {
+    REP.lock().map_or(false, |r| r.contact.is_some())
 }
 
 /// Whether the mod has taken the partner for this exchange.
@@ -1925,7 +1969,7 @@ pub unsafe fn on_p1_frame(boma: *mut BattleObjectModuleAccessor) {
     let status = StatusModule::status_kind(boma);
     let attacking = is_attack_status(status);
     r.p1_throwing = status == *FIGHTER_STATUS_KIND_THROW;
-    if r.watch && r.contact.is_none() && !attacking {
+    if (r.watch || r.p1_only) && r.contact.is_none() && !attacking {
         // An attack that whiffed isn't a pass: the next one starts over.
         r.move_start = None;
         r.first_hitbox = None;
@@ -1958,7 +2002,7 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
     // Hit, the partner's AI can hit them too, so it has to be your move, and the latest hit counts until it's taken over.
     let open = r.contact.is_none() || (r.watch && r.taken.is_none());
     let color = WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_ATTACKER_COLOR);
-    if rose && r.attack_frame.is_none() && open && (!r.watch || color == P1_ATTACKER_COLOR || r.p1_throwing) {
+    if rose && r.attack_frame.is_none() && open && (!(r.watch || r.p1_only) || color == P1_ATTACKER_COLOR || r.p1_throwing) {
         r.target = Some(entry);
         r.contact = Some(now);
         r.launch_final = None;
@@ -3755,6 +3799,15 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     if now.wrapping_sub(r.taken.unwrap_or(began)) > MAX_FRAMES {
         return end(r, "timeout", "Timed out");
     }
+    // After its own throw (`p1_only`), the partner can't act until the throw is over: nothing is planned until then, so a quick
+    // followup isn't planned from a partner still in its throw (Whole Drill's plans start from it standing). Later plans just have
+    // less time, and say so ("too late") if there isn't enough.
+    if r.p1_only && r.plan.is_none() && r.jump_frame.is_none() && r.ground_plan.is_none() && r.special_plan.is_none() {
+        let status = StatusModule::status_kind(boma);
+        if status == *FIGHTER_STATUS_KIND_THROW || is_holding(status) || is_catching(status) {
+            return None;
+        }
+    }
 
     if let Some((hit_frame, _)) = r.hit {
         partner::publish(MappedInputs::empty(), None);
@@ -4301,7 +4354,7 @@ pub fn detail() -> String {
          fan_hit={} hitlag_read={} hitlag_end={} fan_checks={} fan_last={} early={} early_mode={} fan_us={} fan_plan_us={} fan_err20={:.3} fan_di={} \
          special={} press_on={} second_on={} steer={} age_charge={} special_hit_on={} special_id={} special_damage={:.2} \
          special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} \
-         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} ground_motion={} grabbed={} throw_dir={} throw_toward={} string_taps={} choice={} after_hits={} result={}",
+         ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} ground_motion={} grabbed={} throw_dir={} throw_toward={} grab_facing={},{} string_taps={} choice={} after_hits={} result={}",
         r.planning as i32,
         r.start_x,
         match r.stimulus {
@@ -4477,6 +4530,8 @@ pub fn detail() -> String {
         r.grabbed.map_or(-1, |f| f as i64),
         r.throw_dir,
         r.throw_toward,
+        r.grab_want,
+        r.grab_faced,
         if r.string_taps.is_empty() { "-".to_string() } else { r.string_taps.iter().map(|(p, f)| format!("{p}:{f}")).collect::<Vec<_>>().join(",") },
         if r.choice.is_empty() { "-".to_string() } else { r.choice.iter().map(|c| c.name.replace(' ', "_")).collect::<Vec<_>>().join("|") },
         r.after_hits,
@@ -4626,7 +4681,17 @@ unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
                        -> Watched {
     let Some(contact) = r.contact else { return Watched::Wait };
     let toward = if r.p1_x >= x { 1.0 } else { -1.0 };
-    let options = ground_options(mv, toward);
+    // Grab (TAIGA-1-US-9): the standing, dash and pivot grab, each facing the way the menu asks (toward you or away), the best that
+    // lands taken (`best_ground`). The throw then goes toward you either way (`ground_frame`): forward facing you, back facing away.
+    let grab = mv == GroundMove::Grab;
+    let options: Vec<(GroundHit, Option<f32>)> = if grab {
+        let (motions, want) = grab_plan_set();
+        r.grab_want = want;
+        let faces = (want != 0).then(|| toward * want as f32);
+        motions.iter().flat_map(|&g| ground_options(g, toward)).map(|(h, _)| (h, faces)).collect()
+    } else {
+        ground_options(mv, toward)
+    };
     if options.is_empty() {
         return Watched::Over("no_move", ground_no_move(mv));
     }
@@ -4682,18 +4747,21 @@ unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     let mut tried: Vec<(GroundHit, Option<GroundPlanned>)> = Vec::new();
     let mut chosen: Option<(GroundHit, GroundPlanned)> = None;
     for &(hit, faces) in &options {
-        let motion = partner_kit().ground_motion(mv);
+        // The hit's own move: for Grab, the standing, dash or pivot grab it is.
+        let motion = partner_kit().ground_motion(hit.mv);
         let p = {
             let kit = Kit { attack: ground_with_choice(&hit).0, jostle: NO_JOSTLE, ..base_kit() };
             plan_ground(&kit, &motion, x, y, lr, room, runs, faces, &r.target_from(now), 1)
         };
-        if lands(&p).map_or(false, |m| m >= THIN_MARGIN) {
+        if !grab && lands(&p).map_or(false, |m| m >= THIN_MARGIN) {
             chosen = Some((hit, p.unwrap()));
             break;
         }
         tried.push((hit, p));
     }
-    if chosen.is_none() {
+    if grab {
+        chosen = training_mod_partner::plan::best_ground(&tried);
+    } else if chosen.is_none() {
         chosen = tried.iter().find_map(|(h, p)| p.filter(|p| p.miss.is_none()).map(|p| (*h, p)));
     }
     r.ground_us = r.ground_us.max(us_since(timer));
@@ -4777,6 +4845,11 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     // end once the throw is over. The hold and the throw outlast the grab's boxes.
     if matches!(hit.mv, GroundMove::Grab | GroundMove::DashGrab | GroundMove::PivotGrab) && r.attack_seen.is_some() {
         if is_holding(status) || status == *FIGHTER_STATUS_KIND_THROW {
+            if r.grabbed.is_none() {
+                // The way it faces you as it first holds the target (TAIGA-1-US-9): +1 facing you, -1 away.
+                let to_you = r.p1_x - PostureModule::pos_x(boma);
+                r.grab_faced = if to_you * PostureModule::lr(boma) >= 0.0 { 1 } else { -1 };
+            }
             let since = *r.grabbed.get_or_insert(now);
             if status == *FIGHTER_STATUS_KIND_THROW {
                 if r.throw_dir == 0 {
@@ -5016,14 +5089,26 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
     // A grab return: the grab took the target, and the throw sent it toward you (`Rep::throw_dir` against where you are).
     if matches!(hit.mv, GroundMove::Grab | GroundMove::DashGrab | GroundMove::PivotGrab) {
         let wrong = r.ground_status >= 0 && r.ground_status != ground_move_status(hit.mv);
+        // Grab's facing (TAIGA-1-US-9), when one was asked for: how it held the target, for the notice and the check.
+        let facing = match r.grab_faced {
+            1 => " facing you",
+            -1 => " facing away",
+            _ => "",
+        };
+        // The grab as the notice tells it: "Pivot grab", not the kit's "pivot_grab" (the user, 2026-11-25, TAIGA-1-US-9).
+        let title = ground_move_title(hit.mv);
+        let named = format!("{}{}", title[..1].to_uppercase(), &title[1..]);
         return match r.grabbed {
-            _ if wrong => ("wrong_move", format!("Wrong move: status {} came out, not the {}", r.ground_status, hit.mv.name())),
+            _ if wrong => ("wrong_move", format!("Wrong move: status {} came out, not the {}", r.ground_status, title)),
             None if r.hit.is_some() => ("wrong_hitbox", "Hit, not grabbed".to_string()),
             None => ("out_of_reach", "Missed: the grab didn't take".to_string()),
+            Some(_) if r.grab_want != 0 && r.grab_faced != r.grab_want => {
+                ("wrong_facing", format!("Grabbed{facing}, not {}", if r.grab_want > 0 { "facing you" } else { "facing away" }))
+            }
             Some(_) if r.throw_dir == 0 => ("no_throw", "Grabbed, no throw".to_string()),
             Some(_) => {
                 if r.throw_dir == r.throw_toward {
-                    ("hit", format!("{}, thrown toward you{}", hit.mv.name(), reacted))
+                    ("hit", format!("{named}{facing}, thrown toward you{}", reacted))
                 } else {
                     ("wrong_way", "Thrown away from you".to_string())
                 }

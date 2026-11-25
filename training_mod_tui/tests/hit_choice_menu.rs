@@ -26,7 +26,7 @@ fn app() -> App<'static> {
     let mut app = App::new();
     app.editing_profile_idx = None;
     let mut row = submenu(
-        "partner_return_moves",
+        "partner_return_move_row",
         &["Auto", "Forward Air", "Fair Sweet Spot", "Din's Fire"],
     );
     row.submenu_type = SubMenuType::ToggleSingle;
@@ -150,6 +150,7 @@ fn all_return_move_mappings() {
         ("Forward Smash", "hit_fsmash"),
         ("Up Smash", "hit_usmash"),
         ("Down Smash", "hit_dsmash"),
+        ("Grab", GRAB_FACING_ID),
     ] {
         assert_eq!(return_hit_id(title), Some(id));
     }
@@ -162,4 +163,93 @@ fn all_return_move_mappings() {
     ] {
         assert_eq!(return_hit_id(title), None);
     }
+}
+
+/// TAIGA-1-US-9: X on Grab opens its facing page, one of two, and the choice stays out of the saved rows.
+#[test]
+fn grab_opens_its_facing_page() {
+    let mut app = App::new();
+    app.editing_profile_idx = None;
+    let mut row = submenu(RETURN_MOVE_ROW, &["Auto", "Forward Air", "Grab"]);
+    row.submenu_type = SubMenuType::ToggleSingle;
+    row.toggles.get_mut(0, 0).unwrap().value = 1;
+    app.tabs.push(Tab { id: "partner", title: "Partner", submenus: StatefulTable::with_items(8, 4, vec![row]) });
+    app.tabs.state.select(Some(0));
+    let mut page = submenu(GRAB_FACING_ID, &["", ""]);
+    page.submenu_type = SubMenuType::ToggleSingle;
+    page.toggles.get_mut(0, 0).unwrap().value = 1;
+    app.hit_children.insert(GRAB_FACING_ID, page);
+    app.runtime_submenus.insert(GRAB_FACING_ID, RuntimeSubMenu::default());
+    let json = app.current_settings_to_json();
+    assert!(!json.contains(GRAB_FACING_ID));
+    app.on_a();
+    app.selected_submenu().toggles.select(0, 2);
+    app.on_x();
+    assert_eq!(app.active_hit_child, Some(GRAB_FACING_ID));
+    app.on_right();
+    app.on_a();
+    let values: Vec<u8> = app.selected_submenu().toggles.iter().map(|t| t.value).collect();
+    assert_eq!(values, [0, 1]);
+    app.on_left();
+    app.on_a();
+    let values: Vec<u8> = app.selected_submenu().toggles.iter().map(|t| t.value).collect();
+    assert_eq!(values, [1, 0]);
+    assert_eq!(app.current_settings_to_json(), json);
+    app.on_b();
+    assert!(app.active_hit_child.is_none());
+    assert_eq!(app.selected_submenu().selected_toggle().title, "Grab");
+}
+
+/// TAIGA-1-US-9: a settings file's old Return Move row (28 entries, Dash Grab and Pivot Grab last) loads as the new row.
+#[test]
+fn the_old_return_move_row_migrates() {
+    let row = |old: Vec<u8>| {
+        let mut m = serde_json::json!({ OLD_RETURN_MOVE_ROW: old, "partner_jump": [1, 0, 0, 0] });
+        migrate_return_move_row(m.as_object_mut().unwrap());
+        assert!(m.get(OLD_RETURN_MOVE_ROW).is_none());
+        assert_eq!(m["partner_jump"], serde_json::json!([1, 0, 0, 0]));
+        m.get(RETURN_MOVE_ROW).cloned()
+    };
+    for (old_on, new_on) in [(0, 0), (1, 1), (24, 24), (25, 25), (26, 25), (27, 25)] {
+        let mut old = vec![0u8; OLD_RETURN_MOVE_LEN];
+        old[old_on] = 1;
+        let mut want = vec![0u8; OLD_RETURN_MOVE_LEN - 2];
+        want[new_on] = 1;
+        assert_eq!(row(old), Some(serde_json::json!(want)), "old entry {old_on}");
+    }
+    // Another length is left out (Auto), never kept to fail the file.
+    assert_eq!(row(vec![1, 0, 0]), None);
+    // A file that already has the new row keeps it.
+    let mut m = serde_json::json!({ OLD_RETURN_MOVE_ROW: vec![0u8; 28], RETURN_MOVE_ROW: [0, 1] });
+    migrate_return_move_row(m.as_object_mut().unwrap());
+    assert_eq!(m[RETURN_MOVE_ROW], serde_json::json!([0, 1]));
+}
+
+/// TAIGA-1-US-11: the Mode row (Throw Feeder / Return) becomes Grab on Reset and Return, in both saved menus.
+#[test]
+fn the_old_mode_row_migrates() {
+    let rows = |old: serde_json::Value| {
+        let mut m = serde_json::json!({ OLD_MODE_ROW: old, "partner_takeover": [1, 0] });
+        migrate_menu(m.as_object_mut().unwrap());
+        assert!(m.get(OLD_MODE_ROW).is_none());
+        assert_eq!(m["partner_takeover"], serde_json::json!([1, 0]));
+        (m.get(GRAB_ON_RESET_ROW).cloned(), m.get(RETURN_ROW).cloned())
+    };
+    // Throw Feeder: grab on, return off. Return: grab off, return on. On/Off rows are [on, off].
+    assert_eq!(rows(serde_json::json!([1, 0])), (Some(serde_json::json!([1, 0])), Some(serde_json::json!([0, 1]))));
+    assert_eq!(rows(serde_json::json!([0, 1])), (Some(serde_json::json!([0, 1])), Some(serde_json::json!([1, 0]))));
+    // Anything else: dropped, the rows' defaults load.
+    assert_eq!(rows(serde_json::json!([1, 1])), (None, None));
+    assert_eq!(rows(serde_json::json!("x")), (None, None));
+    // Rows saved already are kept.
+    let mut m = serde_json::json!({ OLD_MODE_ROW: [0, 1], GRAB_ON_RESET_ROW: [1, 0], RETURN_ROW: [1, 0] });
+    migrate_menu(m.as_object_mut().unwrap());
+    assert_eq!((m[GRAB_ON_RESET_ROW].clone(), m[RETURN_ROW].clone()), (serde_json::json!([1, 0]), serde_json::json!([1, 0])));
+    // Both migrations in one file (a settings file from before TAIGA-1-US-9).
+    let mut old = vec![0u8; OLD_RETURN_MOVE_LEN];
+    old[27] = 1;
+    let mut m = serde_json::json!({ OLD_MODE_ROW: [0, 1], OLD_RETURN_MOVE_ROW: old });
+    migrate_menu(m.as_object_mut().unwrap());
+    assert_eq!(m[RETURN_ROW], serde_json::json!([1, 0]));
+    assert_eq!(m[RETURN_MOVE_ROW].as_array().unwrap()[OLD_RETURN_MOVE_LEN - 3], serde_json::json!(1));
 }
