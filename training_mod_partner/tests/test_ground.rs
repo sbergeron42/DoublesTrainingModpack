@@ -25,7 +25,7 @@ fn the_built_in_kits_read_their_ground_moves() {
             let has = k.ground_boxes.iter().any(|b| b.mv == g);
             let grab = matches!(g, GroundMove::Grab | GroundMove::DashGrab | GroundMove::PivotGrab);
             // Plain specials (TAIGA-1-US-6), like the grabs, only where the kit has their lines.
-            let special = g.kind() == training_mod_partner::plan::GroundKind::Special;
+            let special = matches!(g.kind(), training_mod_partner::plan::GroundKind::Special | training_mod_partner::plan::GroundKind::SpecialRun);
             assert!(k.ground_planned(g) == ((g.angle() == 0 && !grab && !special) || has), "{} {}: {:?} {:?}", k.name, g.name(), k.ground_check, k.ground_moves);
         }
         // Mario's and Kirby's forward tilts angle (Fox's and Peach's don't).
@@ -312,7 +312,7 @@ fn a_jump_canceled_up_smash_slides_as_foxs_capture() {
     let hit = fox.ground_hits_of(GroundMove::Usmash).next().unwrap();
     let k = fox.kit(fox.ground_attack(hit), &ZELDA_KIT);
     assert!((k.ground_brake - 0.115).abs() < 1e-4, "{}", k.ground_brake);
-    let m = GroundMotion { kind: GroundKind::UpSmash, moves: false, start: 2, start_brake: 2.0, lead: 0, reverses: false, first_step: 0.0, skip: 0 };
+    let m = GroundMotion { kind: GroundKind::UpSmash, moves: false, start: 2, start_brake: 2.0, lead: 0, reverses: false, first_step: 0.0, skip: 0, carry: None };
     let (x1, v1, mm) = jc_slide(&k, &m, 0.0, 2.09, 1.0, true);
     assert!((v1 - 1.630).abs() < 0.002 && (x1 - (1.975 + 1.860 + 1.630)).abs() < 0.005, "{x1} {v1}");
     assert_eq!((mm.start, mm.start_brake), (1, 2.0));

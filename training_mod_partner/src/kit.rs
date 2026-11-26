@@ -324,7 +324,8 @@ impl GroundMove {
             GroundMove::PivotGrab => GroundKind::PivotGrab,
             GroundMove::Usmash => GroundKind::UpSmash,
             GroundMove::Dsmash => GroundKind::DownSmash,
-            GroundMove::SpecialN | GroundMove::SpecialS | GroundMove::SpecialHi | GroundMove::SpecialLw => GroundKind::Special,
+            GroundMove::SpecialS | GroundMove::SpecialHi => GroundKind::Special,
+            GroundMove::SpecialN | GroundMove::SpecialLw => GroundKind::SpecialRun,
         }
     }
 }
@@ -786,6 +787,8 @@ pub struct FighterKit {
     ground_root: [[Vec<f32>; 2]; GROUND_MOVE_COUNT],
     /// A move's own first step where it sets its speed (`groot <move> first=`: the dash grab), else 0 (`plan::GroundMotion::first_step`).
     ground_first: [f32; GROUND_MOVE_COUNT],
+    /// A special's carried speed out of a dash, a run or a walk (`gcarry`, TAIGA-1-US-7): (mul, brake).
+    pub ground_carry: [Option<(f32, f32)>; GROUND_MOVE_COUNT],
     /// How each move moves the partner (the `.gatk` lines, SSBU Reversing Agent `.lab/partner/hurtfiles/gm_attack.py`): whether its
     /// motion moves the fighter (`gmotion`, motion_list.bin's move flag), the rule's worst error on its ground captures (`gcheck`,
     /// none where it wasn't captured: an angled move takes its straight move's), and the up and down smashes' start in frames
@@ -1096,6 +1099,7 @@ impl FighterKit {
             ground_late: Vec::new(),
             ground_root: Default::default(),
             ground_first: [0.0; GROUND_MOVE_COUNT],
+            ground_carry: [None; GROUND_MOVE_COUNT],
             ground_moves: [None; GROUND_MOVE_COUNT],
             ground_check: [None; GROUND_MOVE_COUNT],
             ground_start: [0; GROUND_MOVE_COUNT],
@@ -1173,6 +1177,13 @@ impl FighterKit {
                     for (i, v) in per_move(rest, n)? {
                         kit.ground_moves[i] = Some(v == "1");
                     }
+                }
+                // A special's carried speed (TAIGA-1-US-7): `gcarry <move> mul=<m> brake=<b>` (`GroundMotion::carry`).
+                "gcarry" => {
+                    let g = rest.first().and_then(|m| GroundMove::parse(m)).ok_or_else(|| format!("line {}: gcarry needs a move", n + 1))?;
+                    let kv = |k: &str| rest.iter().find_map(|w| w.strip_prefix(k)).and_then(|v| v.parse::<f32>().ok());
+                    let (Some(mul), Some(brake)) = (kv("mul="), kv("brake=")) else { return Err(format!("line {}: gcarry needs mul= and brake=", n + 1)) };
+                    kit.ground_carry[g.index()] = Some((mul, brake));
                 }
                 "gcheck" => {
                     for (i, v) in per_move(rest, n)? {
@@ -1595,7 +1606,7 @@ impl FighterKit {
             // `catch_dash_brake_mul` times the ground brake (common.prc 1.6), carried as a start that lasts the whole grab. A stand-in:
             // Falcon's measured slide ignores the speed it starts at (PC lane gr1, 2026-11-22: out of slow dashes this came up to
             // 2.7 units short).
-            return GroundMotion { kind: mv.kind(), moves: false, start: CATCH_DASH_SLIDE, start_brake: CATCH_DASH_BRAKE, lead: 0, reverses: false, first_step: 0.0, skip: 0 };
+            return GroundMotion { kind: mv.kind(), moves: false, start: CATCH_DASH_SLIDE, start_brake: CATCH_DASH_BRAKE, lead: 0, reverses: false, first_step: 0.0, skip: 0, carry: None };
         }
         GroundMotion {
             kind: mv.kind(),
@@ -1608,6 +1619,7 @@ impl FighterKit {
             reverses: mv.straight() == GroundMove::Ftilt,
             first_step: self.ground_first[i],
             skip: 0,
+            carry: self.ground_carry[i],
         }
     }
 

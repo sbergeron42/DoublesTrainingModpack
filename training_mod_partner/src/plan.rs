@@ -1392,6 +1392,9 @@ pub struct GroundStarts {
     pub down_smash: bool,
     pub dash_attack: bool,
     pub jump: bool,
+    /// A side or up special (`GroundKind::Special`); `special_run`: a neutral or down special (`GroundKind::SpecialRun`).
+    pub special: bool,
+    pub special_run: bool,
 }
 
 impl GroundStarts {
@@ -1406,9 +1409,11 @@ impl GroundStarts {
             // A grab comes out where a jab does; the pivot grab only from its own search (`plan_ground`).
             GroundKind::Grab => self.jab,
             GroundKind::PivotGrab => false,
-            // A plain special is planned standing or walking in, where a jab is (TAIGA-1-US-6). Out of a dash or a run the game brings
-            // specials out too, but none of that is captured yet.
-            GroundKind::Special => self.jab,
+            // Specials (TAIGA-1-US-6, TAIGA-1-US-7): standing, walking, stopped, out of the brake as a jab; out of a dash only the side
+            // and up specials, out of a run all four (the dash and run capture sp2, 2026-11-25: a neutral or down special pressed on
+            // the dash's frame 4 didn't come out, Captain Falcon and Ryu alike).
+            GroundKind::Special => self.special,
+            GroundKind::SpecialRun => self.special_run,
         }
     }
 }
@@ -1428,8 +1433,10 @@ pub enum GroundKind {
     Grab,
     /// The pivot grab (CATCH_TURN): out of a dash, the stick back with the grab.
     PivotGrab,
-    /// A plain hitbox special (TAIGA-1-US-6): the special button, with the stick neutral, forward, up or down.
+    /// A side or up special (TAIGA-1-US-6, -7): the special button with the stick forward or up. Also out of a dash.
     Special,
+    /// A neutral or down special: the special button with the stick neutral or down. Not out of a dash (a run's is fine).
+    SpecialRun,
 }
 
 impl GroundKind {
@@ -1464,6 +1471,11 @@ pub struct GroundMotion {
     /// Its first frame's step along its facing when the move sets its own speed (the dash grab: Falcon 1.567 out of any dash or run,
     /// PC lane gr1), in place of the speed it came out of. 0: none.
     pub first_step: f32,
+    /// A special's speed carried from what it was pressed out of (`gcarry`, TAIGA-1-US-7): its second frame moves `carry.0` times
+    /// the speed it came out of, each later one `carry.1` less, down to none, on top of its root. None: the move's own rule
+    /// (`moves`, the brake). The dash and run capture (sp2): Ryu's up special out of a dash 0.48, 0.37, 0.26 ... from 1.76;
+    /// Captain Falcon's specials none.
+    pub carry: Option<(f32, f32)>,
     /// Motion frames its status skips at its start: its boxes come that many frames sooner after the press. A pivot grab j frames
     /// into the run's turnaround starts its catch_turn motion on frame j + 1 (PC lane dd5, the four fighters: Mario's box on the
     /// grab's frame 10, 9, 8, 7 for j = 0 to 3, Donkey Kong's 12 to 9). 0 for the rest.
@@ -1495,7 +1507,9 @@ pub fn ground_attack_path(kit: &Kit, m: &GroundMotion, lr: f32, x1: f32, v1: f32
     for k in 1..=frames {
         if k > 1 {
             let slows = |v: f32, by: f32| v.signum() * (v.abs() - by).max(0.0);
-            v = if m.start > 0 && k <= m.start + 1 {
+            v = if let Some((mul, brake)) = m.carry {
+                v1.signum() * (mul * v1.abs() - brake * (k - 2) as f32).max(0.0)
+            } else if m.start > 0 && k <= m.start + 1 {
                 slows(v, m.start_brake * kit.ground_brake)
             } else if m.moves {
                 0.0
@@ -1572,7 +1586,7 @@ pub const TURN_RUN_PRESS: u32 = 2;
 ///   the down tilt and the smashes (Mario, the second capture: each pressed 3 frames after the stick was let go);
 /// - walking (the second capture, Mario): the jab, the tilts and the smashes, each at once.
 pub fn ground_starts(state: Ground) -> GroundStarts {
-    let all = GroundStarts { jab: true, tilt: true, forward_smash: true, up_smash: true, down_smash: true, dash_attack: false, jump: true };
+    let all = GroundStarts { jab: true, tilt: true, forward_smash: true, up_smash: true, down_smash: true, dash_attack: false, jump: true, special: true, special_run: true };
     match state {
         Ground::Wait | Ground::Stopped | Ground::Walk => all,
         // An attack input on the brake's first two frames comes out on its fifth anyway (BRAKE_ATTACK_FROM): left out, so the press
@@ -1587,8 +1601,10 @@ pub fn ground_starts(state: Ground) -> GroundStarts {
             down_smash: false,
             dash_attack: true,
             jump: true,
+            special: true,
+            special_run: false,
         },
-        Ground::Run => GroundStarts { up_smash: true, dash_attack: true, jump: true, ..Default::default() },
+        Ground::Run => GroundStarts { up_smash: true, dash_attack: true, jump: true, special: true, special_run: true, ..Default::default() },
     }
 }
 
@@ -2029,7 +2045,15 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         if !along && !turned {
             continue;
         }
-        if m.kind.holds_stick() && along {
+        // Also a special out of a dash or a run held into its press (TAIGA-1-US-7): the stick on to the press, the special's own
+        // stick on it (`GroundPlan::hold` past the press: the press's input wins).
+        let special = matches!(m.kind, GroundKind::Special | GroundKind::SpecialRun);
+        // A special only out of what its speed was measured from (`GroundMotion::carry`): a fighter left out of the dash and run
+        // capture keeps its specials to standing, stopped and walking starts.
+        let starts = |state: Ground| {
+            ground_starts(state).allows(m.kind) && !(special && m.carry.is_none() && matches!(state, Ground::Dash { .. } | Ground::Run))
+        };
+        if (m.kind.holds_stick() || special) && along {
             let path = gp(u32::MAX / 2, GROUND_MAX_HOLD + 3);
             for press in 2..=GROUND_MAX_HOLD {
                 let Some(&f) = path.get(press as usize + 2) else { break };
@@ -2040,7 +2064,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 if m.kind == GroundKind::DashAttack && smash_window {
                     continue;
                 }
-                if ground_starts(path[press as usize].state).allows(m.kind) && inside(f.x) {
+                if starts(path[press as usize].state) && inside(f.x) {
                     attack(GroundPlan { hold: press + 1, press, ..dashed }, f.x, way * f.speed, m);
                 }
             }
@@ -2055,10 +2079,10 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         for hold in (1..=GROUND_MAX_HOLD).filter(|_| m.kind != GroundKind::DashAttack) {
             let path = gp(hold, tail);
             // After the dash's stick, and its lead (published from press - lead on, after the dash's last at hold - 1).
-            let Some(from) = (hold + m.lead.max(1)..tail - 2).find(|&t| ground_starts(path[t as usize].state).allows(m.kind)) else { continue };
+            let Some(from) = (hold + m.lead.max(1)..tail - 2).find(|&t| starts(path[t as usize].state)) else { continue };
             for press in from..=(from + GROUND_LET_GO_WAIT).min(tail - 3) {
                 let f = path[press as usize + 2];
-                if ground_starts(path[press as usize].state).allows(m.kind) && inside(f.x) {
+                if starts(path[press as usize].state) && inside(f.x) {
                     let mm = if matches!(path[press as usize].state, Ground::RunBrake(_) | Ground::Stopped) { &slid_m } else { m };
                     let keep = match (path[press as usize].state, m.kind) {
                         (Ground::Dash { .. }, GroundKind::Jab | GroundKind::Tilt) => DASH_TILT_KEEP,
@@ -2067,7 +2091,8 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                     if along {
                         attack(GroundPlan { hold, press, ..dashed }, f.x, way * f.speed * keep, mm);
                     }
-                    if turned && matches!(path[press as usize].state, Ground::Dash { let_go: true, n } if n >= DASH_TILT_FROM) {
+                    // Not a special: the stick back with it is a reversed special, not a turned dash.
+                    if turned && !special && matches!(path[press as usize].state, Ground::Dash { let_go: true, n } if n >= DASH_TILT_FROM) {
                         attack(GroundPlan { hold, press, lr: -way, turns: true, ..dashed }, f.x, way * f.speed * keep, mm);
                     }
                 }

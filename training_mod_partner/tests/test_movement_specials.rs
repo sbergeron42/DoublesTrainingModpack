@@ -29,3 +29,29 @@ fn the_lane_kits_parse() {
     }
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+use training_mod_partner::plan::{ground_starts, Ground, GroundKind};
+
+#[test]
+fn side_and_up_specials_come_out_of_a_dash_neutral_and_down_only_out_of_a_run() {
+    // The dash and run capture (sp2, 2026-11-25): a neutral or down special pressed on the dash's frame 4 didn't come out.
+    assert_eq!(GroundMove::SpecialS.kind(), GroundKind::Special);
+    assert_eq!(GroundMove::SpecialHi.kind(), GroundKind::Special);
+    assert_eq!(GroundMove::SpecialN.kind(), GroundKind::SpecialRun);
+    assert_eq!(GroundMove::SpecialLw.kind(), GroundKind::SpecialRun);
+    for let_go in [false, true] {
+        let dash = ground_starts(Ground::Dash { n: 4, let_go });
+        assert!(dash.allows(GroundKind::Special) && !dash.allows(GroundKind::SpecialRun));
+    }
+    for state in [Ground::Run, Ground::Wait, Ground::Walk, Ground::Stopped] {
+        let s = ground_starts(state);
+        assert!(s.allows(GroundKind::Special) && s.allows(GroundKind::SpecialRun), "{state:?}");
+    }
+}
+
+#[test]
+fn a_gcarry_line_sets_the_specials_carried_speed() {
+    let kit = FighterKit::parse(&format!("{}gcarry special_hi mul=0.272 brake=0.096\n", generated_kit_file(0).unwrap())).unwrap();
+    assert_eq!(kit.ground_motion(GroundMove::SpecialHi).carry, Some((0.272, 0.096)));
+    assert_eq!(kit.ground_motion(GroundMove::SpecialLw).carry, None);
+}

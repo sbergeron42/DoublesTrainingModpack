@@ -58,3 +58,5 @@ gbox special_hi f=18 mf=17 id=1 x=2.5 y=11.5 to=0,0 z=0,0 r=9 dmg=3 ang=60 kbg=1
 groot special_hi up=0,0,0,0,0,8.417,18.838,25.724,29.998,33.01,35.877,38.465,40.763,42.154,43.734,45.314,46.602,47.906 along=0,0,0,0,0,1.232,3.258,5.738,7.364,8.797,10.055,11.158,12.288,13.205,14.034,14.862,15.603,16.285
 gmotion special_hi=1
 gcheck special_hi=0
+# Carried speed out of a dash or a run (TAIGA-1-US-7 sp2 capture, carry_fit.py)
+gcarry special_hi mul=0.0 brake=0.0
