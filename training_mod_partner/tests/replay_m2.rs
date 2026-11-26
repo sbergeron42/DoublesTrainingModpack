@@ -432,6 +432,9 @@ fn replay_logged_planning_frames() {
     let (mut kits, mut files) = (BTreeMap::new(), BTreeMap::new());
     let mut skipped: BTreeMap<&str, u32> = BTreeMap::new();
     let (mut frames, mut same, mut shown) = (0, 0, 0);
+    // `REPLAY_OUT=<file>`: every replayed frame's PO line and its time, to diff one planner against another (DTM #12).
+    let mut out = std::env::var("REPLAY_OUT").ok().map(|f| std::fs::File::create(&f).unwrap_or_else(|e| panic!("{f}: {e}")));
+    let bench: u32 = std::env::var("BENCH").ok().and_then(|b| b.parse().ok()).unwrap_or(1).max(1);
     let t = std::time::Instant::now();
     for path in logs.split(',') {
         let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
@@ -467,8 +470,19 @@ fn replay_logged_planning_frames() {
                     *skipped.entry("no kit").or_default() += 1;
                     continue;
                 };
-                let r = replay(pi, fk, &flight, choice.as_mut(), &ff_row);
+                // `BENCH=<n>`: plan the frame n times and keep the fastest, for before/after timing (DTM #12).
+                let mut fastest = u128::MAX;
+                let mut r = None;
+                for _ in 0..bench {
+                    let t0 = std::time::Instant::now();
+                    r = replay(pi, fk, &flight, choice.as_mut(), &ff_row);
+                    fastest = fastest.min(t0.elapsed().as_micros());
+                }
                 let mine = po(num(&m, "f"), m["opts"], &r);
+                if let Some(out) = out.as_mut() {
+                    use std::io::Write;
+                    writeln!(out, "{} rep {} us={} | {}", path.rsplit(['/', '\\']).nth(2).unwrap_or(path), rep.tag, fastest, mine).unwrap();
+                }
                 let theirs = logged.split(" arcs=").next().unwrap();
                 frames += 1;
                 if mine == theirs {

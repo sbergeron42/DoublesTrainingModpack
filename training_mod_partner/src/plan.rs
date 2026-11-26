@@ -2310,12 +2310,62 @@ fn far_gap(px: f32, py: f32, reach: f32, target: &Target, ti: usize, bounds: &[O
     }
 }
 
+/// The rises `reach_map` tries (`rises`: none, and each of the kit's), sorted, for the aerial's own and each double jump's
+/// (forward, back). Made once a plan.
+struct SortedRises {
+    aerial: Vec<f32>,
+    double: [Vec<f32>; 2],
+}
+
+impl SortedRises {
+    fn new(kit: &Kit) -> SortedRises {
+        let sorted = |t: &[f32]| {
+            let mut v: Vec<f32> = core::iter::once(0.0).chain(t.iter().copied()).collect();
+            v.sort_by(f32::total_cmp);
+            v.dedup_by(|a, b| a.to_bits() == b.to_bits());
+            v
+        };
+        SortedRises {
+            aerial: sorted(kit.aerial_rise),
+            double: [sorted(DoubleAnim::pick(kit.double_anim.root, false)), sorted(DoubleAnim::pick(kit.double_anim.root, true))],
+        }
+    }
+
+    /// `rises(kit)`, sorted, with no rise first among them.
+    fn of(&self, kit: &Kit) -> &[f32] {
+        if kit.double_shown > 0 {
+            &self.double[kit.double_back as usize]
+        } else {
+            &self.aerial
+        }
+    }
+}
+
+/// The rise in `sorted` (ascending) that makes `g(r)` nearest 0, for a `g` that never falls as r grows: where a gap grows with
+/// how far it is from 0, the rise with the least gap (DTM #12: the reach map tried every rise, 40% of a plan's time).
+fn nearest_rise(sorted: &[f32], g: impl Fn(f32) -> f32) -> f32 {
+    let i = sorted.partition_point(|&r| g(r) < 0.0);
+    match (i.checked_sub(1).map(|j| sorted[j]), sorted.get(i).copied()) {
+        (Some(a), Some(b)) => {
+            if g(a).abs() <= g(b).abs() {
+                a
+            } else {
+                b
+            }
+        }
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => 0.0,
+    }
+}
+
 fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path_offset: u32, target: &Target, bounds: &[Option<Bound>],
-             out: &mut Vec<f32>) {
+             sorted: &SortedRises, out: &mut Vec<f32>) {
     out.clear();
     // An aerial its root moves can be up to `root_reach` from the path: nearer by as much at most.
     let root_reach = kit.attack.root_reach();
     let rises = rises(kit);
+    let sorted = sorted.of(kit);
     for n in path_from..=kit.hop.len() as u32 {
         let ti = (path_offset + (n - path_from)) as usize - 1;
         if ti >= target.path.len() || target.lands.map_or(false, |l| ti + LAND_MARGIN >= l) {
@@ -2324,8 +2374,19 @@ fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path
         }
         let (px, py) = path[(n - path_from) as usize];
         // Under an aerial the partner may be higher (`Kit::aerial_rise`): the map is never more than the real gap either way.
-        let far = far_gap(px, py, boxes.reach, target, ti, bounds);
-        let far = rises.iter().fold(far, |g, &r| g.min(far_gap(px, py + r, boxes.reach, target, ti, bounds)));
+        let far = match (target.shapes.get(ti), bounds.get(ti).copied().flatten()) {
+            // Against the circle around its real hurtboxes (`far_gap`) the gap only grows with how far the partner's height is
+            // from the circle's: one rise, the nearest, gives the least, the same number as trying every one.
+            (Some(Some(shape)), Some((_, cy, _))) if !shape.is_empty() => {
+                let ty = target.path[ti].1;
+                let r = nearest_rise(sorted, |r| py + r - ty - cy);
+                far_gap(px, py + r, boxes.reach, target, ti, bounds)
+            }
+            _ => {
+                let far = far_gap(px, py, boxes.reach, target, ti, bounds);
+                rises.iter().fold(far, |g, &r| g.min(far_gap(px, py + r, boxes.reach, target, ti, bounds)))
+            }
+        };
         out.push(far - root_reach);
     }
 }
@@ -2891,6 +2952,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
     let mut reach = Vec::new();
     let mut push = Vec::new();
     let boxes = Boxes::new(kit);
+    let sorted_rises = SortedRises::new(kit);
     let bounds: Vec<Option<Bound>> = target.shapes.iter().map(|s| s.as_deref().map(bound)).collect();
     let earliest = earliest.max(1);
     let last_attack = kit.hop.len() as u32;
@@ -3130,7 +3192,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
             arcs_here += 1;
             push_before(kit, lr, &path, from, path_offset, double_on, target, &mut push);
             if !exhaustive {
-                reach_map(kit, &boxes, &path, from, path_offset, target, &bounds, &mut reach);
+                reach_map(kit, &boxes, &path, from, path_offset, target, &bounds, &sorted_rises, &mut reach);
             }
             for attack_on in attack_from.max(from).max(kit.first_attack)..=kit.hop.len() as u32 {
                 if first_box_on(attack_on) > horizon && earliest_window != u32::MAX {
