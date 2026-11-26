@@ -1186,16 +1186,16 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         false,
     ));
     grab_throw_submenus.push(TargetEscape::to_submenu(
-        "Target Escape",
+        "Throw Escape",
         "partner_target_escape",
-        "Target Escape: Never: the opponent holds still until thrown, and the grab can't run out.\nUse Profile: it acts on its own settings, and can escape.",
+        "Throw Escape: Never: the opponent holds still until thrown, and the grab can't run out.\nUse Profile: it acts on its own settings, and can escape.",
         ToggleSingle,
         false,
     ));
     partner_tab_submenus.push(SubMenu {
         title: "Grab & Throw",
         id: training_mod_tui::GRAB_THROW_GROUP,
-        help_text: "Grab & Throw: The partner's grab at each reset: Grab on Reset (on or off), Throw, Pummels and Target Escape.\nA: open. B there: back.",
+        help_text: "Grab & Throw: The partner's grab at each reset: Grab on Reset (on or off), Throw, Pummels and Throw Escape.\nA: open. B there: back.",
         submenu_type: ToggleSingle,
         toggles: StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, Vec::new()),
         slider: None,
