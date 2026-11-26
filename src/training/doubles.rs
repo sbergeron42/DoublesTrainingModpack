@@ -1623,7 +1623,7 @@ unsafe fn poll_css_team_toggle() {
         just_x = just & HID_X != 0;
     }
 
-    // A on the title banner (poll_title_banner) does what X does.
+    // A on the title banner (title_banner_press_hook) does what X does.
     if TITLE_BANNER_PRESSED.swap(false, Ordering::Relaxed) {
         just_x = true;
     }
@@ -2175,7 +2175,7 @@ unsafe fn update_title(team_mode: bool) {
 // animation "scene_title_txt_00" rather than "scene_title_btn" and disables button 1 (button vtable +0x1F8 with 0,
 // +0x388 with 1). The mod makes the same two calls Smash mode's setup makes, once per Training character select,
 // and writes "Training" / "Team Training" on the banner. A press on it shows up as the scene button group's pressed
-// index 1 (*(scene+0xE18) + 0x25C, read by the scene update at 0x1a2cf78); for Training's modes (0xB, and the mod's
+// id 1 (*(scene+0xE18) + 0x25C, read by the scene update at 0x1a2cf78); for Training's modes (0xB, and the mod's
 // 0x6) the game does nothing with it, so the mod turns it into the same switch as X.
 
 /// FUN_7103778300 (13.0.5) / FUN_7103777d50 (13.0.4): play a layout animation by name. x0 = the layout's
@@ -2183,8 +2183,6 @@ unsafe fn update_title(team_mode: bool) {
 static OFFSET_PLAY_LAYOUT_ANIM: LazyLock<usize> = LazyLock::new(|| by_version(0x3777d50, 0x3778300));
 /// Scene field: the scene's button group (back, banner, rules, ...), buttons in a map keyed by id at group+0x1B8.
 const SCENE_BUTTONS: usize = 0xE18;
-/// Button group field: the id of the button pressed this frame (0 = back, 1 = banner, 2 = rules, ...).
-const BUTTONS_PRESSED: usize = 0x25C;
 const BUTTON_ID_BANNER: i32 = 1;
 /// Scene field: pointer to the title layout object; its animation holder is at +0x10.
 const SCENE_TITLE_LAYOUT: usize = 0x198;
@@ -2193,8 +2191,6 @@ const SCENE_TITLE_LAYOUT: usize = 0x198;
 static TITLE_BANNER_SCENE: AtomicUsize = AtomicUsize::new(0);
 /// The banner was pressed: X's switch runs at the next draw (poll_css_team_toggle), where X's runs.
 static TITLE_BANNER_PRESSED: AtomicBool = AtomicBool::new(false);
-/// The banner's pressed index last frame, so one press switches once.
-static TITLE_BANNER_PREV: AtomicI32 = AtomicI32::new(-1);
 
 /// The scene's button with this id (lower_bound in the button map, as the screen setup looks it up), or null.
 unsafe fn scene_button(scene: *mut u8, id: i32) -> *mut u64 {
@@ -2237,7 +2233,6 @@ unsafe fn setup_title_banner(scene: *mut u8) {
         return;
     }
     TITLE_BANNER_SCENE.store(scene as usize, Ordering::Relaxed);
-    TITLE_BANNER_PREV.store(-1, Ordering::Relaxed);
     TITLE_BANNER_PRESSED.store(false, Ordering::Relaxed);
     let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
     type PlayAnimFn = unsafe extern "C" fn(*mut u8, *const u8, f32);
@@ -2253,24 +2248,29 @@ unsafe fn setup_title_banner(scene: *mut u8) {
     debug_log(&format!("title banner: shown and enabled on scene {:#x}", scene as usize));
 }
 
-/// A press on the banner (the button group's pressed id turning 1) queues X's switch. MainThread, before the
-/// scene's update, when the game reads the same value; skipped while the scene ignores the buttons (+0x174 set
-/// or +0xF89, the same guard the update uses).
-unsafe fn poll_title_banner(scene: *mut u8) {
-    if TITLE_BANNER_SCENE.load(Ordering::Relaxed) != scene as usize {
+/// Right after the scene update loads the pressed button's id (`ldr w26, [x8, #0x25c]` at 0x1a2cf78; x28 = scene),
+/// before it switches on it: same offset and registers in 13.0.4 and 13.0.5. The id is set and used inside the update,
+/// so it is read here rather than before or after the whole update.
+const OFFSET_SCENE_BUTTON_PRESSED: usize = 0x1A2CF7C;
+
+/// A press on the banner (pressed id 1 in Training's modes, where the game does nothing with it) queues X's switch.
+/// The load is skipped while the scene ignores its buttons (+0x174 set, or +0xF89): w26 then holds something else.
+#[skyline::hook(offset = OFFSET_SCENE_BUTTON_PRESSED, inline)]
+pub unsafe fn title_banner_press_hook(ctx: &mut skyline::hooks::InlineCtx) {
+    let scene = ctx.registers[28].x() as usize;
+    if scene == 0 || scene != CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed)
+        || TITLE_BANNER_SCENE.load(Ordering::Relaxed) != scene
+    {
         return;
     }
+    let scene = scene as *const u8;
     let mode = core::ptr::read_volatile(scene.add(0x16C) as *const u32);
     let busy = core::ptr::read_volatile(scene.add(0x174) as *const u32) != 0
         || core::ptr::read_volatile(scene.add(0xF89) as *const u8) != 0;
-    let group = core::ptr::read_volatile(scene.add(SCENE_BUTTONS) as *const usize);
-    if group == 0 || busy || (mode != CSS_MODE_TRAINING && mode != 0x6) {
-        TITLE_BANNER_PREV.store(-1, Ordering::Relaxed);
+    if busy || (mode != CSS_MODE_TRAINING && mode != 0x6) {
         return;
     }
-    let pressed = core::ptr::read_volatile((group + BUTTONS_PRESSED) as *const i32);
-    let prev = TITLE_BANNER_PREV.swap(pressed, Ordering::Relaxed);
-    if pressed == BUTTON_ID_BANNER && prev != BUTTON_ID_BANNER {
+    if ctx.registers[26].w() as i32 == BUTTON_ID_BANNER {
         TITLE_BANNER_PRESSED.store(true, Ordering::Relaxed);
         debug_log("title banner: pressed");
     }
@@ -4449,9 +4449,6 @@ unsafe fn apply_deferred_p4_none(scene_ptr: *mut u8) {
 #[skyline::hook(offset = OFFSET_CSS_SCENE_UPDATE)]
 pub unsafe fn css_scene_update_hook(scene: *mut u8, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
     let training = scene as usize == CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
-    if training {
-        poll_title_banner(scene);
-    }
     let result = call_original!(scene, a1, a2, a3, a4);
     if training {
         setup_title_banner(scene);
