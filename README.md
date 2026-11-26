@@ -64,7 +64,7 @@ Each CPU uses one of eight profiles (Mash, Override and Defensive tabs).
   - **Partner** picks the CPU. **Throw** and **Pummels:** with several chosen, each rep uses one at random. **Smart** throws forward or
     back, whichever goes toward you at that moment.
   - **Positioning:** Saved, **Throw Side** (forward and back throws leave toward you) or **Free Random**.
-  - **Target Escape:** Never, or Use Profile (the opponent's own Clatter Strength and CPU Behavior).
+  - **Throw Escape:** Never, or Use Profile (the opponent's own Clatter Strength and CPU Behavior).
   - **Auto Reset:** Off waits for your Load State.
 
 # Installation

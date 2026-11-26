@@ -1187,9 +1187,9 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         false,
     ));
     partner_tab_submenus.push(TargetEscape::to_submenu(
-        "Target Escape",
+        "Throw Escape",
         "partner_target_escape",
-        "Target Escape: Never: the opponent holds still until thrown, and the grab can't run out.\nUse Profile: it acts on its own settings, and can escape.",
+        "Throw Escape: Never: the opponent holds still until thrown, and the grab can't run out.\nUse Profile: it acts on its own settings, and can escape.",
         ToggleSingle,
         false,
     ));
