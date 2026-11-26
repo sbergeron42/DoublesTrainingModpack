@@ -140,6 +140,9 @@ pub unsafe fn setup_native_fim_for_humans(
     }
 
     // --- Collect human entries ---
+    for c in &HUMAN_ENTRY_CTRL {
+        c.store(0, Ordering::Relaxed);
+    }
     let mut human_entries: [i32; 3] = [-1; 3];
     let mut num_humans: usize = 0;
     for entry_id in 1i32..=3 {
@@ -221,6 +224,11 @@ pub unsafe fn setup_native_fim_for_humans(
         // Write the controller slot so FIM dispatch fires for this entry
         let slot_addr = (input_mgr + 0x298 + entry_id as usize * 4) as *mut i32;
         core::ptr::write_volatile(slot_addr, assigned_slot);
+        for j in 0..num_avail {
+            if avail_slot[j] == assigned_slot {
+                HUMAN_ENTRY_CTRL[entry_id as usize].store(avail_ctrl[j], Ordering::Relaxed);
+            }
+        }
 
         // Write only the first 0x2B bytes of ControllerMapping (profile/button data).
         // Bytes 0x2B-0x4F are persistent state used by fim_cstick_handler — writing
@@ -683,6 +691,19 @@ static HUMAN_ENTRY_NPAD: [AtomicI32; 4] = [
     AtomicI32::new(-1), // entry 0 = P1, handled by FIM directly
     AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1),
 ];
+
+/// The Controller each human entry after P1 reads this frame (0: none), as `setup_native_fim_for_humans` assigned it.
+static HUMAN_ENTRY_CTRL: [AtomicUsize; 4] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
+
+/// The Controller a human entry after P1 plays with (0: not human, or no controller this frame). Valid from P1's input
+/// frame on (`setup_native_fim_for_humans` runs at its start).
+pub fn human_entry_controller(entry_id: i32) -> usize {
+    if entry_id >= 1 && (entry_id as usize) < HUMAN_ENTRY_CTRL.len() {
+        HUMAN_ENTRY_CTRL[entry_id as usize].load(Ordering::Relaxed)
+    } else {
+        0
+    }
+}
 
 /// Returns the assigned npad for a human entry, or -1 if not human/unassigned.
 pub fn get_human_entry_npad(entry_id: i32) -> i32 {
