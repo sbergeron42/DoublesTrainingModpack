@@ -184,7 +184,7 @@ fn once_per_frame_per_fighter(module_accessor: &mut BattleObjectModuleAccessor, 
         }
 
         if doubles::is_team_mode() && menu::menu_condition() {
-            menu::spawn_menu();
+            menu::spawn_menu(button_config::open_menu_requester());
         }
 
         if is_operation_cpu(module_accessor) {

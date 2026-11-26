@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use skyline::nn::hid::GetNpadStyleSet;
 
@@ -21,6 +22,21 @@ use DirectionButton::*;
 
 pub const MENU_CLOSE_WAIT_FRAMES: u32 = 15;
 pub static QUICK_MENU_ACTIVE: RwLock<bool> = RwLock::new(false);
+/// The player (input-mapping player_idx, which is the entry id) who opened the mod menu. Only their inputs drive it
+/// until it closes; the others keep playing. Kept after closing for the close-wait input blanking.
+pub static MENU_OWNER: AtomicI32 = AtomicI32::new(0);
+
+/// A player who may open and drive the mod menu: P1 always, and in Team Training any human P2-P4.
+pub fn is_menu_player(player_idx: i32) -> bool {
+    player_idx == 0
+        || ((1..4).contains(&player_idx)
+            && crate::training::doubles::is_team_mode()
+            && crate::training::doubles::is_human_entry(player_idx))
+}
+
+pub fn menu_owner() -> i32 {
+    MENU_OWNER.load(Ordering::Relaxed)
+}
 
 pub unsafe fn menu_condition() -> bool {
     button_config::combo_passes(button_config::ButtonCombo::OpenMenu)
@@ -199,7 +215,9 @@ fn close_menu(app: &training_mod_tui::App<'static>) {
     drop(event_queue_lock);
 }
 
-pub fn spawn_menu() {
+/// Open the mod menu for `owner` (the player whose combo opened it).
+pub fn spawn_menu(owner: i32) {
+    MENU_OWNER.store(if is_menu_player(owner) { owner } else { 0 }, Ordering::Relaxed);
     assign(&QUICK_MENU_ACTIVE, true);
     let mut app = lock_write(&QUICK_MENU_APP);
     app.cpu_profile_assign = read_with(&MENU, |m| m.cpu_profile_assign);
@@ -256,6 +274,9 @@ pub static QUICK_MENU_APP: LazyLock<RwLock<training_mod_tui::App<'static>>> = La
 });
 pub static P1_CONTROLLER_STYLE: LazyLock<RwLock<ControllerStyle>> =
     LazyLock::new(|| RwLock::new(ControllerStyle::default()));
+/// The menu owner's controller style: the menu's button glyphs follow the controller driving it.
+pub static MENU_CONTROLLER_STYLE: LazyLock<RwLock<ControllerStyle>> =
+    LazyLock::new(|| RwLock::new(ControllerStyle::default()));
 static DIRECTION_HOLD_FRAMES: LazyLock<RwLock<HashMap<DirectionButton, u32>>> =
     LazyLock::new(|| {
         RwLock::new(HashMap::from([
@@ -309,15 +330,22 @@ pub unsafe fn handle_final_input_mapping(
     out: *mut MappedInputs,
 ) {
     if player_idx == 0 {
-        let p1_controller = &mut *controller_struct.controller;
-        assign(&P1_CONTROLLER_STYLE, p1_controller.style);
+        assign(&P1_CONTROLLER_STYLE, (*controller_struct.controller).style);
+        // The owner left (their entry is no longer a human player): hand the menu, and its close wait, back to P1.
+        if !is_menu_player(menu_owner()) {
+            MENU_OWNER.store(0, Ordering::Relaxed);
+        }
+    }
+    if player_idx == menu_owner() {
+        let controller = &mut *controller_struct.controller;
+        assign(&MENU_CONTROLLER_STYLE, controller.style);
         let visual_frame_count = frame_counter::get_frame_count(*MENU_CLOSE_FRAME_COUNTER);
         if visual_frame_count > 0 && visual_frame_count < MENU_CLOSE_WAIT_FRAMES {
             *out = MappedInputs::empty();
-            p1_controller.current_buttons = ButtonBitfield::default();
-            p1_controller.previous_buttons = ButtonBitfield::default();
-            p1_controller.just_down = ButtonBitfield::default();
-            p1_controller.just_release = ButtonBitfield::default();
+            controller.current_buttons = ButtonBitfield::default();
+            controller.previous_buttons = ButtonBitfield::default();
+            controller.just_down = ButtonBitfield::default();
+            controller.just_release = ButtonBitfield::default();
         } else if visual_frame_count >= MENU_CLOSE_WAIT_FRAMES {
             frame_counter::stop_counting(*MENU_CLOSE_FRAME_COUNTER);
             frame_counter::reset_frame_count(*MENU_CLOSE_FRAME_COUNTER);
@@ -342,10 +370,10 @@ pub unsafe fn handle_final_input_mapping(
                 return;
             }
 
-            let style = p1_controller.style;
-            let button_presses = p1_controller.just_down;
+            let style = controller.style;
+            let button_presses = controller.just_down;
 
-            let button_current_held = p1_controller.current_buttons;
+            let button_current_held = controller.current_buttons;
             direction_hold_frames
                 .iter_mut()
                 .for_each(|(direction, frames)| {
@@ -439,7 +467,7 @@ pub unsafe fn handle_final_input_mapping(
             if chord {
                 assign(&Y_CHORDED, true);
             }
-            if button_config::button_mapping(ButtonConfig::Y, style, p1_controller.just_release) {
+            if button_config::button_mapping(ButtonConfig::Y, style, controller.just_release) {
                 if !read(&Y_CHORDED) {
                     app.on_y();
                     received_input = true;
