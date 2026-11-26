@@ -6,7 +6,6 @@ use skyline::nn::hid::GetNpadStyleSet;
 
 use crate::common::button_config;
 use crate::common::{ButtonConfig, DEFAULTS_MENU, MENU};
-use crate::events::{Event, EVENT_QUEUE};
 use crate::input::{ButtonBitfield, ControllerStyle, MappedInputs, SomeControllerStruct};
 use crate::logging::*;
 use crate::training::frame_counter;
@@ -221,15 +220,9 @@ fn close_menu(app: &training_mod_tui::App<'static>) {
     set_menu_from_json(&menu_json);
     let set = us(t);
 
-    let t = std::time::Instant::now();
-    let mut event_queue_lock = lock_write(&EVENT_QUEUE);
-    let queue_wait = us(t);
-    (*event_queue_lock).push(Event::menu_open(menu_json));
-    drop(event_queue_lock);
-    let queue = us(t);
     crate::common::io_worker::log_line(format!(
-        "CLOSE frame={} total_us={} hit_save_us={} json_us={} set_menu_us={} queue_wait_us={} queue_us={} json_bytes={}",
-        crate::training::frame_counter::ingame_frames(), us(t0), hit_save, json, set, queue_wait, queue, json_len
+        "CLOSE frame={} total_us={} hit_save_us={} json_us={} set_menu_us={} json_bytes={}",
+        crate::training::frame_counter::ingame_frames(), us(t0), hit_save, json, set, json_len
     ));
 }
 

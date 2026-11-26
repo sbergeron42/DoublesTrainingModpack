@@ -13,11 +13,9 @@ use training_mod_consts::{OnOff, LEGACY_TRAINING_MODPACK_ROOT};
 use training_mod_sync::*;
 
 use crate::common::button_config::DEFAULT_OPEN_MENU_CONFIG;
-use crate::common::events::events_loop;
 use crate::common::*;
 use crate::consts::TRAINING_MODPACK_ROOT;
 use crate::events;
-use crate::events::{Event, EVENT_QUEUE};
 use crate::logging::*;
 use crate::training::ui::notifications::notification;
 
@@ -72,9 +70,6 @@ pub fn main() {
 
     info!("Initialized.");
 
-    let mut event_queue = lock_write(&EVENT_QUEUE);
-    (*event_queue).push(Event::smash_open());
-    drop(event_queue);
     notification("Training Modpack".to_string(), "Welcome!".to_string(), 60);
 
     hitbox_visualizer::hitbox_visualization();
@@ -155,5 +150,4 @@ pub fn main() {
         120,
     );
 
-    std::thread::spawn(events_loop);
 }
