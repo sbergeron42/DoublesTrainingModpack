@@ -1094,6 +1094,8 @@ pub fn training_mods() {
         doubles::game_tick_hook,
         // Doubles: character select scene update — native Team Battle and team flags
         doubles::css_scene_update_hook,
+        // Doubles: A on Training's title banner switches Training / Team Training (TAIGA-1-US-16)
+        doubles::title_banner_press_hook,
         // Doubles: per-CPU "CPU Behavior" and per-player "Player Damage %" in the game's Training menu
         doubles::cpu_behavior_apply_hook,
         doubles::cpu_behavior_level_hook,
