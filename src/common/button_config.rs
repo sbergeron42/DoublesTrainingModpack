@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::common::menu::{MENU_CLOSE_FRAME_COUNTER, QUICK_MENU_ACTIVE};
 use crate::common::ButtonConfig;
@@ -196,8 +197,15 @@ static BUTTON_COMBO_REQUESTS: LazyLock<RwLock<HashMap<ButtonCombo, bool>>> = Laz
         (ButtonCombo::ArrangeFighters, false),
     ]))
 });
-static START_HOLD_FRAMES: RwLock<u32> = RwLock::new(0);
-static START_RELEASE_FRAMES: RwLock<u32> = RwLock::new(0);
+// Per player (input-mapping player_idx 0-3): each human's (+) hold is timed on its own.
+static START_HOLD_FRAMES: RwLock<[u32; 4]> = RwLock::new([0; 4]);
+static START_RELEASE_FRAMES: RwLock<[u32; 4]> = RwLock::new([0; 4]);
+/// The player whose combo set the pending OpenMenu request: the menu opens for them.
+static OPEN_MENU_REQUESTER: AtomicI32 = AtomicI32::new(0);
+
+pub fn open_menu_requester() -> i32 {
+    OPEN_MENU_REQUESTER.load(Ordering::Relaxed)
+}
 
 fn _combo_passes(p1_controller: Controller, combo: ButtonCombo) -> bool {
     unsafe {
@@ -242,7 +250,7 @@ pub fn combo_passes(combo: ButtonCombo) -> bool {
     did_pass
 }
 
-fn handle_menu_open_start_press(controller: &mut Controller) -> bool {
+fn handle_menu_open_start_press(controller: &mut Controller, player: usize) -> bool {
     // If we press (-), open the modpack menu.
     // Exception: If the vanilla menu is open, don't open the modpack menu.
     if controller.current_buttons.minus() && !read(&VANILLA_MENU_ACTIVE) {
@@ -255,23 +263,23 @@ fn handle_menu_open_start_press(controller: &mut Controller) -> bool {
         // If we've only been releasing the start button for < 2 frames,
         // end here. This is done in order to ensure that the user has
         // actually released the start button, by waiting for a few more frames.
-        if read(&START_RELEASE_FRAMES) < 2 {
-            assign(&START_RELEASE_FRAMES, read(&START_RELEASE_FRAMES) + 1);
+        if read(&START_RELEASE_FRAMES)[player] < 2 {
+            lock_write(&START_RELEASE_FRAMES)[player] += 1;
             return false;
         }
     }
 
     if controller.current_buttons.plus() {
-        assign(&START_RELEASE_FRAMES, 0);
+        lock_write(&START_RELEASE_FRAMES)[player] = 0;
 
         // If the vanilla menu is open, we don't want to open the modpack menu.
         // Instead, we should just close the vanilla menu.
         if read(&VANILLA_MENU_ACTIVE) {
-            assign(&START_HOLD_FRAMES, 0);
+            lock_write(&START_HOLD_FRAMES)[player] = 0;
             return false;
         }
 
-        assign(&START_HOLD_FRAMES, read(&START_HOLD_FRAMES) + 1);
+        lock_write(&START_HOLD_FRAMES)[player] += 1;
 
         // Reset the (+) button state, so that the game doesn't
         // process the (+) button input until we're sure which action to take.
@@ -283,8 +291,8 @@ fn handle_menu_open_start_press(controller: &mut Controller) -> bool {
 
         // If we've held the (+) button for more than 10 frames,
         // open the modpack menu.
-        if read(&START_HOLD_FRAMES) >= 10 {
-            assign(&START_HOLD_FRAMES, 0);
+        if read(&START_HOLD_FRAMES)[player] >= 10 {
+            lock_write(&START_HOLD_FRAMES)[player] = 0;
             return true;
         }
 
@@ -294,7 +302,7 @@ fn handle_menu_open_start_press(controller: &mut Controller) -> bool {
 
     // If the (+) button was held for 1-10 frames, then released,
     // we should simulate a normal (+) button input, opening the vanilla menu.
-    if read(&START_HOLD_FRAMES) > 0 && read(&START_HOLD_FRAMES) < 10 {
+    if read(&START_HOLD_FRAMES)[player] > 0 && read(&START_HOLD_FRAMES)[player] < 10 {
         if !read(&QUICK_MENU_ACTIVE)
             && frame_counter::get_frame_count(*MENU_CLOSE_FRAME_COUNTER) == 0
         {
@@ -304,7 +312,7 @@ fn handle_menu_open_start_press(controller: &mut Controller) -> bool {
             controller.just_down.set_plus(true);
             assign(&VANILLA_MENU_ACTIVE, true);
         }
-        assign(&START_HOLD_FRAMES, 0);
+        lock_write(&START_HOLD_FRAMES)[player] = 0;
     }
 
     // Don't open the modpack menu (at least, not on this frame).
@@ -312,25 +320,29 @@ fn handle_menu_open_start_press(controller: &mut Controller) -> bool {
 }
 
 pub fn handle_final_input_mapping(player_idx: i32, controller_struct: &mut SomeControllerStruct) {
-    if player_idx != 0 {
+    // P1 has every combo. In Team Training a human P2-P4 can open the mod menu too (D-pad Up + B, or hold +);
+    // save/load state, input record and the rest stay P1's.
+    if !crate::common::menu::is_menu_player(player_idx) {
         return;
     }
-    let p1_controller = &mut *controller_struct.controller;
+    let controller = &mut *controller_struct.controller;
     let mut start_menu_request = false;
 
     if read_with(&MENU, |m| m.menu_open_start_press) == OnOff::ON {
-        start_menu_request = handle_menu_open_start_press(p1_controller);
+        start_menu_request = handle_menu_open_start_press(controller, player_idx as usize);
     }
 
     let mut button_combo_requests_lock = lock_write(&BUTTON_COMBO_REQUESTS);
     (*button_combo_requests_lock)
         .iter_mut()
         .for_each(|(combo, is_request)| {
-            if !*is_request {
-                *is_request = _combo_passes(*p1_controller, *combo);
-                if *combo == ButtonCombo::OpenMenu && start_menu_request {
-                    *is_request = true;
-                }
+            if *is_request || (player_idx != 0 && *combo != ButtonCombo::OpenMenu) {
+                return;
+            }
+            *is_request = _combo_passes(*controller, *combo)
+                || (*combo == ButtonCombo::OpenMenu && start_menu_request);
+            if *is_request && *combo == ButtonCombo::OpenMenu {
+                OPEN_MENU_REQUESTER.store(player_idx, Ordering::Relaxed);
             }
         })
 }

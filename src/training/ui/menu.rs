@@ -8,7 +8,7 @@ use training_mod_tui::{
 };
 
 use crate::common::menu::{
-    MENU_CLOSE_FRAME_COUNTER, MENU_CLOSE_WAIT_FRAMES, MENU_RECEIVED_INPUT, P1_CONTROLLER_STYLE,
+    MENU_CLOSE_FRAME_COUNTER, MENU_CLOSE_WAIT_FRAMES, MENU_CONTROLLER_STYLE, MENU_RECEIVED_INPUT,
     QUICK_MENU_ACTIVE, QUICK_MENU_APP,
 };
 use crate::input::*;
@@ -709,7 +709,7 @@ pub unsafe fn draw(root_pane: &Pane) {
     draw_title(&app, root_pane);
     let tab_titles = app.tab_titles();
 
-    let is_gcc = read(&P1_CONTROLLER_STYLE) == ControllerStyle::GCController;
+    let is_gcc = read(&MENU_CONTROLLER_STYLE) == ControllerStyle::GCController;
     let button_mapping = if is_gcc {
         &(*GCC_BUTTON_MAPPING)
     } else {
