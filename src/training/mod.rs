@@ -36,6 +36,7 @@ pub mod ledge;
 pub mod partner;
 pub mod sdi;
 pub mod shield;
+pub mod shared_menu;
 pub mod tech;
 pub mod throw;
 pub mod ui;
@@ -923,6 +924,8 @@ unsafe fn handle_final_input_mapping(
             doubles::save_input_mgr_ptr(input_mgr);
             doubles::setup_native_fim_for_humans(input_mgr, mappings);
         }
+        // Team Training: another human's + opens the vanilla menu for them, and their inputs drive it (TAIGA-1-US-17)
+        shared_menu::before_p1_input(controller_struct.controller);
     }
 
     // Check if we should apply hot reload configs
@@ -936,6 +939,9 @@ unsafe fn handle_final_input_mapping(
     // Grab button input requests from player
     // MUTATES controller state to kill start presses for menu
     button_config::handle_final_input_mapping(player_idx, controller_struct);
+    if player_idx == 0 {
+        shared_menu::after_p1_input(controller_struct.controller);
+    }
 
     // Potentially apply input delay
     // MUTATES controller state to delay inputs
@@ -961,6 +967,7 @@ unsafe fn handle_final_input_mapping(
 
 pub fn training_mods() {
     info!("Applying training mods.");
+    shared_menu::install();
 
     unsafe {
         let mut fighter_manager_addr_lock = lock_write(&FIGHTER_MANAGER_ADDR);
