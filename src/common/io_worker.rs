@@ -30,8 +30,12 @@ pub fn run(job: impl FnOnce() + Send + 'static) {
 /// Where the menu's timing lines go.
 pub const TIMING_LOG: &str = "sd:/ultimate/TrainingModpack/tui_close_times.log";
 
-/// Appends one line to the timing log, on the worker thread.
+/// Appends one line to the timing log, on the worker thread. Test builds only (`partner_test`): a release build writes nothing,
+/// so the file can't grow with every menu close. TAIGA-1-US-25's before/after timings were taken with this on.
 pub fn log_line(line: String) {
+    if !cfg!(feature = "partner_test") && !cfg!(feature = "menu_timing") {
+        return;
+    }
     run(move || {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(TIMING_LOG) {
