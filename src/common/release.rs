@@ -24,6 +24,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 
 use crate::common::dialog;
+use crate::common::http_fetch::fetch;
 use crate::common::kits_bundle::{read_bundle, sha256_hex, KITS_ASSET_NAME, KIT_DIRS};
 use crate::consts::*;
 use crate::logging::*;
@@ -125,15 +126,7 @@ pub struct Release {
 
 fn download(asset: &Asset) -> Result<Vec<u8>> {
     info!("Downloading {}", &asset.url);
-    let response = minreq::get(&asset.url)
-        .with_header("User-Agent", USER_AGENT)
-        .with_header("Accept", "application/octet-stream")
-        .with_timeout(300)
-        .send()?;
-    if response.status_code != 200 {
-        bail!("download answered HTTP {}", response.status_code);
-    }
-    let bytes = response.into_bytes();
+    let bytes = fetch(&asset.url, &[("User-Agent", USER_AGENT), ("Accept", "application/octet-stream")], 300)?;
     check_asset(&bytes, asset)?;
     Ok(bytes)
 }
@@ -251,7 +244,16 @@ fn place_kits(staged: &[StagedKit], bundle_sha256: &str) -> Result<usize> {
 }
 
 /// Downloads and checks everything first, then replaces the plugin, then the kits. Returns how many kit files it placed.
+/// On failure the staged kits are deleted too (31 MB for the full set).
 fn install(plugin: Option<&Asset>, kits: Option<&Asset>) -> Result<usize> {
+    let result = install_steps(plugin, kits);
+    if result.is_err() {
+        let _ = fs::remove_dir_all(KITS_STAGE);
+    }
+    result
+}
+
+fn install_steps(plugin: Option<&Asset>, kits: Option<&Asset>) -> Result<usize> {
     fs::create_dir_all(UPDATE_DIR)?;
     let staged = match kits {
         Some(k) => Some(stage_kits(k)?),
@@ -295,15 +297,8 @@ fn get_update_policy() -> UpdatePolicy {
 
 /// The newest published release with the plugin asset (pre-releases only when `beta`).
 fn get_release(beta: bool) -> Result<Release> {
-    let response = minreq::get(RELEASES_URL)
-        .with_header("User-Agent", USER_AGENT)
-        .with_header("Accept", "application/vnd.github+json")
-        .with_timeout(20)
-        .send()?;
-    if response.status_code != 200 {
-        bail!("GitHub answered HTTP {}", response.status_code);
-    }
-    let json: Vec<Value> = serde_json::from_str(response.as_str()?)?;
+    let body = fetch(RELEASES_URL, &[("User-Agent", USER_AGENT), ("Accept", "application/vnd.github+json")], 20)?;
+    let json: Vec<Value> = serde_json::from_slice(&body)?;
     newest_release(&json, beta).ok_or_else(|| anyhow!("no release with {ASSET_NAME} found"))
 }
 
