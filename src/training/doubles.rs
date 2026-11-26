@@ -2087,6 +2087,11 @@ static mut BANNER_TEXT_PANE: *mut Pane = core::ptr::null_mut();
 static mut SPIRIT_BTN_PANES: [*mut Pane; 4] = [core::ptr::null_mut(); 4];
 /// Cached nameplate container panes (set_btn_name) for repositioning when spirits hidden.
 static mut NAMEPLATE_CONTAINER_PANES: [*mut Pane; 4] = [core::ptr::null_mut(); 4];
+/// The character select's controller-join animation (set_parts_inout_00/set_lct_controller_entry). See
+/// hide_solo_join_animation.
+static mut JOIN_ANIM_PANE: *mut Pane = core::ptr::null_mut();
+/// Whether hide_solo_join_animation hid it, so Team Training gets it back.
+static JOIN_ANIM_HIDDEN: AtomicBool = AtomicBool::new(false);
 /// Cached medal (token) Parts pane pointers — set_medal_00..07.
 static mut CSS_MEDAL_PANES: [*mut Pane; 8] = [core::ptr::null_mut(); 8];
 /// Cached hand (cursor) Parts pane pointers — set_hand_00..07.
@@ -3423,6 +3428,12 @@ unsafe fn cache_css_panes(root_pane: *const Pane) {
     // destroyed layout.
     SPIRIT_BTN_PANES = [core::ptr::null_mut(); 4];
     NAMEPLATE_CONTAINER_PANES = [core::ptr::null_mut(); 4];
+    JOIN_ANIM_HIDDEN.store(false, Ordering::Relaxed);
+    let inout = find_pane_by_name(root_pane, "set_parts_inout_00");
+    JOIN_ANIM_PANE = if inout.is_null() { inout } else { find_child_by_name(inout, "set_lct_controller_entry") };
+    if JOIN_ANIM_PANE.is_null() {
+        debug_log("WARNING: no controller-join animation pane (set_parts_inout_00/set_lct_controller_entry)");
+    }
 
     // The "Training" title: the text box set_txt_title_00 directly under the "title" pane (read on 13.0.5
     // hardware: text "Training", a 10-character buffer). Another set_txt_title_00 sits deeper, inside
@@ -4086,6 +4097,29 @@ pub unsafe fn css_btn_rule_draw(root_pane: &Pane, layout_name: &str) {
             }
             fit_cpu_level_bar(nc as *const Pane, 320.0);
         }
+    }
+    hide_solo_join_animation(TEAM_MODE.load(Ordering::Relaxed));
+}
+
+/// TAIGA-1-US-20: the faint Joy-Con picture over player 2's panel after X from Team Training back to Training. It is
+/// the character select's controller-join animation (set_parts_inout_00/set_lct_controller_entry, at the right-hand
+/// panel): Team Training plays it while a second controller is connected, and the switch to solo stopped it part way
+/// (controller_anim alpha 100 of 255) for as long as the character select stayed up. Found by a pane dump of every
+/// layout on Switch 1 (13.0.5): the only controller picture drawn there besides player 1's own. Solo Training never
+/// takes a second player (player 2 is the CPU), so the animation is hidden there and shown again in Team Training,
+/// where the game runs it as in Smash mode.
+unsafe fn hide_solo_join_animation(team: bool) {
+    let pane = JOIN_ANIM_PANE;
+    if pane.is_null() {
+        return;
+    }
+    if !team {
+        if (*pane).flags & 1 != 0 {
+            (*pane).flags &= !1;
+            JOIN_ANIM_HIDDEN.store(true, Ordering::Relaxed);
+        }
+    } else if JOIN_ANIM_HIDDEN.swap(false, Ordering::Relaxed) {
+        (*pane).flags |= 1;
     }
 }
 
