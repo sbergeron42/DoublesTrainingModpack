@@ -1108,7 +1108,7 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     misc_tab_submenus.push(UpdatePolicy::to_submenu(
         "Auto-Update",
         "update_policy",
-        "What type of Training Modpack updates to automatically apply. (Console Only!)",
+        "At launch, offer newer Doubles Training Modpack releases: Stable, or Beta to include pre-releases. (Console release builds only!)",
         ToggleSingle,
         false,
     ));
