@@ -2,8 +2,14 @@
 use crate::hits::{HitMove, Hits, NamedHit};
 use crate::kit::{Aerial::*, GroundMove::*};
 
+/// By fighter kind, hit of the Return Moves page (1 to `MAX_STEP`, TAIGA-1-US-24) and move. Hit 1 is the Return Move row's choice,
+/// saved as before (`11 bair Late`); Hits 2 to 5 are saved with the hit after the move (`11 bair@2 Late`), a word older builds don't
+/// know and skip (they'd reset the whole file on a line of another length).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct HitChoices(Vec<(i32, HitMove, Vec<String>)>);
+pub struct HitChoices(Vec<(i32, u8, HitMove, Vec<String>)>);
+
+/// The Return Moves page's last hit.
+pub const MAX_STEP: u8 = 5;
 
 /// Playable fighter kinds in Ultimate (excludes enemy/unused kinds).
 pub fn known_kind(kind: i32) -> bool {
@@ -36,7 +42,14 @@ impl HitChoices {
                 Ok(k) if known_kind(k) => k,
                 _ => continue,
             };
-            let mv = match HitMove::parse(words[1]) {
+            let (word, step) = match words[1].split_once('@') {
+                None => (words[1], 1),
+                Some((w, n)) => match n.parse::<u8>() {
+                    Ok(n) if (1..=MAX_STEP).contains(&n) => (w, n),
+                    _ => continue,
+                },
+            };
+            let mv = match HitMove::parse(word) {
                 Some(m) => m,
                 None => continue,
             };
@@ -53,29 +66,43 @@ impl HitChoices {
             if names.iter().any(|n| n.is_empty()) {
                 return Self::default();
             }
-            out.set(kind, mv, names);
+            out.set_at(kind, step, mv, names);
         }
         out
     }
 
+    /// Hit 1's choice (the Return Move row's).
     pub fn get(&self, kind: i32, mv: HitMove) -> &[String] {
+        self.get_at(kind, 1, mv)
+    }
+
+    pub fn get_at(&self, kind: i32, step: u8, mv: HitMove) -> &[String] {
         self.0
             .iter()
-            .find(|(k, m, _)| *k == kind && *m == mv)
-            .map_or(&[], |(_, _, n)| n)
+            .find(|(k, s, m, _)| *k == kind && *s == step && *m == mv)
+            .map_or(&[], |(_, _, _, n)| n)
     }
 
     /// Resolve against the current data, dropping stale or unselectable names.
     /// Empty remains Auto; it never means an empty hitbox restriction.
     pub fn resolve(&self, kind: i32, mv: HitMove, hits: &Hits) -> Vec<NamedHit> {
+        self.resolve_at(kind, 1, mv, hits)
+    }
+
+    pub fn resolve_at(&self, kind: i32, step: u8, mv: HitMove, hits: &Hits) -> Vec<NamedHit> {
         hits.of_move(mv)
-            .filter(|h| self.get(kind, mv).contains(&h.name) && !h.chosen(hits).is_empty())
+            .filter(|h| self.get_at(kind, step, mv).contains(&h.name) && !h.chosen(hits).is_empty())
             .cloned()
             .collect()
     }
 
+    /// Hit 1's choice (the Return Move row's).
     pub fn set(&mut self, kind: i32, mv: HitMove, names: Vec<String>) {
-        if !known_kind(kind) {
+        self.set_at(kind, 1, mv, names)
+    }
+
+    pub fn set_at(&mut self, kind: i32, step: u8, mv: HitMove, names: Vec<String>) {
+        if !known_kind(kind) || !(1..=MAX_STEP).contains(&step) {
             return;
         }
         let mut clean = Vec::new();
@@ -85,9 +112,9 @@ impl HitChoices {
                 clean.push(name);
             }
         }
-        self.0.retain(|(k, m, _)| *k != kind || *m != mv);
+        self.0.retain(|(k, s, m, _)| *k != kind || *s != step || *m != mv);
         if !clean.is_empty() {
-            self.0.push((kind, mv, clean));
+            self.0.push((kind, step, mv, clean));
         }
     }
 }
@@ -95,13 +122,14 @@ impl HitChoices {
 impl std::fmt::Display for HitChoices {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut rows: Vec<_> = self.0.iter().collect();
-        rows.sort_by_key(|(k, m, _)| (*k, move_word(*m)));
-        for (kind, mv, names) in rows {
+        rows.sort_by_key(|(k, s, m, _)| (*k, *s, move_word(*m)));
+        for (kind, step, mv, names) in rows {
+            let word = if *step == 1 { move_word(*mv) } else { format!("{}@{}", move_word(*mv), step) };
             writeln!(
                 f,
                 "{} {} {}",
                 kind,
-                move_word(*mv),
+                word,
                 names
                     .iter()
                     .map(|n| n.replace(' ', "_"))
@@ -248,5 +276,37 @@ mod tests {
         assert_eq!(resolved[0].name, "Knee");
         assert!(choices.resolve(21, HitMove::Air(Fair), &hits).is_empty());
         assert!(choices.resolve(11, HitMove::Air(Bair), &hits).is_empty());
+    }
+
+    /// TAIGA-1-US-24: each hit of the Return Moves page has its own choices. Hit 1's lines are the old ones; the others carry `@n`.
+    #[test]
+    fn choices_per_step() {
+        let mut c = HitChoices::parse("11 bair Clean
+11 bair@2 Late
+11 fair@5 Knee
+11 bair@6 Bad
+11 bair@x Bad
+11 bair@0 Bad
+");
+        assert_eq!(c.get(11, HitMove::Air(Bair)), ["Clean"]);
+        assert_eq!(c.get_at(11, 1, HitMove::Air(Bair)), ["Clean"]);
+        assert_eq!(c.get_at(11, 2, HitMove::Air(Bair)), ["Late"]);
+        assert_eq!(c.get_at(11, 5, HitMove::Air(Fair)), ["Knee"]);
+        assert!(c.get_at(11, 3, HitMove::Air(Bair)).is_empty());
+        assert!(c.get(11, HitMove::Air(Fair)).is_empty());
+        // Bad steps are skipped, not the whole file.
+        assert_eq!(c.to_string(), "11 bair Clean
+11 bair@2 Late
+11 fair@5 Knee
+");
+        assert_eq!(HitChoices::parse(&c.to_string()), c);
+        c.set_at(11, 2, HitMove::Air(Bair), vec![]);
+        c.set_at(11, 6, HitMove::Air(Bair), vec!["Late".into()]);
+        assert_eq!(c.to_string(), "11 bair Clean
+11 fair@5 Knee
+");
+        // A build from before reads every line as three words: a step line's move word is one it doesn't know, so it skips the
+        // line (`HitMove::parse` fails) and keeps the rest.
+        assert!(HitMove::parse("bair@2").is_none());
     }
 }

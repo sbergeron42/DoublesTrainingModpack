@@ -10,6 +10,7 @@ mod knockback_data;
 pub mod plan;
 pub mod predict;
 pub mod prepos;
+pub mod sequence;
 pub mod specials;
 pub mod zelda;
 pub mod zelda_jostle_data;

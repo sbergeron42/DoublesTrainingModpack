@@ -133,6 +133,13 @@ pub struct TrainingModpackMenu {
     // Added 2026-11-25 (TAIGA-1-US-9) under its own key: a settings file without it loads with Facing Toward (serde(default)). Not
     // a row of the Partner tab: Grab's own page (X on Grab) sets it, and common::menu carries it into the saved menu.
     pub partner_grab_facing: PartnerGrabFacing,
+    // Return hit sequences (TAIGA-1-US-24, 2026-11-26), each under its own key: a settings file without them loads with None and
+    // End Exchange (serde(default)), today's single Return Move. Hit 1 is partner_return_move_list.
+    pub partner_hit_2: PartnerStep,
+    pub partner_hit_3: PartnerStep,
+    pub partner_hit_4: PartnerStep,
+    pub partner_hit_5: PartnerStep,
+    pub partner_after_last_hit: PartnerAfterLastHit,
     #[serde(default)]
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
 }
@@ -281,6 +288,11 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_ff_use: PartnerFastFall::AUTO,
     partner_follow_through: PartnerFollowThrough::OFF,
     partner_grab_facing: PartnerGrabFacing::TOWARD,
+    partner_hit_2: PartnerStep::NONE,
+    partner_hit_3: PartnerStep::NONE,
+    partner_hit_4: PartnerStep::NONE,
+    partner_hit_5: PartnerStep::NONE,
+    partner_after_last_hit: PartnerAfterLastHit::END_EXCHANGE,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
 };
 
@@ -522,6 +534,20 @@ pub fn profile_from_menu() -> CpuProfile {
         save_damage_limits_cpu: m.save_damage_limits_cpu,
     }
 }
+
+/// Hit 1 of the Return Moves page (TAIGA-1-US-24): the Return Move row's help, for the first return of an exchange.
+const HIT1_HELP: &str = "Hit 1 (Return): What the partner's first return in an exchange hits with (alone: every return, as before). X on a move: choose which of its hits it lands (Knee, Tipper...); none = any.
+Auto: an aerial that sends the opponent your way (Zelda: her late forward or back air). Sweet Spot, Meteor: the strongest hit.
+Jab, Dash Attack, Tilts, Smashes: standing, walking, dashing or running in; Up / Down: the forward tilt or smash angled. Grab: grabs the opponent as it lands, throws it toward you; X on Grab: facing you or away. Neutral/Side/Up/Down Special: from the ground, for fighters whose special hits with its own body (no projectile, charge or travel). Auto uses aerials only.
+Zelda only: Din's Fire and Phantom Slash facing you, Farore's Wind past the opponent, Nayru's Love when it comes close.";
+/// Hits 2 to 5 of the Return Moves page (TAIGA-1-US-24).
+const STEP_HELP: [&str; 4] = [
+    "Hit 2 (Return): The partner's return after Hit 1 lands and you hit the opponent back to it. None: the sequence ends at Hit 1.
+Any Return Move; X on a move: which of its hits, for this hit only. A miss ends the exchange: the next one starts at Hit 1.",
+    "Hit 3 (Return): The return after Hit 2. None: the sequence ends at Hit 2. X on a move: which of its hits, for this hit only.",
+    "Hit 4 (Return): The return after Hit 3. None: the sequence ends at Hit 3. X on a move: which of its hits, for this hit only.",
+    "Hit 5 (Return): The return after Hit 4. None: the sequence ends at Hit 4. X on a move: which of its hits, for this hit only.",
+];
 
 pub unsafe fn create_app<'a>() -> App<'a> {
     let mut overall_menu = App::new();
@@ -1212,7 +1238,7 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     partner_tab_submenus.push(OnOff::to_submenu(
         "Return",
         "partner_return",
-        "Return: On: when you hit the opponent, the partner hits it back to you with Return Move (Grab included).\nWith Grab on Reset on too, it returns your followup after its throw. Off: no returns.",
+        "Return: On: when you hit the opponent, the partner hits it back to you with Return Moves (Grab included).\nWith Grab on Reset on too, it returns your followup after its throw. Off: no returns.",
         ToggleSingle,
         false,
     ));
@@ -1273,16 +1299,54 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         ToggleSingle,
         false,
     ));
-    partner_tab_submenus.push(PartnerMove::to_submenu(
-        "Return Move",
+    // Return Moves (TAIGA-1-US-24): the Return Move row became Hit 1 of a page of up to five hits, played in order within one exchange.
+    // Hit 1 keeps the Return Move row's key, choices and help; Hits 2 to 5 and After Last Hit are new keys.
+    let mut return_moves_submenus: Vec<SubMenu> = Vec::new();
+    return_moves_submenus.push(PartnerMove::to_submenu(
+        "Hit 1",
         "partner_return_move_list",
-        "Return Move (Return): What the partner hits with. X on a move: choose which of its hits it lands (Knee, Tipper...); none = any.
-Auto: an aerial that sends the opponent your way (Zelda: her late forward or back air). Sweet Spot, Meteor: the strongest hit.
-Jab, Dash Attack, Tilts, Smashes: standing, walking, dashing or running in; Up / Down: the forward tilt or smash angled. Grab: grabs the opponent as it lands, throws it toward you; X on Grab: facing you or away. Neutral/Side/Up/Down Special: from the ground, for fighters whose special hits with its own body (no projectile, charge or travel). Auto uses aerials only.
-Zelda only: Din's Fire and Phantom Slash facing you, Farore's Wind past the opponent, Nayru's Love when it comes close.",
+        HIT1_HELP,
         ToggleSingle,
         false,
     ));
+    for (i, (title, id)) in [("Hit 2", "partner_hit_2"), ("Hit 3", "partner_hit_3"), ("Hit 4", "partner_hit_4"), ("Hit 5", "partner_hit_5")]
+        .into_iter()
+        .enumerate()
+    {
+        return_moves_submenus.push(PartnerStep::to_submenu(
+            title,
+            id,
+            STEP_HELP[i],
+            ToggleSingle,
+            false,
+        ));
+    }
+    return_moves_submenus.push(PartnerAfterLastHit::to_submenu(
+        "After Last Hit",
+        "partner_after_last_hit",
+        "After Last Hit (Return): What the partner does once the hits above run out and you keep the exchange going.
+End Exchange: the exchange ends, as with one Return Move (Auto Reset, Load State, or At The Hit's next pass starts at Hit 1).
+Repeat Last: it keeps returning with the last hit. Auto: Auto's choices. Loop: back to Hit 1 (the last hit must set it up).",
+        ToggleSingle,
+        false,
+    ));
+    partner_tab_submenus.push(SubMenu {
+        title: "Return Moves",
+        id: training_mod_tui::RETURN_MOVES_GROUP,
+        help_text: "Return Moves (Return): What the partner hits with, hit by hit: Hit 1 to Hit 5 are its returns in one exchange, one
+long combo per reset. Hit 1 alone is the old Return Move. A miss ends the exchange. A: open. B there: back.",
+        submenu_type: ToggleSingle,
+        toggles: StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, Vec::new()),
+        slider: None,
+    });
+    overall_menu.groups.insert(
+        training_mod_tui::RETURN_MOVES_GROUP,
+        Tab {
+            id: training_mod_tui::RETURN_MOVES_GROUP,
+            title: "Return Moves",
+            submenus: StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, return_moves_submenus),
+        },
+    );
     let partner_tab = Tab {
         id: "partner",
         title: "Partner",

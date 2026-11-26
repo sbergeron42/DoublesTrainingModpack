@@ -941,6 +941,90 @@ byteflags! {
 
 impl_submenutrait!(PartnerMove);
 
+// Return hit sequences (TAIGA-1-US-24, story #29): Hit 2 to Hit 5 of the Return Moves page. None, then every Return Move entry in
+// the same order (Hit 1 is the Return Move row itself, `partner_return_move_list`, unchanged). None ends the sequence there.
+// `PartnerStep::to_move` maps an entry to its Return Move by position; a test checks the names line up.
+byteflags! {
+    pub struct PartnerStep {
+        pub NONE = "None",
+        pub AUTO = "Auto",
+        pub FORWARD_AIR = "Forward Air",
+        pub BACK_AIR = "Back Air",
+        pub FAIR_SWEET_SPOT = "Fair Sweet Spot",
+        pub BAIR_SWEET_SPOT = "Bair Sweet Spot",
+        pub NEUTRAL_AIR = "Neutral Air",
+        pub UP_AIR = "Up Air",
+        pub DOWN_AIR = "Down Air",
+        pub DAIR_METEOR = "Dair Meteor",
+        pub DINS_FIRE = "Din's Fire",
+        pub PHANTOM_SLASH = "Phantom Slash",
+        pub FARORES_WIND = "Farore's Wind",
+        pub NAYRUS_LOVE = "Nayru's Love",
+        pub JAB = "Jab",
+        pub DASH_ATTACK = "Dash Attack",
+        pub FORWARD_TILT = "Forward Tilt",
+        pub UP_TILT = "Up Tilt",
+        pub DOWN_TILT = "Down Tilt",
+        pub FORWARD_SMASH = "Forward Smash",
+        pub UP_SMASH = "Up Smash",
+        pub DOWN_SMASH = "Down Smash",
+        pub FTILT_UP = "Forward Tilt Up",
+        pub FTILT_DOWN = "Forward Tilt Down",
+        pub FSMASH_UP = "Forward Smash Up",
+        pub FSMASH_DOWN = "Forward Smash Down",
+        pub GRAB = "Grab",
+        pub NEUTRAL_SPECIAL = "Neutral Special",
+        pub SIDE_SPECIAL = "Side Special",
+        pub UP_SPECIAL = "Up Special",
+        pub DOWN_SPECIAL = "Down Special",
+    }
+}
+
+impl_submenutrait!(PartnerStep);
+
+impl PartnerStep {
+    /// The Return Move this step plays, or None for None (or nothing chosen).
+    pub fn to_move(self) -> Option<PartnerMove> {
+        let i = PartnerStep::ALL_CONSTS.iter().position(|c| *c == self)?;
+        if i == 0 {
+            return None;
+        }
+        PartnerMove::ALL_CONSTS.get(i - 1).copied()
+    }
+}
+
+// What the partner does once the hits of the Return Moves page run out and the exchange is still going (TAIGA-1-US-24). End
+// Exchange is today's behaviour: every exchange ends after its last return (one, with Hit 1 alone), then Auto Reset, Load State or
+// At The Hit's next pass. The user chose it as the default (2026-11-26).
+byteflags! {
+    pub struct PartnerAfterLastHit {
+        pub END_EXCHANGE = "End Exchange",
+        pub REPEAT_LAST = "Repeat Last",
+        pub AUTO = "Auto",
+        pub LOOP = "Loop",
+    }
+}
+
+impl_submenutrait!(PartnerAfterLastHit);
+
+#[cfg(test)]
+mod partner_step_tests {
+    use super::*;
+
+    /// TAIGA-1-US-24: Hits 2 to 5 list None, then the Return Move row's entries in its order, so `to_move` maps by position.
+    #[test]
+    fn steps_are_none_then_every_return_move() {
+        assert_eq!(PartnerStep::ALL_NAMES[0], "None");
+        assert_eq!(&PartnerStep::ALL_NAMES[1..], &PartnerMove::ALL_NAMES[..]);
+        assert_eq!(PartnerStep::NONE.to_move(), None);
+        assert_eq!(PartnerStep::empty().to_move(), None);
+        assert_eq!(PartnerStep::AUTO.to_move(), Some(PartnerMove::AUTO));
+        assert_eq!(PartnerStep::BACK_AIR.to_move(), Some(PartnerMove::BACK_AIR));
+        assert_eq!(PartnerStep::DOWN_SPECIAL.to_move(), Some(PartnerMove::DOWN_SPECIAL));
+        assert_eq!(PartnerStep::GRAB.to_move(), Some(PartnerMove::GRAB));
+    }
+}
+
 // Grab facing (TAIGA-1-US-9, the user: "Grab should simply be defined as 'facing' ... facing their partner or away from their
 // partner. This is because which way a person is facing affects how they can throw to their teammate"): the way the partner faces
 // you as its grab takes the target. Toward: its forward throw is the one toward you; Away: its back throw. Chosen on Grab's own

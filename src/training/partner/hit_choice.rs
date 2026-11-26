@@ -44,11 +44,16 @@ fn loaded_hits(kind: i32) -> Arc<Hits> {
         .clone()
 }
 
-/// Empty means Auto. Stale names and hits with no reachable boxes are ignored.
+/// Empty means Auto. Stale names and hits with no reachable boxes are ignored. The choices of the hit of the Return Moves page the
+/// next return is on (TAIGA-1-US-24, `sequence::choice_step`); none past the last hit with After Last Hit on Auto.
 pub fn chosen_hits(kind: i32, mv: HitMove) -> Vec<NamedHit> {
+    let step = super::sequence::choice_step();
+    if step == 0 {
+        return Vec::new();
+    }
     let hits = loaded_hits(kind);
     let choices = lock_read(&CHOSEN);
-    choices.resolve(kind, mv, &hits)
+    choices.resolve_at(kind, step, mv, &hits)
 }
 
 /// A chosen hit as the drill's result tells it: by its damage and the attack frames of its windows.
@@ -179,12 +184,15 @@ fn capture_grab_facing(app: &mut App<'static>) {
     }
 }
 
-/// Called on opening and after inputs. Rebuild only if the partner fighter changes.
+/// Called on opening and after inputs. Rebuild only if the partner fighter changes, or another hit of the Return Moves page opens its
+/// list of moves (TAIGA-1-US-24): the moves' own pages then hold that hit's choices (`App::hit_step`).
 pub fn refresh(app: &mut App<'static>, force: bool) {
     let kind = partner_kind(app);
-    if !force && kind == app.runtime_partner_kind {
+    let step = app.open_return_step().unwrap_or(app.hit_step);
+    if !force && kind == app.runtime_partner_kind && step == app.hit_step {
         return;
     }
+    app.hit_step = step;
     if app.active_hit_child.take().is_some() && app.page != training_mod_tui::AppPage::CLOSE {
         app.page = training_mod_tui::AppPage::TOGGLE;
     }
@@ -199,7 +207,7 @@ pub fn refresh(app: &mut App<'static>, force: bool) {
             .of_move(cell.mv)
             .filter(|h| !h.chosen(&hits).is_empty())
             .collect();
-        let selected = kind.map(|k| choices.get(k, cell.mv)).unwrap_or(&[]);
+        let selected = kind.map(|k| choices.get_at(k, step, cell.mv)).unwrap_or(&[]);
         let mut data = RuntimeSubMenu::default();
         let toggles: Vec<_> = named
             .iter()
@@ -244,7 +252,7 @@ pub fn refresh(app: &mut App<'static>, force: bool) {
             } else if data.disabled {
                 "No selectable hits available for this move. B: return to Return Move."
             } else {
-                "A: toggle a hit. Nothing selected = Auto (all hits). B: return to Return Move. Choices are shared by fighter kind."
+                "A: toggle a hit. Nothing selected = Auto (all hits). B: return to the moves. For this hit of Return Moves, per fighter."
             },
             submenu_type: SubMenuType::ToggleMultiple,
             toggles: if data.disabled { StatefulTable::new(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS) }
@@ -263,6 +271,7 @@ pub fn capture(app: &mut App<'static>) {
         Some(k) => k,
         None => return,
     };
+    let step = app.hit_step;
     let mut choices = lock_write(&CHOSEN);
 
     for submenu in app.hit_children.values() {
@@ -282,7 +291,7 @@ pub fn capture(app: &mut App<'static>) {
             .map(|(_, n)| n.clone())
             .collect();
         data.summary = button_summary(&names);
-        choices.set(kind, cell.mv, names);
+        choices.set_at(kind, step, cell.mv, names);
     }
 }
 

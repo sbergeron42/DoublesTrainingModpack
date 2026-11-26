@@ -26,7 +26,7 @@ use crate::common::input::{Buttons, MappedInputs};
 use crate::common::menu::QUICK_MENU_ACTIVE;
 use crate::common::{is_airborne, is_dead, is_in_clatter, is_in_hitstun, is_in_tech, is_ready_go, try_get_module_accessor, MENU};
 use crate::training::partner::vector::GameVector;
-use crate::training::partner::{self, arrange, rep, returns};
+use crate::training::partner::{self, arrange, rep, returns, sequence};
 use crate::training::ui::menu::VANILLA_MENU_ACTIVE;
 use crate::training::ui::notifications;
 use crate::training::{doubles, frame_counter, save_states};
@@ -263,8 +263,10 @@ fn wait_for_layout() {
     set_phase(Phase::Waiting);
 }
 
-/// Ends the rep that's running, if one is, because something outside it needs the fighters.
+/// Ends the rep that's running, if one is, because something outside it needs the fighters. The exchange is over: the next one starts
+/// at Hit 1 (TAIGA-1-US-24).
 fn stop_rep(reason: &'static str) {
+    sequence::reset();
     if matches!(phase(), Phase::Reset | Phase::Grab | Phase::Hold | Phase::Throw | Phase::Followup | Phase::Return)
         || (phase() == Phase::Watch && rep::state() != rep::RepState::Idle)
     {
@@ -287,6 +289,7 @@ fn start_watching() {
 }
 
 unsafe fn hand_over(next: i32, watching: bool) {
+    sequence::reset();
     let previous = PARTNER.load(Relaxed);
     if previous != NONE {
         stop_rep("partner_changed");
@@ -323,6 +326,8 @@ unsafe fn pick_target(partner_entry: i32) -> i32 {
 }
 
 unsafe fn start_rep(from_load: bool) {
+    // Every reset is a new exchange: Hit 1 (TAIGA-1-US-24).
+    sequence::reset();
     let partner_entry = PARTNER.load(Relaxed);
     let target = pick_target(partner_entry);
     if target == NONE {
@@ -509,7 +514,7 @@ fn finish(result: &'static str, message: Option<&str>) {
 /// in both Takeover modes (the user, 2026-11-22: "the reset feature in Whole Drill should be moved into the Auto Reset feature").
 static WATCH_RESET_AT: AtomicU32 = AtomicU32::new(0);
 
-fn finish_watch(result: &'static str, message: &str) {
+fn finish_watch(result: &'static str, message: &str, continuing: bool) {
     human_log(result, message);
     log_detail();
     rep::end(result);
@@ -518,12 +523,45 @@ fn finish_watch(result: &'static str, message: &str) {
     if !message.is_empty() {
         notice(message, NOTICE_FRAMES);
     }
-    // Auto Reset on and a save state that fits this match: load it once the notice has been read (the load restarts the watch).
-    if read_with(&MENU, |m| m.partner_auto_reset) == OnOff::ON && unsafe { slot_fits_match() } {
+    // Auto Reset on and a save state that fits this match: load it once the notice has been read (the load restarts the watch). Not
+    // while the exchange goes on to the sequence's next hit (TAIGA-1-US-24): the next pass of yours is watched for, with no reset.
+    if !continuing && read_with(&MENU, |m| m.partner_auto_reset) == OnOff::ON && unsafe { slot_fits_match() } {
         let pause = if message.is_empty() { 0 } else { AFTER_NOTICE_FRAMES };
         WATCH_RESET_AT.store(frame_counter::ingame_frames().wrapping_add(pause).max(1), Relaxed);
     }
     start_watching();
+}
+
+/// A return is over (TAIGA-1-US-24, story #29): with the Return Moves page's sequence, the exchange goes on to its next hit if this
+/// one landed (`sequence::after_return`); otherwise, or past the last hit with After Last Hit on End Exchange, it's over as every
+/// exchange was before. `watch`: At The Hit. The notice names the hit with more than one ("Hit 2/4: Back air Late, toward you").
+fn returned(result: &'static str, message: String, watch: bool) {
+    let message = match sequence::label() {
+        Some(label) => format!("{label}: {message}"),
+        None => message,
+    };
+    match (sequence::after_return(result == "hit"), watch) {
+        (sequence::Next::Continue, true) => finish_watch(result, &message, true),
+        (sequence::Next::Continue, false) => continue_exchange(result, &message),
+        (sequence::Next::End, true) => finish_watch(result, &message, false),
+        (sequence::Next::End, false) => finish(result, Some(&message)),
+    }
+}
+
+/// Whole Drill: the return landed and the exchange goes on (TAIGA-1-US-24). This return's rep is logged as `finish` logs one, then the
+/// next starts at once, with no reset: the partner, still the mod's, returns your next hit with the sequence's next one, and only your
+/// hit counts as the pass. If you don't hit again, the return's own ends (no pass, timeout) end the exchange.
+fn continue_exchange(result: &'static str, message: &str) {
+    human_log(result, message);
+    log_detail();
+    rep::end(result);
+    REPS_FINISHED.fetch_add(1, Relaxed);
+    notice(message, NOTICE_FRAMES);
+    returns::begin();
+    returns::next_in_exchange();
+    rep::begin_watched();
+    RETURN_LIVE.store(true, Relaxed);
+    set_phase(Phase::Return);
 }
 
 /// Once per frame, from P1's fighter hook, which comes first.
@@ -566,6 +604,8 @@ unsafe fn on_frame(boma: *mut BattleObjectModuleAccessor) {
             save_states::request_load();
         }
         if arrange::active() || read(&VANILLA_MENU_ACTIVE) || read(&QUICK_MENU_ACTIVE) || save_states::is_loading() {
+            // `stop_rep` starts the sequence over too (a reset or your Load State is a new exchange).
+            sequence::reset();
             stop_rep("paused");
             partner::set_owner(None);
             start_watching();
@@ -773,19 +813,19 @@ unsafe fn on_partner_frame(module_accessor: &mut BattleObjectModuleAccessor, sta
         }
         Phase::Return => {
             if let Some((result, message)) = returns::on_partner_frame(module_accessor) {
-                finish(result, Some(&message));
+                returned(result, message, false);
             }
         }
         Phase::Watch => {
             if let Some((result, message)) = returns::on_partner_frame(module_accessor) {
-                finish_watch(result, &message);
+                returned(result, message, true);
             }
         }
         Phase::Followup => {
             // A return following the throw: it ends the rep once your hit has started it, else the followup's own ends do.
             if RETURN_LIVE.load(Relaxed) {
                 if let Some((result, message)) = returns::on_partner_frame(module_accessor) {
-                    finish(result, Some(&message));
+                    returned(result, message, false);
                     return;
                 }
                 if returns::has_contact() {

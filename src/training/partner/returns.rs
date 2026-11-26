@@ -1822,7 +1822,8 @@ pub fn begin() {
         PartnerJump::DOUBLE_JUMP => Jumps::Double,
         _ => Jumps::Auto,
     };
-    let moves = read_with(&MENU, |m| m.partner_return_move_list);
+    // The hit of the Return Moves page this return is on (TAIGA-1-US-24): Hit 1, the Return Move row, unless an exchange goes on.
+    let moves = super::sequence::current_move();
     if let Ok(mut r) = REP.lock() {
         let (mut path, mut stun) = (core::mem::take(&mut r.path), core::mem::take(&mut r.stun));
         let (mut shapes, scratch) = (core::mem::take(&mut r.shapes), core::mem::take(&mut r.scratch));
@@ -1922,6 +1923,15 @@ pub fn watch(partner: i32) {
         r.watch = true;
         r.special = None;
         r.partner = partner;
+        r.began = Some(frame_counter::ingame_frames());
+    }
+}
+
+/// Whole Drill, from a new `begin`, the next return of an exchange that goes on (TAIGA-1-US-24, `sequence`): the rep is on at once,
+/// with no reset, and only your hit counts as the pass (`Rep::p1_only`), not the partner's own return still hitting.
+pub fn next_in_exchange() {
+    if let Ok(mut r) = REP.lock() {
+        r.p1_only = true;
         r.began = Some(frame_counter::ingame_frames());
     }
 }
