@@ -176,6 +176,8 @@ pub fn events_loop() {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(10));
         let mut event_queue_lock = lock_write(&EVENT_QUEUE);
+        let held = std::time::Instant::now();
+        let n = (*event_queue_lock).len();
         while let Some(event) = (*event_queue_lock).pop() {
             let host = "https://my-project-1511972643240-default-rtdb.firebaseio.com";
             let path = format!(
@@ -191,5 +193,11 @@ pub fn events_loop() {
                 .ok();
         }
         drop(event_queue_lock);
+        if n > 0 {
+            crate::common::io_worker::log_line(format!(
+                "EVENTS sent={} lock_held_us={} frame={}",
+                n, crate::common::io_worker::us(held), crate::training::frame_counter::ingame_frames()
+            ));
+        }
     }
 }
