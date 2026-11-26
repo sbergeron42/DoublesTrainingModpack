@@ -77,12 +77,20 @@ const TEST_BUILD: bool = cfg!(any(
     feature = "layout_arc_from_file",
 ));
 
-/// `v1.2.3` or `v1.2.3-beta.1`. A release sorts after its own pre-releases.
+/// `v1.2.3` or `v1.2.3-beta.1`. A release sorts after its own pre-releases, and pre-releases compare part by part as in
+/// semver: `beta.10` after `beta.9`, `rc.1` after `beta.10`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
     numbers: (u32, u32, u32),
     is_release: bool,
-    pre: String,
+    pre: Vec<PreId>,
+}
+
+/// One dot-separated part of a pre-release tag. Numbers compare as numbers and sort before words (semver).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum PreId {
+    Num(u64),
+    Word(String),
 }
 
 impl Version {
@@ -90,8 +98,8 @@ impl Version {
         let tag = tag.trim();
         let tag = tag.strip_prefix('v').or_else(|| tag.strip_prefix('V')).unwrap_or(tag);
         let (core, pre) = match tag.split_once('-') {
-            Some((c, p)) => (c, p.to_string()),
-            None => (tag, String::new()),
+            Some((c, p)) => (c, p),
+            None => (tag, ""),
         };
         let mut parts = core.split('.').map(|p| p.parse::<u32>());
         let major = parts.next()?.ok()?;
@@ -103,7 +111,13 @@ impl Version {
         Some(Version {
             numbers: (major, minor, patch),
             is_release: pre.is_empty(),
-            pre,
+            pre: if pre.is_empty() {
+                Vec::new()
+            } else {
+                pre.split('.')
+                    .map(|p| p.parse::<u64>().map(PreId::Num).unwrap_or_else(|_| PreId::Word(p.to_string())))
+                    .collect()
+            },
         })
     }
 }
