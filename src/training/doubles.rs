@@ -1623,6 +1623,11 @@ unsafe fn poll_css_team_toggle() {
         just_x = just & HID_X != 0;
     }
 
+    // A on the title banner (poll_title_banner) does what X does.
+    if TITLE_BANNER_PRESSED.swap(false, Ordering::Relaxed) {
+        just_x = true;
+    }
+
     // X button: toggle team mode + re-layout CSS panels.
     if just_x {
         COOLDOWN.store(10, Ordering::Relaxed);
@@ -2075,6 +2080,9 @@ unsafe fn find_pane_by_name(root: *const Pane, name: &str) -> *mut Pane {
 // written/read from the draw hook (single thread).
 /// Cached "Training" title text pane (TextBox) — set to "Team Training" in team mode by update_title.
 static mut TRAINING_TEXT_PANE: *mut Pane = core::ptr::null_mut();
+/// Cached text box on the title banner (title/set_btn_02_title/.../set_txt_title_00): the same title as
+/// TRAINING_TEXT_PANE, on the banner Training shows instead of the plain title (TAIGA-1-US-16).
+static mut BANNER_TEXT_PANE: *mut Pane = core::ptr::null_mut();
 /// Cached spirit button panes (set_btn_sp) — always hidden in doubles mod.
 static mut SPIRIT_BTN_PANES: [*mut Pane; 4] = [core::ptr::null_mut(); 4];
 /// Cached nameplate container panes (set_btn_name) for repositioning when spirits hidden.
@@ -2146,6 +2154,125 @@ unsafe fn update_title(team_mode: bool) {
     };
     if current != want {
         tb.set_text_string(want);
+    }
+    // The same text on the banner that stands in for the title (TITLE_BANNER).
+    let banner = BANNER_TEXT_PANE;
+    if !banner.is_null() {
+        let btb = (*banner).as_textbox();
+        if textbox_string(btb).map_or(true, |s| s != want) {
+            btb.set_text_string(want);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Training's title as Smash mode's Solo Battle / Team Battle banner (TAIGA-1-US-16)
+// ---------------------------------------------------------------------------
+//
+// Smash mode's character select title is a button: a yellow banner with a drop-down arrow, "Solo Battle" or
+// "Team Battle", and A on it switches between them. Training's layout has the same banner (title/set_btn_02_title,
+// scene button 1) but its screen setup (FUN_7101a23a80) shows the plain title instead: it plays the title
+// animation "scene_title_txt_00" rather than "scene_title_btn" and disables button 1 (button vtable +0x1F8 with 0,
+// +0x388 with 1). The mod makes the same two calls Smash mode's setup makes, once per Training character select,
+// and writes "Training" / "Team Training" on the banner. A press on it shows up as the scene button group's pressed
+// index 1 (*(scene+0xE18) + 0x25C, read by the scene update at 0x1a2cf78); for Training's modes (0xB, and the mod's
+// 0x6) the game does nothing with it, so the mod turns it into the same switch as X.
+
+/// FUN_7103778300 (13.0.5) / FUN_7103777d50 (13.0.4): play a layout animation by name. x0 = the layout's
+/// animation holder, x1 = the animation's name, s0 = speed (the setup passes 1.0).
+static OFFSET_PLAY_LAYOUT_ANIM: LazyLock<usize> = LazyLock::new(|| by_version(0x3777d50, 0x3778300));
+/// Scene field: the scene's button group (back, banner, rules, ...), buttons in a map keyed by id at group+0x1B8.
+const SCENE_BUTTONS: usize = 0xE18;
+/// Button group field: the id of the button pressed this frame (0 = back, 1 = banner, 2 = rules, ...).
+const BUTTONS_PRESSED: usize = 0x25C;
+const BUTTON_ID_BANNER: i32 = 1;
+/// Scene field: pointer to the title layout object; its animation holder is at +0x10.
+const SCENE_TITLE_LAYOUT: usize = 0x198;
+
+/// The scene the banner was set up on (once per character select).
+static TITLE_BANNER_SCENE: AtomicUsize = AtomicUsize::new(0);
+/// The banner was pressed: X's switch runs at the next draw (poll_css_team_toggle), where X's runs.
+static TITLE_BANNER_PRESSED: AtomicBool = AtomicBool::new(false);
+/// The banner's pressed index last frame, so one press switches once.
+static TITLE_BANNER_PREV: AtomicI32 = AtomicI32::new(-1);
+
+/// The scene's button with this id (lower_bound in the button map, as the screen setup looks it up), or null.
+unsafe fn scene_button(scene: *mut u8, id: i32) -> *mut u64 {
+    let group = core::ptr::read_volatile(scene.add(SCENE_BUTTONS) as *const usize);
+    if group == 0 {
+        return core::ptr::null_mut();
+    }
+    let header = group + 0x1B8;
+    let mut node = core::ptr::read_volatile(header as *const usize);
+    let mut found = header;
+    let mut steps = 0;
+    while node != 0 && steps < 64 {
+        let key = core::ptr::read_volatile((node + 0x20) as *const i32);
+        if key >= id {
+            found = node;
+            node = core::ptr::read_volatile(node as *const usize);
+        } else {
+            node = core::ptr::read_volatile((node + 8) as *const usize);
+        }
+        steps += 1;
+    }
+    if found == header || core::ptr::read_volatile((found + 0x20) as *const i32) != id {
+        return core::ptr::null_mut();
+    }
+    core::ptr::read_volatile((found + 0x28) as *const *mut u64)
+}
+
+/// Show the banner and make it a live button, as Smash mode's setup does. MainThread, after the scene's update.
+unsafe fn setup_title_banner(scene: *mut u8) {
+    if TITLE_BANNER_SCENE.load(Ordering::Relaxed) == scene as usize {
+        return;
+    }
+    let button = scene_button(scene, BUTTON_ID_BANNER);
+    let title = core::ptr::read_volatile(scene.add(SCENE_TITLE_LAYOUT) as *const *const usize);
+    if button.is_null() || title.is_null() || (*title) == 0 {
+        return; // not built yet: try again next frame
+    }
+    let holder = core::ptr::read_volatile(((*title) + 0x10) as *const *mut u8);
+    if holder.is_null() {
+        return;
+    }
+    TITLE_BANNER_SCENE.store(scene as usize, Ordering::Relaxed);
+    TITLE_BANNER_PREV.store(-1, Ordering::Relaxed);
+    TITLE_BANNER_PRESSED.store(false, Ordering::Relaxed);
+    let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+    type PlayAnimFn = unsafe extern "C" fn(*mut u8, *const u8, f32);
+    let play: PlayAnimFn = core::mem::transmute(text + *OFFSET_PLAY_LAYOUT_ANIM);
+    play(holder, b"scene_title_btn\0".as_ptr(), 1.0);
+    let vtable = *button as *const usize;
+    type SetEnabledFn = unsafe extern "C" fn(*mut u64, u32);
+    type SetLockedFn = unsafe extern "C" fn(*mut u64, u32, u32);
+    let set_enabled: SetEnabledFn = core::mem::transmute(*vtable.add(0x1F8 / 8));
+    let set_locked: SetLockedFn = core::mem::transmute(*vtable.add(0x388 / 8));
+    set_enabled(button, 1);
+    set_locked(button, 0, 0);
+    debug_log(&format!("title banner: shown and enabled on scene {:#x}", scene as usize));
+}
+
+/// A press on the banner (the button group's pressed id turning 1) queues X's switch. MainThread, before the
+/// scene's update, when the game reads the same value; skipped while the scene ignores the buttons (+0x174 set
+/// or +0xF89, the same guard the update uses).
+unsafe fn poll_title_banner(scene: *mut u8) {
+    if TITLE_BANNER_SCENE.load(Ordering::Relaxed) != scene as usize {
+        return;
+    }
+    let mode = core::ptr::read_volatile(scene.add(0x16C) as *const u32);
+    let busy = core::ptr::read_volatile(scene.add(0x174) as *const u32) != 0
+        || core::ptr::read_volatile(scene.add(0xF89) as *const u8) != 0;
+    let group = core::ptr::read_volatile(scene.add(SCENE_BUTTONS) as *const usize);
+    if group == 0 || busy || (mode != CSS_MODE_TRAINING && mode != 0x6) {
+        TITLE_BANNER_PREV.store(-1, Ordering::Relaxed);
+        return;
+    }
+    let pressed = core::ptr::read_volatile((group + BUTTONS_PRESSED) as *const i32);
+    let prev = TITLE_BANNER_PREV.swap(pressed, Ordering::Relaxed);
+    if pressed == BUTTON_ID_BANNER && prev != BUTTON_ID_BANNER {
+        TITLE_BANNER_PRESSED.store(true, Ordering::Relaxed);
+        debug_log("title banner: pressed");
     }
 }
 
@@ -3236,9 +3363,17 @@ unsafe fn cache_css_panes(root_pane: *const Pane) {
     // hardware: text "Training", a 10-character buffer). Another set_txt_title_00 sits deeper, inside
     // set_btn_02_title, Smash mode's Solo/Team Battle banner, which is hidden in Training.
     TRAINING_TEXT_PANE = core::ptr::null_mut();
+    BANNER_TEXT_PANE = core::ptr::null_mut();
     let title = find_pane_by_name(root_pane, "title");
     if !title.is_null() {
         TRAINING_TEXT_PANE = find_child_by_name(title, "set_txt_title_00");
+        let banner = find_child_by_name(title, "set_btn_02_title");
+        if !banner.is_null() {
+            BANNER_TEXT_PANE = find_pane_by_name(banner, "set_txt_title_00");
+        }
+    }
+    if BANNER_TEXT_PANE.is_null() {
+        debug_log("WARNING: no title banner text pane (title/set_btn_02_title/set_txt_title_00)");
     }
     if TRAINING_TEXT_PANE.is_null() {
         debug_log("WARNING: no title text pane (title/set_txt_title_00)");
@@ -4313,8 +4448,13 @@ unsafe fn apply_deferred_p4_none(scene_ptr: *mut u8) {
 /// medal/hand colours that follow them.
 #[skyline::hook(offset = OFFSET_CSS_SCENE_UPDATE)]
 pub unsafe fn css_scene_update_hook(scene: *mut u8, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
+    let training = scene as usize == CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
+    if training {
+        poll_title_banner(scene);
+    }
     let result = call_original!(scene, a1, a2, a3, a4);
-    if scene as usize == CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed) {
+    if training {
+        setup_title_banner(scene);
         let shown = core::ptr::read_volatile(scene.add(0x160) as *const u32);
         if (1..=8).contains(&shown) {
             CSS_SHOWN_SLOTS.store(shown as usize, Ordering::Relaxed);
