@@ -78,6 +78,15 @@ def published_releases():
     return gh_json('repos/%s/releases?per_page=100' % REPO)
 
 
+def leaked_test_url(data):
+    """A DTM_RELEASES_URL test address in the binary: a private-network URL, or a local one with a release list. (The
+    dialogs' own pages use http://localhost/ok and the like, which are fine.)"""
+    url = rb'[^\x00\s"\']*'  # the rest of a URL in the binary
+    m = re.search(rb'https?://(?:192\.168\.|10\.\d|172\.(?:1[6-9]|2\d|3[01])\.)' + url, data) or re.search(
+        rb'https?://(?:localhost|127\.0\.0\.1)' + url[:-1] + rb'*?releases' + url, data)
+    return m.group().decode(errors='replace') if m else None
+
+
 def build(tag):
     env = dict(os.environ, DTM_RELEASE_TAG=tag)
     env.pop('DTM_RELEASES_URL', None)
@@ -94,8 +103,8 @@ def build(tag):
         fail("the plugin doesn't contain the GitHub release URL: the updater isn't in this build")
     if tag.encode() not in data:
         fail("the plugin doesn't contain its tag %s" % tag)
-    if re.search(rb'https?://(192\.168\.|127\.0\.0\.1|localhost)', data):
-        fail('the plugin points at a local test server (DTM_RELEASES_URL leaked into the build)')
+    if leaked_test_url(data):
+        fail('the plugin points at a local test server (DTM_RELEASES_URL leaked into the build): %r' % leaked_test_url(data))
     return nro
 
 
