@@ -11,6 +11,12 @@
 //! - The download must match the asset's size and GitHub's SHA-256 digest and be an NRO before it replaces the plugin.
 //!   The replaced plugin is kept at `sd:/ultimate/TrainingModpack/update/libdubs_training_modpack.nro.previous`.
 //!
+//! Partner kit files: a release may also carry `doubles_partner_kits.zip` (see `kits_bundle`). Its SHA-256 is recorded in
+//! `sd:/ultimate/TrainingModpack/partner/kits.sha256` once installed, and it is downloaded only when it differs from that:
+//! with a newer release, or on its own when this build's own release has kits that aren't on the SD card. Each file is
+//! checked after writing; the files it replaced are kept in `update/kits_previous` and put back (with the previous plugin)
+//! if any step fails.
+//!
 //! Each launch writes what the check did to `sd:/ultimate/TrainingModpack/update_check.log`.
 use std::fs;
 
@@ -18,6 +24,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 
 use crate::common::dialog;
+use crate::common::kits_bundle::{read_bundle, sha256_hex, KITS_ASSET_NAME, KIT_DIRS};
 use crate::consts::*;
 use crate::logging::*;
 
@@ -34,7 +41,13 @@ pub static CURRENT_VERSION: LazyLock<String> = LazyLock::new(|| {
 /// This build's release tag, set only when building a release.
 pub const RELEASE_TAG: Option<&str> = option_env!("DTM_RELEASE_TAG");
 
-const RELEASES_URL: &str = "https://api.github.com/repos/sbergeron42/DoublesTrainingModpack/releases?per_page=30";
+/// GitHub's release list. `DTM_RELEASES_URL` replaces it in a build made to test the updater against a local server;
+/// never set it for a release.
+const RELEASES_URL: &str = match option_env!("DTM_RELEASES_URL") {
+    Some(url) => url,
+    None => "https://api.github.com/repos/sbergeron42/DoublesTrainingModpack/releases?per_page=30",
+};
+const TEST_SOURCE: bool = option_env!("DTM_RELEASES_URL").is_some();
 const USER_AGENT: &str = "DoublesTrainingModpack";
 const ASSET_NAME: &str = "libdubs_training_modpack.nro";
 const PLUGIN_PATH: &str =
@@ -42,6 +55,10 @@ const PLUGIN_PATH: &str =
 const UPDATE_DIR: &str = "sd:/ultimate/TrainingModpack/update";
 const DOWNLOAD_PATH: &str = "sd:/ultimate/TrainingModpack/update/libdubs_training_modpack.nro.download";
 const PREVIOUS_PATH: &str = "sd:/ultimate/TrainingModpack/update/libdubs_training_modpack.nro.previous";
+const PARTNER_DIR: &str = "sd:/ultimate/TrainingModpack/partner";
+const KITS_RECORD: &str = "sd:/ultimate/TrainingModpack/partner/kits.sha256";
+const KITS_STAGE: &str = "sd:/ultimate/TrainingModpack/update/kits";
+const KITS_PREVIOUS: &str = "sd:/ultimate/TrainingModpack/update/kits_previous";
 const LOG_PATH: &str = "sd:/ultimate/TrainingModpack/update_check.log";
 
 /// A test feature in the build makes it a test build, even with a release tag. Add new test features here (a merge
@@ -90,65 +107,186 @@ impl Version {
     }
 }
 
-#[derive(Debug)]
-pub struct Release {
-    pub tag: String,
-    pub version: Version,
+/// A release file: where to download it and what it must hash to.
+#[derive(Debug, Clone)]
+pub struct Asset {
     pub url: String,
     pub size: usize,
     pub sha256: String,
 }
 
-impl Release {
-    /// Downloads the plugin, checks it, puts it in place of this one and restarts the game.
-    pub fn install(self: &Release) -> Result<()> {
-        info!("Downloading {} from {}", self.tag, &self.url);
-        let response = minreq::get(&self.url)
-            .with_header("User-Agent", USER_AGENT)
-            .with_header("Accept", "application/octet-stream")
-            .with_timeout(120)
-            .send()?;
-        if response.status_code != 200 {
-            bail!("download answered HTTP {}", response.status_code);
-        }
-        let bytes = response.into_bytes();
-        check_download(&bytes, self.size, &self.sha256)?;
-
-        fs::create_dir_all(UPDATE_DIR)?;
-        fs::write(DOWNLOAD_PATH, &bytes)?;
-        // What reached the SD card, not just what was received.
-        check_download(&fs::read(DOWNLOAD_PATH)?, self.size, &self.sha256)
-            .map_err(|e| anyhow!("the written file differs: {e}"))?;
-        fs::copy(PLUGIN_PATH, PREVIOUS_PATH)?;
-        if fs::rename(DOWNLOAD_PATH, PLUGIN_PATH).is_err() {
-            fs::remove_file(PLUGIN_PATH)?;
-            if let Err(e) = fs::rename(DOWNLOAD_PATH, PLUGIN_PATH) {
-                // Never leave the plugin folder without the mod.
-                let _ = fs::copy(PREVIOUS_PATH, PLUGIN_PATH);
-                bail!("could not move the download into place: {e}");
-            }
-        }
-        let placed = fs::read(PLUGIN_PATH)?;
-        if let Err(e) = check_download(&placed, self.size, &self.sha256) {
-            let _ = fs::copy(PREVIOUS_PATH, PLUGIN_PATH);
-            bail!("the installed plugin differs, the previous one is back: {e}");
-        }
-        Ok(())
-    }
+#[derive(Debug)]
+pub struct Release {
+    pub tag: String,
+    pub version: Version,
+    pub plugin: Asset,
+    pub kits: Option<Asset>,
 }
 
-fn check_download(bytes: &[u8], size: usize, sha256: &str) -> Result<()> {
-    if bytes.len() != size {
-        bail!("{} bytes, the release lists {}", bytes.len(), size);
+fn download(asset: &Asset) -> Result<Vec<u8>> {
+    info!("Downloading {}", &asset.url);
+    let response = minreq::get(&asset.url)
+        .with_header("User-Agent", USER_AGENT)
+        .with_header("Accept", "application/octet-stream")
+        .with_timeout(300)
+        .send()?;
+    if response.status_code != 200 {
+        bail!("download answered HTTP {}", response.status_code);
+    }
+    let bytes = response.into_bytes();
+    check_asset(&bytes, asset)?;
+    Ok(bytes)
+}
+
+fn check_asset(bytes: &[u8], asset: &Asset) -> Result<()> {
+    if bytes.len() != asset.size {
+        bail!("{} bytes, the release lists {}", bytes.len(), asset.size);
     }
     let got = sha256_hex(bytes);
-    if !got.eq_ignore_ascii_case(sha256) {
-        bail!("SHA-256 {got}, the release lists {sha256}");
+    if !got.eq_ignore_ascii_case(&asset.sha256) {
+        bail!("SHA-256 {got}, the release lists {}", asset.sha256);
     }
+    Ok(())
+}
+
+fn check_plugin(bytes: &[u8], asset: &Asset) -> Result<()> {
+    check_asset(bytes, asset)?;
     if bytes.get(0x10..0x14) != Some(b"NRO0".as_slice()) {
         bail!("not an NRO");
     }
     Ok(())
+}
+
+/// Moves `from` onto `to`, replacing it.
+fn replace(from: &str, to: &str) -> std::io::Result<()> {
+    if fs::rename(from, to).is_err() {
+        if fs::metadata(to).is_ok() {
+            fs::remove_file(to)?;
+        }
+        fs::rename(from, to)?;
+    }
+    Ok(())
+}
+
+/// A kit file written to the staging folder: its place and hash.
+struct StagedKit {
+    dir: &'static str,
+    name: String,
+    sha256: String,
+}
+
+/// Downloads the kits, unpacks them into `update/kits` and checks each file as written. Touches nothing in use.
+fn stage_kits(asset: &Asset) -> Result<Vec<StagedKit>> {
+    let bytes = download(asset).map_err(|e| anyhow!("kits: {e}"))?;
+    let files = read_bundle(&bytes).map_err(|e| anyhow!("kits: {e}"))?;
+    drop(bytes);
+    let _ = fs::remove_dir_all(KITS_STAGE);
+    for (dir, _) in KIT_DIRS {
+        fs::create_dir_all(format!("{KITS_STAGE}/{dir}"))?;
+    }
+    let mut staged = Vec::with_capacity(files.len());
+    for f in files {
+        let path = format!("{KITS_STAGE}/{}/{}", f.dir, f.name);
+        fs::write(&path, &f.data)?;
+        if fs::read(&path)? != f.data {
+            bail!("kits: {}/{} differs after writing", f.dir, f.name);
+        }
+        staged.push(StagedKit { dir: f.dir, name: f.name, sha256: sha256_hex(&f.data) });
+    }
+    Ok(staged)
+}
+
+/// A kit file put in place: whether it replaced one (kept in `update/kits_previous`).
+struct Placed {
+    target: String,
+    previous: Option<String>,
+}
+
+fn restore_kits(placed: &[Placed]) {
+    for p in placed.iter().rev() {
+        match &p.previous {
+            Some(prev) => {
+                let _ = fs::copy(prev, &p.target);
+            }
+            None => {
+                let _ = fs::remove_file(&p.target);
+            }
+        }
+    }
+}
+
+/// Moves the staged kits into `partner/` and records the bundle's hash. On any failure the replaced files are put back.
+fn place_kits(staged: &[StagedKit], bundle_sha256: &str) -> Result<usize> {
+    let _ = fs::remove_dir_all(KITS_PREVIOUS);
+    for (dir, _) in KIT_DIRS {
+        fs::create_dir_all(format!("{KITS_PREVIOUS}/{dir}"))?;
+        fs::create_dir_all(format!("{PARTNER_DIR}/{dir}"))?;
+    }
+    let mut placed: Vec<Placed> = Vec::with_capacity(staged.len());
+    let result = (|| -> Result<()> {
+        for s in staged {
+            let target = format!("{PARTNER_DIR}/{}/{}", s.dir, s.name);
+            let previous = if fs::metadata(&target).is_ok() {
+                let prev = format!("{KITS_PREVIOUS}/{}/{}", s.dir, s.name);
+                fs::copy(&target, &prev)?;
+                Some(prev)
+            } else {
+                None
+            };
+            placed.push(Placed { target: target.clone(), previous });
+            replace(&format!("{KITS_STAGE}/{}/{}", s.dir, s.name), &target)?;
+            if sha256_hex(&fs::read(&target)?) != s.sha256 {
+                bail!("{}/{} differs after moving it into place", s.dir, s.name);
+            }
+        }
+        fs::write(KITS_RECORD, format!("{bundle_sha256}\n"))?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        restore_kits(&placed);
+        bail!("kits: {e}; the previous kit files are back");
+    }
+    let _ = fs::remove_dir_all(KITS_STAGE);
+    Ok(staged.len())
+}
+
+/// Downloads and checks everything first, then replaces the plugin, then the kits. Returns how many kit files it placed.
+fn install(plugin: Option<&Asset>, kits: Option<&Asset>) -> Result<usize> {
+    fs::create_dir_all(UPDATE_DIR)?;
+    let staged = match kits {
+        Some(k) => Some(stage_kits(k)?),
+        None => None,
+    };
+    if let Some(asset) = plugin {
+        let bytes = download(asset)?;
+        check_plugin(&bytes, asset)?;
+        fs::write(DOWNLOAD_PATH, &bytes)?;
+        drop(bytes);
+        // What reached the SD card, not just what was received.
+        check_plugin(&fs::read(DOWNLOAD_PATH)?, asset).map_err(|e| anyhow!("the written file differs: {e}"))?;
+        fs::copy(PLUGIN_PATH, PREVIOUS_PATH)?;
+        if let Err(e) = replace(DOWNLOAD_PATH, PLUGIN_PATH) {
+            // Never leave the plugin folder without the mod.
+            let _ = fs::copy(PREVIOUS_PATH, PLUGIN_PATH);
+            bail!("could not move the download into place: {e}");
+        }
+        if let Err(e) = check_plugin(&fs::read(PLUGIN_PATH)?, asset) {
+            let _ = fs::copy(PREVIOUS_PATH, PLUGIN_PATH);
+            bail!("the installed plugin differs, the previous one is back: {e}");
+        }
+    }
+    match (staged, kits) {
+        (Some(staged), Some(k)) => place_kits(&staged, &k.sha256).map_err(|e| {
+            if plugin.is_some() {
+                // The new plugin may need the new kits: go back to the previous pair.
+                let _ = fs::copy(PREVIOUS_PATH, PLUGIN_PATH);
+                anyhow!("{e}; the previous plugin is back")
+            } else {
+                e
+            }
+        }),
+        _ => Ok(0),
+    }
 }
 
 fn get_update_policy() -> UpdatePolicy {
@@ -169,36 +307,73 @@ fn get_release(beta: bool) -> Result<Release> {
     newest_release(&json, beta).ok_or_else(|| anyhow!("no release with {ASSET_NAME} found"))
 }
 
+fn asset(release: &Value, name: &str) -> Option<Option<Asset>> {
+    let Some(a) = release["assets"].as_array()?.iter().find(|a| a["name"].as_str() == Some(name)) else {
+        return Some(None);
+    };
+    // An asset without GitHub's digest can't be checked: the release is skipped (outer None).
+    Some(Some(Asset {
+        url: a["url"].as_str()?.to_string(),
+        size: a["size"].as_u64()? as usize,
+        sha256: a["digest"].as_str()?.strip_prefix("sha256:")?.to_string(),
+    }))
+}
+
 pub fn newest_release(json: &[Value], beta: bool) -> Option<Release> {
     json.iter()
         .filter(|r| !r["draft"].as_bool().unwrap_or(true))
         .filter(|r| beta || !r["prerelease"].as_bool().unwrap_or(true))
         .filter_map(|r| {
             let tag = r["tag_name"].as_str()?;
-            let version = Version::parse(tag)?;
-            let asset = r["assets"]
-                .as_array()?
-                .iter()
-                .find(|a| a["name"].as_str() == Some(ASSET_NAME))?;
-            let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?;
             Some(Release {
                 tag: tag.to_string(),
-                version,
-                url: asset["url"].as_str()?.to_string(),
-                size: asset["size"].as_u64()? as usize,
-                sha256: sha256.to_string(),
+                version: Version::parse(tag)?,
+                plugin: asset(r, ASSET_NAME)??,
+                kits: asset(r, KITS_ASSET_NAME)?,
             })
         })
         .max_by(|a, b| a.version.cmp(&b.version))
 }
 
-fn user_wants_to_install(release: &Release, current: &str) -> bool {
+/// The SHA-256 of the kits bundle last installed by the updater, if any.
+fn installed_kits() -> Option<String> {
+    fs::read_to_string(KITS_RECORD).ok().map(|s| s.trim().to_ascii_lowercase())
+}
+
+/// The release's kits when they differ from the installed ones.
+fn kits_needed(release: &Release) -> Option<&Asset> {
+    let installed = installed_kits();
+    release.kits.as_ref().filter(|k| installed.as_deref() != Some(k.sha256.to_ascii_lowercase().as_str()))
+}
+
+fn megabytes(bytes: usize) -> String {
+    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+}
+
+fn user_wants_to_install(release: &Release, current: &str, kits: Option<&Asset>) -> bool {
+    let kits_line = match kits {
+        Some(k) => format!("It comes with new partner kit files ({}).\n\n", megabytes(k.size)),
+        None => String::new(),
+    };
     dialog::no_yes(
         format!(
             "Doubles Training Modpack {} is available.\n\
             You have {}.\n\n\
+            {}\
             Do you want to download and install it?",
-            release.tag, current
+            release.tag, current, kits_line
+        ),
+        false,
+    )
+}
+
+fn user_wants_kits(release: &Release, kits: &Asset) -> bool {
+    dialog::no_yes(
+        format!(
+            "The partner kit files of Doubles Training Modpack {} are missing or out of date on this SD card ({}).\n\n\
+            Do you want to download and install them?",
+            release.tag,
+            megabytes(kits.size)
         ),
         false,
     )
@@ -224,6 +399,15 @@ fn log_result(line: String) {
     let _ = fs::write(LOG_PATH, format!("{line}\n"));
 }
 
+fn declined() {
+    dialog::dialog_ok(
+        "This update has been declined.\n\n\
+        To stop checking for updates, set Auto-Update to Disabled \
+        in the Doubles Training Modpack menu."
+            .to_string(),
+    );
+}
+
 pub fn perform_version_check() {
     let build = match RELEASE_TAG.and_then(|t| Version::parse(t).map(|v| (t, v))) {
         Some(b) if !TEST_BUILD => b,
@@ -246,41 +430,73 @@ pub fn perform_version_check() {
             return;
         }
     };
+    let source = if TEST_SOURCE { format!(" source={RELEASES_URL}") } else { String::new() };
     let release = match get_release(beta) {
         Ok(r) => r,
         Err(e) => {
-            log_result(format!("build={current_tag} policy={update_policy} result=error ({e})"));
+            log_result(format!("build={current_tag} policy={update_policy}{source} result=error ({e})"));
             return;
         }
     };
-    let head = format!("build={current_tag} policy={update_policy} latest={}", release.tag);
-    if release.version <= current {
-        log_result(format!("{head} result=up to date"));
-        return;
-    }
-    if fs::metadata(PLUGIN_PATH).is_err() {
-        // The mod isn't installed under its release name; replacing another file would leave two copies.
-        log_result(format!("{head} result=not offered ({PLUGIN_PATH} not found)"));
-        return;
-    }
-    if !user_wants_to_install(&release, current_tag) {
-        log_result(format!("{head} result=declined"));
-        dialog::dialog_ok(
-            "This update has been declined.\n\n\
-            To stop checking for updates, set Auto-Update to Disabled \
-            in the Doubles Training Modpack menu."
-                .to_string(),
-        );
-        return;
-    }
-    match release.install() {
-        Ok(()) => {
-            log_result(format!("{head} result=installed sha256={}", release.sha256));
-            dialog::dialog_ok(format!(
-                "The Doubles Training Modpack has been updated to {}.\n\n\
-                Your game will now restart.",
-                release.tag
-            ));
+    let kits = kits_needed(&release);
+    let kits_state = match (&release.kits, kits) {
+        (None, _) => "none",
+        (Some(_), None) => "installed",
+        (Some(_), Some(_)) => "new",
+    };
+    let head = format!("build={current_tag} policy={update_policy}{source} latest={} kits={kits_state}", release.tag);
+    let plugin = if release.version > current {
+        if fs::metadata(PLUGIN_PATH).is_err() {
+            // The mod isn't installed under its release name; replacing another file would leave two copies.
+            log_result(format!("{head} result=not offered ({PLUGIN_PATH} not found)"));
+            return;
+        }
+        if !user_wants_to_install(&release, current_tag, kits) {
+            log_result(format!("{head} result=declined"));
+            declined();
+            return;
+        }
+        Some(&release.plugin)
+    } else {
+        // This build's own release (or an older one): only its kits can be missing.
+        match kits {
+            Some(k) if release.version == current => {
+                if !user_wants_kits(&release, k) {
+                    log_result(format!("{head} result=kits declined"));
+                    declined();
+                    return;
+                }
+                None
+            }
+            _ => {
+                log_result(format!("{head} result=up to date"));
+                return;
+            }
+        }
+    };
+    match install(plugin, kits) {
+        Ok(placed) => {
+            let what = match plugin {
+                Some(p) => format!("installed sha256={}", p.sha256),
+                None => "kits installed".to_string(),
+            };
+            let kits_part = match kits {
+                Some(k) => format!(" kits_sha256={} kit_files={placed}", k.sha256),
+                None => String::new(),
+            };
+            log_result(format!("{head} result={what}{kits_part}"));
+            dialog::dialog_ok(match plugin {
+                Some(_) => format!(
+                    "The Doubles Training Modpack has been updated to {}.\n\n\
+                    Your game will now restart.",
+                    release.tag
+                ),
+                None => format!(
+                    "The partner kit files of {} are installed.\n\n\
+                    Your game will now restart.",
+                    release.tag
+                ),
+            });
             info!("Finished. Restarting...");
             unsafe {
                 skyline::nn::oe::RequestToRelaunchApplication();
@@ -295,60 +511,4 @@ pub fn perform_version_check() {
             ));
         }
     }
-}
-
-/// SHA-256 (FIPS 180-4) as lowercase hex.
-pub fn sha256_hex(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
-        0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
-        0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
-        0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
-        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
-        0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
-        0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-    let mut msg = data.to_vec();
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    let mut w = [0u32; 64];
-    for chunk in msg.chunks_exact(64) {
-        for (i, word) in chunk.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ (!e & g);
-            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-        for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
-            *x = x.wrapping_add(y);
-        }
-    }
-    h.iter().map(|x| format!("{x:08x}")).collect()
 }
