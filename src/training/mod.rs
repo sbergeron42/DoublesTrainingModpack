@@ -963,6 +963,7 @@ unsafe fn handle_final_input_mapping(
 
 pub fn training_mods() {
     info!("Applying training mods.");
+    shared_menu::install();
 
     unsafe {
         let mut fighter_manager_addr_lock = lock_write(&FIGHTER_MANAGER_ADDR);

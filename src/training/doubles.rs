@@ -143,6 +143,10 @@ pub unsafe fn setup_native_fim_for_humans(
     for c in &HUMAN_ENTRY_CTRL {
         c.store(0, Ordering::Relaxed);
     }
+    for c in &HUMAN_ENTRY_SLOT {
+        c.store(-1, Ordering::Relaxed);
+    }
+    P1_CONTROLLER_SLOT.store(p1_slot, Ordering::Relaxed);
     let mut human_entries: [i32; 3] = [-1; 3];
     let mut num_humans: usize = 0;
     for entry_id in 1i32..=3 {
@@ -227,6 +231,7 @@ pub unsafe fn setup_native_fim_for_humans(
         for j in 0..num_avail {
             if avail_slot[j] == assigned_slot {
                 HUMAN_ENTRY_CTRL[entry_id as usize].store(avail_ctrl[j], Ordering::Relaxed);
+                HUMAN_ENTRY_SLOT[entry_id as usize].store(assigned_slot, Ordering::Relaxed);
             }
         }
 
@@ -694,6 +699,19 @@ static HUMAN_ENTRY_NPAD: [AtomicI32; 4] = [
 
 /// The Controller each human entry after P1 reads this frame (0: none), as `setup_native_fim_for_humans` assigned it.
 static HUMAN_ENTRY_CTRL: [AtomicUsize; 4] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
+
+/// The controller table slot (0-9) of each human entry after P1 (-1: none), and P1's.
+static HUMAN_ENTRY_SLOT: [AtomicI32; 4] = [AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1)];
+static P1_CONTROLLER_SLOT: AtomicI32 = AtomicI32::new(-1);
+
+/// The controller table slot a human entry plays with (P1's for entry 0; -1: none). Valid from P1's input frame on.
+pub fn human_entry_slot(entry_id: i32) -> i32 {
+    match entry_id {
+        0 => P1_CONTROLLER_SLOT.load(Ordering::Relaxed),
+        1..=3 => HUMAN_ENTRY_SLOT[entry_id as usize].load(Ordering::Relaxed),
+        _ => -1,
+    }
+}
 
 /// The Controller a human entry after P1 plays with (0: not human, or no controller this frame). Valid from P1's input
 /// frame on (`setup_native_fim_for_humans` runs at its start).
