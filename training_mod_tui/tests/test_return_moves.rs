@@ -100,6 +100,45 @@ fn x_on_a_move_in_hit_three_opens_its_page_for_hit_three() {
 }
 
 #[test]
+fn none_clears_the_hits_after_it() {
+    let mut app = app();
+    let json = |app: &App| -> serde_json::Value { serde_json::from_str(&app.current_settings_to_json()).unwrap() };
+    app.tabs.get_selected().unwrap().submenus.select(0, 1);
+    app.on_a();
+    for col in 1..4 {
+        // Hits 2, 3 and 4: Back Air
+        app.selected_tab().submenus.select(0, col);
+        app.on_a();
+        app.selected_submenu().toggles.select(0, 2);
+        app.on_a();
+        app.on_b();
+    }
+    assert_eq!(json(&app)["partner_hit_4"], serde_json::json!([0, 0, 1, 0]));
+    // Hit 3 back to None: Hit 4 goes too; Hit 2 stays.
+    app.selected_tab().submenus.select(0, 2);
+    app.on_a();
+    app.selected_submenu().toggles.select(0, 0);
+    app.on_a();
+    let j = json(&app);
+    assert_eq!(j["partner_hit_2"], serde_json::json!([0, 0, 1, 0]));
+    assert_eq!(j["partner_hit_3"], serde_json::json!([1, 0, 0, 0]));
+    assert_eq!(j["partner_hit_4"], serde_json::json!([1, 0, 0, 0]));
+    assert_eq!(j["partner_hit_5"], serde_json::json!([1, 0, 0, 0]));
+    // Hit 1's list has no None: picking a move there clears nothing.
+    app.on_b();
+    app.selected_tab().submenus.select(0, 1);
+    app.on_a();
+    app.selected_submenu().toggles.select(0, 2);
+    app.on_a();
+    app.on_b();
+    app.selected_tab().submenus.select(0, 0);
+    app.on_a();
+    app.selected_submenu().toggles.select(0, 0);
+    app.on_a();
+    assert_eq!(json(&app)["partner_hit_2"], serde_json::json!([0, 0, 1, 0]));
+}
+
+#[test]
 fn x_on_none_opens_nothing() {
     let mut app = app();
     app.tabs.get_selected().unwrap().submenus.select(0, 1);

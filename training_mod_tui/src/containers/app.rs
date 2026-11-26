@@ -222,6 +222,23 @@ impl<'a> App<'a> {
         self.active_hit_child.is_none() && self.open_return_step().is_some()
     }
 
+    /// None on Hit 2 to Hit 5 ends the sequence there: the hits after it go back to None too (TAIGA-1-US-24), so the page never
+    /// shows hits that won't play. None is the first entry of those rows.
+    fn clear_steps_after_none(&mut self) {
+        let Some(step) = self.open_return_step().filter(|_| self.active_hit_child.is_none()) else { return };
+        if step < 2 || self.selected_submenu().toggles.get(0, 0).map_or(true, |t| t.value == 0) {
+            return;
+        }
+        let tab = self.selected_tab();
+        for id in &RETURN_STEP_ROWS[step as usize..] {
+            if let Some(row) = tab.submenus.iter_mut().flatten().find(|s| s.id == *id) {
+                for (i, t) in row.toggles.iter_mut().flatten().enumerate() {
+                    t.value = u8::from(i == 0);
+                }
+            }
+        }
+    }
+
     /// The hit (1 to 5) whose list of moves is open, or whose move's own page (X) is open over it (TAIGA-1-US-24).
     pub fn open_return_step(&mut self) -> Option<u8> {
         if self.page != AppPage::TOGGLE {
@@ -660,6 +677,7 @@ impl<'a> InputControl for App<'a> {
             AppPage::TOGGLE => {
                 if self.selected_submenu().toggles.len() > 0 {
                     self.selected_submenu().on_a();
+                    self.clear_steps_after_none();
                 }
             }
             AppPage::SLIDER => self.selected_submenu().on_a(),

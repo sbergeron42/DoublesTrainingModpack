@@ -100,6 +100,12 @@ static PLACED: AtomicBool = AtomicBool::new(false);
 static PAIR_PLACED: AtomicBool = AtomicBool::new(false);
 static THROW_MOTION: AtomicU32 = AtomicU32::new(0);
 static TARGET_FREE: AtomicU32 = AtomicU32::new(0);
+/// An exchange goes on past a landed return (TAIGA-1-US-24): the opponent that return hit, whose free frames end the exchange
+/// (`CONTINUED_FREE_FRAMES`) if no pass of yours comes first. NONE: no exchange going on.
+static CONTINUED_TARGET: AtomicI32 = AtomicI32::new(NONE);
+/// How long the opponent may be on the ground and in control (`target_is_busy`: not in the air, in hitstun, a tech or a knockdown) in
+/// an exchange that goes on before it's over with no pass: a dropped combo ends in under a second, not on the return's 4 s limit.
+const CONTINUED_FREE_FRAMES: u32 = 45;
 static TARGET_DEAD: AtomicBool = AtomicBool::new(false);
 static ARRANGING: AtomicBool = AtomicBool::new(false);
 static SAVES_SEEN: AtomicU32 = AtomicU32::new(0);
@@ -267,6 +273,7 @@ fn wait_for_layout() {
 /// at Hit 1 (TAIGA-1-US-24).
 fn stop_rep(reason: &'static str) {
     sequence::reset();
+    CONTINUED_TARGET.store(NONE, Relaxed);
     if matches!(phase(), Phase::Reset | Phase::Grab | Phase::Hold | Phase::Throw | Phase::Followup | Phase::Return)
         || (phase() == Phase::Watch && rep::state() != rep::RepState::Idle)
     {
@@ -328,6 +335,7 @@ unsafe fn pick_target(partner_entry: i32) -> i32 {
 unsafe fn start_rep(from_load: bool) {
     // Every reset is a new exchange: Hit 1 (TAIGA-1-US-24).
     sequence::reset();
+    CONTINUED_TARGET.store(NONE, Relaxed);
     let partner_entry = PARTNER.load(Relaxed);
     let target = pick_target(partner_entry);
     if target == NONE {
@@ -536,16 +544,37 @@ fn finish_watch(result: &'static str, message: &str, continuing: bool) {
 /// one landed (`sequence::after_return`); otherwise, or past the last hit with After Last Hit on End Exchange, it's over as every
 /// exchange was before. `watch`: At The Hit. The notice names the hit with more than one ("Hit 2/4: Back air Late, toward you").
 fn returned(result: &'static str, message: String, watch: bool) {
+    // The opponent this return hit, before the next return's `begin` forgets it.
+    let target = returns::target_entry();
+    CONTINUED_TARGET.store(NONE, Relaxed);
     let message = match sequence::label() {
         Some(label) => format!("{label}: {message}"),
         None => message,
     };
     match (sequence::after_return(result == "hit"), watch) {
-        (sequence::Next::Continue, true) => finish_watch(result, &message, true),
-        (sequence::Next::Continue, false) => continue_exchange(result, &message),
+        (sequence::Next::Continue, true) => {
+            finish_watch(result, &message, true);
+            returns::continue_watch();
+            continue_on(target);
+        }
+        (sequence::Next::Continue, false) => {
+            continue_exchange(result, &message);
+            continue_on(target);
+        }
         (sequence::Next::End, true) => finish_watch(result, &message, false),
         (sequence::Next::End, false) => finish(result, Some(&message)),
     }
+}
+
+/// The exchange goes on against `target` (TAIGA-1-US-24): its free frames are counted from now.
+fn continue_on(target: i32) {
+    TARGET_FREE.store(0, Relaxed);
+    CONTINUED_TARGET.store(target, Relaxed);
+}
+
+/// An exchange that went on and the opponent is free with no pass of yours yet: it's over, as a dropped combo.
+fn continued_and_free() -> bool {
+    CONTINUED_TARGET.load(Relaxed) != NONE && !returns::has_contact() && TARGET_FREE.load(Relaxed) >= CONTINUED_FREE_FRAMES
 }
 
 /// Whole Drill: the return landed and the exchange goes on (TAIGA-1-US-24). This return's rep is logged as `finish` logs one, then the
@@ -812,12 +841,16 @@ unsafe fn on_partner_frame(module_accessor: &mut BattleObjectModuleAccessor, sta
             }
         }
         Phase::Return => {
-            if let Some((result, message)) = returns::on_partner_frame(module_accessor) {
+            if continued_and_free() {
+                returned("no_pass", "No pass landed".to_string(), false);
+            } else if let Some((result, message)) = returns::on_partner_frame(module_accessor) {
                 returned(result, message, false);
             }
         }
         Phase::Watch => {
-            if let Some((result, message)) = returns::on_partner_frame(module_accessor) {
+            if continued_and_free() {
+                returned("no_pass", "No pass landed".to_string(), true);
+            } else if let Some((result, message)) = returns::on_partner_frame(module_accessor) {
                 returned(result, message, true);
             }
         }
@@ -921,6 +954,14 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
                 let partner_hit =
                     accessor(partner_entry).map_or(false, |boma| AttackModule::is_infliction_status(boma, *COLLISION_KIND_MASK_HIT));
                 returns::on_opponent_frame(module_accessor, entry, partner_hit);
+            }
+        }
+        // An exchange that goes on (TAIGA-1-US-24): the opponent the last return hit, free or not.
+        if returning_phase && entry == CONTINUED_TARGET.load(Relaxed) && LAST_TARGET_FRAME.swap(frame, Relaxed) != frame {
+            if target_is_busy(module_accessor, status) {
+                TARGET_FREE.store(0, Relaxed);
+            } else {
+                TARGET_FREE.fetch_add(1, Relaxed);
             }
         }
         if !returning_phase && entry == TARGET.load(Relaxed) && LAST_TARGET_FRAME.swap(frame, Relaxed) != frame {

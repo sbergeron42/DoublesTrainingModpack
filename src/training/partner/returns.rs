@@ -396,6 +396,9 @@ struct Rep {
     // Whole Drill after the partner's own throw (Grab on Reset and Return both on, TAIGA-1-US-11): only your hit is the pass, as At
     // The Hit tells it (the attacker colour), not the throw's damage; a whiffed attack starts over.
     p1_only: bool,
+    // The next return of an exchange that goes on (TAIGA-1-US-24): a pass of yours that whiffs doesn't end it (no blind jump); the
+    // feeder ends it once the opponent is free (`feeder::CONTINUED_FREE_FRAMES`).
+    continued: bool,
     partner: i32,
     taken: Option<u32>,
     // At The Hit: whether its AI is stopped, waiting for the return; the frames that started and ended; whether it's over for this
@@ -649,6 +652,7 @@ impl Rep {
             target_was_launched: false,
             watch: false,
             p1_only: false,
+            continued: false,
             partner: -1,
             taken: None,
             held: false,
@@ -1932,7 +1936,16 @@ pub fn watch(partner: i32) {
 pub fn next_in_exchange() {
     if let Ok(mut r) = REP.lock() {
         r.p1_only = true;
+        r.continued = true;
         r.began = Some(frame_counter::ingame_frames());
+    }
+}
+
+/// At The Hit, from a new `begin` and `watch`: the next return of an exchange that goes on (TAIGA-1-US-24): a whiffed pass of
+/// yours doesn't end it.
+pub fn continue_watch() {
+    if let Ok(mut r) = REP.lock() {
+        r.continued = true;
     }
 }
 
@@ -3978,7 +3991,9 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
                 jump_on: 1, run: 0, short: false, double_on: 0, fast_fall_on: 0, stick: 0, attack_on: base_kit().first_attack, hit_on: 0, hit_frame: 0, margin: 0.0,
                 robust: false, deep: false, sling: 0,
             });
-            if r.plan.is_none() && gate_open && (!r.planning || (r.contact.is_none() && waited(stimulus, NO_PASS_FRAMES))) {
+            // In an exchange that goes on (`continued`), a swing of yours that whiffs isn't the end: the opponent is still in play
+            // and the next swing may be the pass (the feeder ends the exchange once it's free).
+            if r.plan.is_none() && gate_open && (!r.planning || (r.contact.is_none() && !r.continued && waited(stimulus, NO_PASS_FRAMES))) {
                 // The pass missed (or planning is off). The partner goes anyway, straight up, as soon as it may.
                 r.blind = true;
                 r.plan = straight_up;

@@ -536,10 +536,8 @@ pub fn profile_from_menu() -> CpuProfile {
 }
 
 /// Hit 1 of the Return Moves page (TAIGA-1-US-24): the Return Move row's help, for the first return of an exchange.
-const HIT1_HELP: &str = "Hit 1 (Return): What the partner's first return in an exchange hits with (alone: every return, as before). X on a move: choose which of its hits it lands (Knee, Tipper...); none = any.
-Auto: an aerial that sends the opponent your way (Zelda: her late forward or back air). Sweet Spot, Meteor: the strongest hit.
-Jab, Dash Attack, Tilts, Smashes: standing, walking, dashing or running in; Up / Down: the forward tilt or smash angled. Grab: grabs the opponent as it lands, throws it toward you; X on Grab: facing you or away. Neutral/Side/Up/Down Special: from the ground, for fighters whose special hits with its own body (no projectile, charge or travel). Auto uses aerials only.
-Zelda only: Din's Fire and Phantom Slash facing you, Farore's Wind past the opponent, Nayru's Love when it comes close.";
+const HIT1_HELP: &str = "Hit 1 (Return): The partner's first return in an exchange (alone: every return, as before). X on a move: which hits (Knee...).
+Auto: an aerial that sends the opponent your way. Grab: X for its facing. Specials: plain ones from the ground. Zelda: her four.";
 /// Hits 2 to 5 of the Return Moves page (TAIGA-1-US-24).
 const STEP_HELP: [&str; 4] = [
     "Hit 2 (Return): The partner's return after Hit 1 lands and you hit the opponent back to it. None: the sequence ends at Hit 1.
