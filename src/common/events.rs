@@ -175,11 +175,17 @@ impl Event {
 pub fn events_loop() {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(10));
-        let mut event_queue_lock = lock_write(&EVENT_QUEUE);
+        // TAIGA-1-US-25: the queue is taken whole and sent with the lock released. Sending while holding it made the mod menu's
+        // close (which queues an event on the game's main thread) wait out every HTTPS request: half a second on a good
+        // connection, a timeout on a bad one.
         let held = std::time::Instant::now();
-        let n = (*event_queue_lock).len();
-        while let Some(event) = (*event_queue_lock).pop() {
-            let host = "https://my-project-1511972643240-default-rtdb.firebaseio.com";
+        let mut events = std::mem::take(&mut *lock_write(&EVENT_QUEUE));
+        let held_us = crate::common::io_worker::us(held);
+        let n = events.len();
+        while let Some(event) = events.pop() {
+            // `DTM_EVENTS_HOST` at build time replaces it, for a test of an unreachable server (TAIGA-1-US-25: with no internet
+            // the sends hang); never set it for a release.
+            let host = option_env!("DTM_EVENTS_HOST").unwrap_or("https://my-project-1511972643240-default-rtdb.firebaseio.com");
             let path = format!(
                 "/event/{}/device/{}/{}.json",
                 event.event_name, event.device_id, event.event_time
@@ -192,11 +198,10 @@ pub fn events_loop() {
                 .send()
                 .ok();
         }
-        drop(event_queue_lock);
         if n > 0 {
             crate::common::io_worker::log_line(format!(
-                "EVENTS sent={} lock_held_us={} frame={}",
-                n, crate::common::io_worker::us(held), crate::training::frame_counter::ingame_frames()
+                "EVENTS sent={} lock_held_us={} send_us={} frame={}",
+                n, held_us, crate::common::io_worker::us(held), crate::training::frame_counter::ingame_frames()
             ));
         }
     }

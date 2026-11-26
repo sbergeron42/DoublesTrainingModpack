@@ -154,13 +154,15 @@ pub fn load_from_file() {
 
 pub fn set_menu_from_json(message: &str) {
     let response = serde_json::from_str::<MenuJsonStruct>(message);
-    info!("Received menu message: {message}");
+    info!("Received menu message ({} bytes)", message.len());
     if let Ok(message_json) = response {
         assign(&MENU, message_json.menu);
         assign(&DEFAULTS_MENU, message_json.defaults_menu);
         assign(&PROFILES, message_json.profiles);
         assign(&DEFAULT_PROFILES, message_json.default_profiles);
-        std::thread::spawn(move || {
+        // On the io worker (TAIGA-1-US-25): no thread created per close (Smash aborts at about the 60th of a boot), and the
+        // serializing and the SD card write stay off the game's main thread.
+        crate::common::io_worker::run(move || {
             fs::write(
                 MENU_OPTIONS_PATH,
                 serde_json::to_string_pretty(&message_json)
