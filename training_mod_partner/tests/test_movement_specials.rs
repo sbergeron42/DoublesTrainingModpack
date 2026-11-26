@@ -55,3 +55,16 @@ fn a_gcarry_line_sets_the_specials_carried_speed() {
     assert_eq!(kit.ground_motion(GroundMove::SpecialHi).carry, Some((0.272, 0.096)));
     assert_eq!(kit.ground_motion(GroundMove::SpecialLw).carry, None);
 }
+
+#[test]
+fn a_grev_line_sets_the_specials_reversed_paths() {
+    let kit = FighterKit::parse(&format!("{}grev special_s turn=1 g=0,-1,-2,-3 d=1.76:1.76,0.76,-0.24,-1.24\n", generated_kit_file(0).unwrap())).unwrap();
+    let r = kit.ground_motion(GroundMove::SpecialS).rev.unwrap();
+    assert_eq!((r.turn, r.g.n, r.d.n, r.r.n), (1, 4, 4, 0));
+    assert_eq!((r.d.vin, r.d.at(2), r.d.at(9)), (1.76, 0.76, -1.24));
+    assert!(kit.ground_motion(GroundMove::SpecialHi).rev.is_none());
+    // Half the dash's speed in: half the dash's difference from standing.
+    let half = r.d.blend(&r.g, 0.88);
+    assert!((half.at(1) - 0.88).abs() < 1e-5 && (half.at(3) - (-2.0 + 0.5 * 1.76)).abs() < 1e-5);
+}
+

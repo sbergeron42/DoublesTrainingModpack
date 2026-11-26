@@ -1476,6 +1476,12 @@ pub struct GroundMotion {
     /// (`moves`, the brake). The dash and run capture (sp2): Ryu's up special out of a dash 0.48, 0.37, 0.26 ... from 1.76;
     /// Captain Falcon's specials none.
     pub carry: Option<(f32, f32)>,
+    /// A special reversed (B-reversed) with the stick held back after its press (`grev`, TAIGA-1-US-7): where it takes the partner
+    /// from standing, out of a dash and out of a run, measured. None: not reversed.
+    pub rev: Option<RevSpecial>,
+    /// The reversed path this plan moves by (`plan_ground` sets it from `rev` and the speed it came in at): `ground_attack_path`
+    /// takes the partner along it in place of the root and the carried speed.
+    pub rev_on: Option<RevPath>,
     /// Motion frames its status skips at its start: its boxes come that many frames sooner after the press. A pivot grab j frames
     /// into the run's turnaround starts its catch_turn motion on frame j + 1 (PC lane dd5, the four fighters: Mario's box on the
     /// grab's frame 10, 9, 8, 7 for j = 0 to 3, Donkey Kong's 12 to 9). 0 for the rest.
@@ -1485,6 +1491,56 @@ pub struct GroundMotion {
 /// An up or down smash's start brakes this many times the ground brake (Mario's up smash out of a dash: 1.658, 1.454, 1.25, his
 /// ground_brake 0.102; the cast's ground captures, 2026-11-19).
 pub const SMASH_START_BRAKE: f32 = 2.0;
+
+/// The frames a reversed special's path is kept for (`RevPath`).
+pub const REV_FRAMES: usize = 64;
+/// After the press, the stick is held toward the reversed facing this many frames (the capture's, sp3: `test_script`'s
+/// `SP_REV_FRAMES`).
+pub const REV_HOLD: u32 = 8;
+
+/// A reversed special's measured path (the sp3 capture, TAIGA-1-US-7, 2026-11-26): `dx[k - 1]` is how far along the facing it had
+/// before the press the partner is on the special's frame k, from where it was the frame before frame 1; `vin` the speed it came in
+/// at (0 standing). `n` 0: none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RevPath {
+    pub dx: [f32; REV_FRAMES],
+    pub n: u8,
+    pub vin: f32,
+}
+
+impl RevPath {
+    pub const NONE: RevPath = RevPath { dx: [0.0; REV_FRAMES], n: 0, vin: 0.0 };
+
+    /// On frame k (from 1); past its end, its last.
+    pub fn at(&self, k: u32) -> f32 {
+        if self.n == 0 {
+            return 0.0;
+        }
+        self.dx[(k.max(1) as usize - 1).min(self.n as usize - 1)]
+    }
+
+    /// The path for coming in at `v` (along the old facing): the standing path `g` plus this one's difference from it in
+    /// proportion to v over this one's speed in (as `gcarry`, the carried part scales with the speed).
+    pub fn blend(&self, g: &RevPath, v: f32) -> RevPath {
+        let mut out = RevPath { n: self.n, vin: v, ..RevPath::NONE };
+        let share = if self.vin > 0.0 { (v / self.vin).max(0.0) } else { 1.0 };
+        for k in 0..self.n as usize {
+            let base = if g.n > 0 { g.at(k as u32 + 1) } else { 0.0 };
+            out.dx[k] = base + (self.dx[k] - base) * share;
+        }
+        out
+    }
+}
+
+/// A special's reversed paths (`grev`): from standing (`g`), out of a dash (`d`) and out of a run (`r`); `turn` the special's frame its
+/// facing flips on (its boxes come no sooner: the kit leaves out one whose box comes before it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RevSpecial {
+    pub turn: u8,
+    pub g: RevPath,
+    pub d: RevPath,
+    pub r: RevPath,
+}
 
 /// Where a ground attack has the partner on each of its frames from 1 (the first): its position along the ground and its root's
 /// height. Frame 1 is the ground path's own frame (at `x1`, moving `v1`, signed: the dash, run or brake it came out of, with the stick
@@ -1503,6 +1559,14 @@ pub fn ground_attack_path(kit: &Kit, m: &GroundMotion, lr: f32, x1: f32, v1: f32
         out.push((x1, 0.0));
     }
     let frames = frames - m.skip.min(frames);
+    // A reversed special (`GroundMotion::rev_on`): measured along the facing it had before (against `lr`), from the frame before.
+    if let Some(p) = &m.rev_on {
+        let x0 = x1 - v1;
+        for k in 1..=frames {
+            out.push((x0 - lr * p.at(k), root(up, k.saturating_sub(1))));
+        }
+        return out;
+    }
     let (mut x, mut v) = (x1, v1);
     for k in 1..=frames {
         if k > 1 {
@@ -1681,6 +1745,9 @@ pub struct GroundPlan {
     /// A standing grab turned round (the user, 2026-11-22: "you can standing grab out of turnaround"): the stick back at turn range
     /// (`STAND_TURN_STICK`) on `start_on`, the grab on `start_on + press` (1 frame later); `lr` the turned facing.
     pub stand_turn: bool,
+    /// A reversed special (`GroundMotion::rev`, TAIGA-1-US-7): pressed as ever for the facing it had (`-lr`; the side special with the
+    /// stick toward `lr`), then the stick toward `lr` for `REV_HOLD` frames. `lr` is the reversed facing; `turns` is set too.
+    pub brev: bool,
     /// A first dash before this one (`Lead`, `ground_leads`): a dash dance (its stick along the first dash's way for `lead_k`
     /// frames from `start_on - lead_pre`, then against it into this dash's) or a fox trot (along `lead_k` frames, let go one, along
     /// again into this dash's). `lead_back`: the first dash is a dash back from standing; `back` is then whether this one goes against
@@ -1807,6 +1874,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         turn_run: false,
         jc: false,
         stand_turn: false,
+        brev: false,
         lead: LeadKind::None,
         lead_k: 0,
         lead_pre: 0,
@@ -1826,6 +1894,16 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
     if ground_starts(Ground::Wait).allows(m.kind) && faces_ok(facing) {
         for a in earliest + m.lead..=earliest + m.lead + MAX_WAIT {
             attack(GroundPlan { start_on: a, ..plain }, x, 0.0, m);
+        }
+    }
+    // A special reversed from standing (the user, 2026-11-26: "teach the planner how to B Reverse"): facing back, along its measured
+    // path (`grev`).
+    if let Some(r) = m.rev.filter(|r| r.g.n > 0) {
+        if ground_starts(Ground::Wait).allows(m.kind) && faces_ok(-facing) {
+            let rm = GroundMotion { rev_on: Some(r.g), ..*m };
+            for a in earliest..=earliest + MAX_WAIT {
+                attack(GroundPlan { start_on: a, lr: -facing, turns: true, brev: true, ..plain }, x, 0.0, &rm);
+            }
         }
     }
     // A standing grab turned round: the stick back at turn range, the grab on the next frame; the turn hardly moves the partner
@@ -2039,6 +2117,25 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 let v1 = r[3];
                 if inside(gx) {
                     attack(GroundPlan { hold, press: hold + JC_SQUAT + 1, lr: -way, turns: true, turn_run: true, jc: true, ..dashed }, gx, way * v1, m);
+                }
+            }
+        }
+        // A special reversed out of a dash or a run (`grev`): the stick on to the press, the special pressed for the dash's facing,
+        // then the stick back; it faces against the dash, along its measured path out of a dash (`d`) or a run (`r`), the moving part
+        // in proportion to the speed it comes in at.
+        if let Some(r) = m.rev.filter(|_| faces_ok(-way) && lead.is_none() && stick == 127) {
+            let path = gp(u32::MAX / 2, GROUND_MAX_HOLD + 3);
+            for press in 2..=GROUND_MAX_HOLD {
+                let Some(&f) = path.get(press as usize + 2) else { break };
+                let rp = match path[press as usize].state {
+                    Ground::Dash { .. } if r.d.n > 0 => r.d,
+                    Ground::Run if r.r.n > 0 => r.r,
+                    _ => continue,
+                };
+                let before = path[press as usize + 1];
+                let rm = GroundMotion { rev_on: Some(rp.blend(&r.g, before.speed)), ..*m };
+                if inside(f.x) {
+                    attack(GroundPlan { hold: press + 1, press, lr: -way, turns: true, brev: true, ..dashed }, f.x, way * f.speed, &rm);
                 }
             }
         }
