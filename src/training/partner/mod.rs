@@ -32,6 +32,7 @@ pub mod hit_choice;
 pub mod predict;
 pub mod rep;
 pub mod returns;
+pub mod sequence;
 #[cfg(feature = "partner_test")]
 pub mod test_script;
 pub mod vector;

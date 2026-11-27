@@ -291,8 +291,14 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
                     && row == tab.submenus.state.selected_row().unwrap()
                     && col == tab.submenus.state.selected_col().unwrap();
 
-                // Set Pane Visibility
-                title_text.set_text_string(submenu.title);
+                // Set Pane Visibility. A hit of the Return Moves page shows its move (TAIGA-1-US-24): "Hit 2: Back Air".
+                match training_mod_tui::return_step_of(submenu.id) {
+                    Some(_) => {
+                        let on = submenu.toggles.iter().find(|t| t.value != 0).map_or("None", |t| t.title);
+                        title_text.set_text_string(&format!("{}: {}", submenu.title, on));
+                    }
+                    None => title_text.set_text_string(submenu.title),
+                }
 
                 // In the actual 'layout.arc' file, every icon image is stacked
                 // into a single container pane, with each image directly on top of another.
@@ -424,7 +430,8 @@ unsafe fn render_toggle_page(app: &mut App, root_pane: &Pane, highlight: bool) {
                 }
 
                 let label = runtime.get(submenu.id).and_then(|d| d.labels.get(row * NX_SUBMENU_COLUMNS + col));
-                let summary = if submenu.id == "partner_return_move_list" {
+                // A move's chosen hits beside it, in any hit's list of the Return Moves page (that hit's choices: `App::hit_step`).
+                let summary = if training_mod_tui::return_step_of(submenu.id).is_some() {
                     training_mod_tui::return_hit_id(toggle.title)
                         .and_then(|id| runtime.get(id))
                         .filter(|d| !d.disabled && d.summary != "Auto")

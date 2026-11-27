@@ -124,6 +124,17 @@ pub fn migrate_menu(menu: &mut serde_json::Map<String, serde_json::Value>) {
 /// The Partner tab's Grab & Throw button: its own page of the grab settings (TAIGA-1-US-14). The rows keep their saved keys.
 pub const GRAB_THROW_GROUP: &str = "partner_grab_throw";
 
+/// The Partner tab's Return Moves button: its own page of Hit 1 to Hit 5 and After Last Hit (TAIGA-1-US-24). Hit 1 is the Return Move
+/// row, under its saved key.
+pub const RETURN_MOVES_GROUP: &str = "partner_return_moves_group";
+/// The Return Moves page's hit rows, in order: Hit 1 (the Return Move row) to Hit 5.
+pub const RETURN_STEP_ROWS: [&str; 5] = [RETURN_MOVE_ROW, "partner_hit_2", "partner_hit_3", "partner_hit_4", "partner_hit_5"];
+
+/// Which hit (1 to 5) a Return Moves row is, if it is one.
+pub fn return_step_of(id: &str) -> Option<u8> {
+    RETURN_STEP_ROWS.iter().position(|r| *r == id).map(|i| i as u8 + 1)
+}
+
 #[derive(PartialEq, Debug, Serialize, Clone, Copy)]
 pub enum AppPage {
     /// The profile header on the CPU profile tabs: Left/Right choose the edited CPU's profile.
@@ -172,6 +183,8 @@ pub struct App<'a> {
     pub active_hit_child: Option<&'a str>,
     pub runtime_submenus: HashMap<&'a str, RuntimeSubMenu>,
     pub runtime_partner_kind: Option<i32>,
+    /// The hit (1 to 5) whose named-hit choices `hit_children` hold (TAIGA-1-US-24): the plugin loads them for the Hit page that's open.
+    pub hit_step: u8,
     /// Buttons on a root tab that open a page of more buttons (a group), by the button's id. The button itself holds no
     /// setting and isn't saved; the group's settings are saved under their own ids, like a tab's.
     pub groups: HashMap<&'a str, Tab<'a>>,
@@ -204,10 +217,35 @@ pub struct App<'a> {
 }
 
 impl<'a> App<'a> {
+    /// A Return Move list is open (Hit 1 to Hit 5's page of moves, not a move's own page): X there chooses the move's hits.
     pub fn is_return_move_page(&mut self) -> bool {
-        self.page == AppPage::TOGGLE
-            && self.active_hit_child.is_none()
-            && self.selected_submenu().id == RETURN_MOVE_ROW
+        self.active_hit_child.is_none() && self.open_return_step().is_some()
+    }
+
+    /// None on Hit 2 to Hit 5 ends the sequence there: the hits after it go back to None too (TAIGA-1-US-24), so the page never
+    /// shows hits that won't play. None is the first entry of those rows.
+    fn clear_steps_after_none(&mut self) {
+        let Some(step) = self.open_return_step().filter(|_| self.active_hit_child.is_none()) else { return };
+        if step < 2 || self.selected_submenu().toggles.get(0, 0).map_or(true, |t| t.value == 0) {
+            return;
+        }
+        let tab = self.selected_tab();
+        for id in &RETURN_STEP_ROWS[step as usize..] {
+            if let Some(row) = tab.submenus.iter_mut().flatten().find(|s| s.id == *id) {
+                for (i, t) in row.toggles.iter_mut().flatten().enumerate() {
+                    t.value = u8::from(i == 0);
+                }
+            }
+        }
+    }
+
+    /// The hit (1 to 5) whose list of moves is open, or whose move's own page (X) is open over it (TAIGA-1-US-24).
+    pub fn open_return_step(&mut self) -> Option<u8> {
+        if self.page != AppPage::TOGGLE {
+            return None;
+        }
+        let id = self.selected_tab().submenus.get_selected()?.id;
+        return_step_of(id)
     }
 
     pub fn new() -> App<'a> {
@@ -216,6 +254,7 @@ impl<'a> App<'a> {
             active_hit_child: None,
             runtime_submenus: HashMap::new(),
             runtime_partner_kind: None,
+            hit_step: 1,
             groups: HashMap::new(),
             active_group: None,
             checkboxes: Vec::new(),
@@ -638,6 +677,7 @@ impl<'a> InputControl for App<'a> {
             AppPage::TOGGLE => {
                 if self.selected_submenu().toggles.len() > 0 {
                     self.selected_submenu().on_a();
+                    self.clear_steps_after_none();
                 }
             }
             AppPage::SLIDER => self.selected_submenu().on_a(),
