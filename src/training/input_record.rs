@@ -640,7 +640,7 @@ pub unsafe fn handle_final_input_mapping(player_idx: i32, out: *mut MappedInputs
 }
 
 #[skyline::hook(offset = *OFFSET_SET_CPU_CONTROLS)]
-unsafe fn set_cpu_controls(p_data: *mut *mut u8) {
+unsafe fn dtm_set_cpu_controls(p_data: *mut *mut u8) {
     let controller_data = *p_data.add(1) as *mut ControlModuleInternal;
     // This call's fighter, from its AI object: the game compares this field with the AI's target entry (+0xc50).
     // Counting calls doesn't work: the game skips a fighter's call during its hitlag and when it's KO'd.
@@ -852,5 +852,5 @@ extern "C" {
 }
 
 pub fn init() {
-    skyline::install_hooks!(set_cpu_controls);
+    skyline::install_hooks!(dtm_set_cpu_controls);
 }

@@ -58,7 +58,7 @@ pub fn fade_out(pane: &mut Pane, current_frame: u32, total_frames: u32) {
 }
 
 #[skyline::hook(offset = *OFFSET_DRAW)]
-pub unsafe fn handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u64) {
+pub unsafe fn dtm_handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u64) {
     // Borrowed, not copied: this runs for every layout every frame.
     let layout_name = core::ffi::CStr::from_ptr((*layout).layout_name as *const _)
         .to_str()
@@ -69,7 +69,9 @@ pub unsafe fn handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u64) 
         // the character select, and give the frame to his draw hook (it runs the game's own draw after his).
         crate::training::doubles::css_btn_rule_draw(root_pane, layout_name);
         let his: extern "C" fn(*mut Layout, u64, u64) = core::mem::transmute(his);
-        return his(layout, draw_info, cmd_buffer);
+        his(layout, draw_info, cmd_buffer);
+        crate::common::coexist::draw_returned();
+        return;
     }
     pane_cache::set_active(is_training_mode() && is_ready_go());
 
@@ -263,7 +265,7 @@ static mut LAYOUT_ARC: &mut [u8; LAYOUT_ARC_SIZE] = &mut [0u8; LAYOUT_ARC_SIZE];
 /// label_material.set_black_res_color(LABEL_BLACK_SELECTED_COLOR);
 /// ```
 #[skyline::hook(offset = *OFFSET_LAYOUT_ARC_MALLOC, inline)]
-unsafe fn handle_layout_arc_malloc(ctx: &mut skyline::hooks::InlineCtx) {
+unsafe fn dtm_handle_layout_arc_malloc(ctx: &mut skyline::hooks::InlineCtx) {
     if !is_training_mode() {
         return;
     }
@@ -332,5 +334,9 @@ impl PaneExt for Pane {
 }
 
 pub fn init() {
-    skyline::install_hooks!(handle_draw, handle_layout_animate, handle_layout_arc_malloc);
+    crate::logging::info!("dtm_handle_draw at {:#x}", dtm_handle_draw as usize);
+    if crate::common::coexist::is_active() {
+        crate::common::coexist::note(&format!("our dtm_handle_draw at {:#x}", dtm_handle_draw as usize));
+    }
+    skyline::install_hooks!(dtm_handle_draw, handle_layout_animate, dtm_handle_layout_arc_malloc);
 }

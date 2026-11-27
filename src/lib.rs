@@ -42,9 +42,9 @@ fn nro_main(nro: &NroInfo<'_>) {
             ("L2CFighterBase_change_status", smash::lua2cpp::L2CFighterBase_change_status as usize),
         ]);
         skyline::install_hooks!(
-            training::shield::handle_sub_guard_cont,
-            training::directional_influence::handle_correct_damage_vector_common,
-            training::tech::handle_change_status,
+            training::shield::dtm_handle_sub_guard_cont,
+            training::directional_influence::dtm_handle_correct_damage_vector_common,
+            training::tech::dtm_handle_change_status,
         );
         coexist::common_after_ours();
     }

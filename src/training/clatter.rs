@@ -70,7 +70,7 @@ pub unsafe fn handle_clatter(module_accessor: &mut BattleObjectModuleAccessor) {
 }
 
 #[skyline::hook(replace = ControlModule::start_clatter)]
-pub unsafe fn hook_start_clatter(
+pub unsafe fn dtm_hook_start_clatter(
     module_accessor: &mut BattleObjectModuleAccessor,
     initial_clatter_time: f32,
     auto_recovery_rate: f32,

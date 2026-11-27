@@ -64,7 +64,7 @@ pub fn is_training_mode_raw() -> bool {
 }
 
 /// Refresh the cached training mode flag from the game's FFI function.
-/// Must be called once per frame from a hook that fires reliably (e.g. handle_get_command_flag_cat).
+/// Must be called once per frame from a hook that fires reliably (e.g. dtm_handle_get_command_flag_cat).
 pub fn refresh_is_training_mode() {
     let val = unsafe { is_training_mode_ffi() };
     IS_TRAINING_CACHED.store(val, core::sync::atomic::Ordering::Relaxed);

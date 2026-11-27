@@ -17,7 +17,7 @@
 //!    - a hook whose stubs are both a single `b` (an inline hook near Skyline) is switched by rewriting that one
 //!      instruction when the mode changes (on the character select).
 //!    - the draw hook (`Chain`) stays ours, because the Team/Solo toggle on the character select runs in it; outside
-//!      Team Training `handle_draw` calls his entry instead of doing anything else.
+//!      Team Training `dtm_handle_draw` calls his entry instead of doing anything else.
 //!    - the SSS_TRAINING patch is the same nop in both.
 //!    Each plugin's original then runs the game's clean code, so in Team Training his hooks are bypassed, and
 //!    elsewhere ours are.
@@ -240,9 +240,11 @@ unsafe fn lookup_module_symbol_hook(out: *mut usize, module: *const c_void, name
 /// Runs a later plugin's main; after the one that hooks the shared sites, routes them.
 extern "C" fn wrapped_main() {
     let main = PENDING_MAIN.swap(0, Ordering::Relaxed);
+    clog!("a later plugin's main {:#x}: start", main);
     if main != 0 {
         unsafe { core::mem::transmute::<usize, extern "C" fn()>(main)() };
     }
+    clog!("a later plugin's main {:#x}: done, his hooks in: {}", main, his_hooks_in());
     if !ROUTED.load(Ordering::Relaxed) && his_hooks_in() {
         route();
     }
@@ -294,6 +296,7 @@ unsafe fn route_site(name: &str, addr: usize, kind: SiteKind, clean: &[u8; 16], 
         (Some(h), Some(o)) => (h, o),
         _ => return format!("{name}: unknown stub, his kept ({his_b:02x?} / {ours_b:02x?})"),
     };
+    clog!("{name}: his {:#x} ({} bytes), ours {:#x} ({} bytes)", his.1, his.0, ours.1, ours.0);
     if his.0 != ours.0 || (near && his.0 == 16) {
         if kind == SiteKind::Chain {
             write_code(addr, ours_b);
@@ -332,8 +335,21 @@ fn route() {
     }
     let base = text();
     let ours = read_clone(&OURS_BYTES);
+    // Test aid: TrainingModpack/coexist_test.txt lines `skip NAME` (or `skip *`) leave those sites to his plugin.
+    let skips: Vec<String> = std::fs::read_to_string("sd:/ultimate/TrainingModpack/coexist_test.txt")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("skip ").map(|n| n.trim().to_string()))
+        .collect();
+    if !skips.is_empty() {
+        clog!("test file: skipping {skips:?}");
+    }
     let mut lines = Vec::new();
     for (i, s) in SITES_13_0_5.iter().enumerate() {
+        if skips.iter().any(|n| n == "*" || n == s.name) {
+            lines.push(format!("{}: skipped (test file), his kept", s.name));
+            continue;
+        }
         let addr = base + s.offset;
         let near = SITES_13_0_5
             .iter()
@@ -405,8 +421,26 @@ pub fn steps_aside() -> bool {
     is_active() && COEXIST_OURS.load(Ordering::Relaxed) == 0
 }
 
+/// Test aid: a line in coexist.log.
+pub fn note(msg: &str) {
+    clog!("{msg}");
+}
+
+/// Test aid: log the first return from his draw hook.
+pub fn draw_returned() {
+    static FIRST: AtomicBool = AtomicBool::new(true);
+    if FIRST.swap(false, Ordering::Relaxed) {
+        clog!("his draw returned");
+    }
+}
+
 /// His draw hook entry, when ours should hand the frame to it (coexisting, outside Team Training).
 pub fn draw_other() -> Option<usize> {
+    static FIRST: AtomicBool = AtomicBool::new(true);
+    if is_active() && FIRST.swap(false, Ordering::Relaxed) {
+        clog!("first draw call: routed {}, ours {}, his draw {:#x}", ROUTED.load(Ordering::Relaxed),
+              COEXIST_OURS.load(Ordering::Relaxed), DRAW_HIS.load(Ordering::Relaxed));
+    }
     if !is_active() || COEXIST_OURS.load(Ordering::Relaxed) != 0 {
         return None;
     }

@@ -327,7 +327,7 @@ static AI_RANK_PROBED: AtomicBool = AtomicBool::new(false);
 
 /// Per-entry CSS CPU level (1-9) for runtime AI rank override.
 /// Populated by clone_write_hook. Entry 0 = P1 (human, unused).
-/// set_cpu_controls reads rank from self+0xC0C — we override it per-fighter.
+/// dtm_set_cpu_controls reads rank from self+0xC0C — we override it per-fighter.
 pub static RUNTIME_CPU_LEVEL: [AtomicU32; 4] = [
     AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
 ];
@@ -627,7 +627,7 @@ unsafe fn change_status_req_script_hook(
 //   2. During training FIM (player_idx=0): setup_native_fim_for_humans() writes
 //      valid controller slots and saved mappings into the input manager
 //   3. FIM dispatch loop fires natively for entries 2/3 (no extra calls needed)
-//   4. In set_cpu_controls: inject_human_input reads native FIM output from the
+//   4. In dtm_set_cpu_controls: inject_human_input reads native FIM output from the
 //      input manager's output array at input_mgr + 0x2B8 + entry * 8
 
 use crate::common::input::{
@@ -988,8 +988,8 @@ pub unsafe fn get_saved_ctrl_mapping(npad: i32) -> *const ControllerMapping {
     }
 }
 
-/// Called from set_cpu_controls AFTER call_original!.
-/// `entry_id` is the entry this set_cpu_controls call is for, from its AI object.
+/// Called from dtm_set_cpu_controls AFTER call_original!.
+/// `entry_id` is the entry this dtm_set_cpu_controls call is for, from its AI object.
 /// For human entries: reads native FIM output from the input manager's output
 /// array (populated by the dispatch loop after we set up valid controller slots).
 /// For CPU entries: no change (AI output is kept).
@@ -1164,14 +1164,14 @@ pub unsafe fn apply_profile_button_remap(
 // ---------------------------------------------------------------------------
 
 /// Saved BattleObjectModuleAccessor addresses per entry, for diagnostic
-/// cross-referencing against set_cpu_controls p_data values.
+/// cross-referencing against dtm_set_cpu_controls p_data values.
 static BOMA_FOR_ENTRY: [AtomicUsize; 4] = [
     AtomicUsize::new(0), AtomicUsize::new(0),
     AtomicUsize::new(0), AtomicUsize::new(0),
 ];
 
 /// Called from once_per_frame_per_fighter to save each entry's module_accessor
-/// address. This lets us match p_data values in set_cpu_controls against known
+/// address. This lets us match p_data values in dtm_set_cpu_controls against known
 /// entry addresses.
 pub unsafe fn track_boma_address(module_accessor: &mut BattleObjectModuleAccessor) {
     let entry_id =
@@ -1195,7 +1195,7 @@ pub unsafe fn track_boma_address(module_accessor: &mut BattleObjectModuleAccesso
 
 /// Tracks which entries were assigned as human at CSS.
 /// Index = entry_id (0..3). Set by clone_write_hook, read by input_record's
-/// set_cpu_controls hook to skip AI for human-controlled entries.
+/// dtm_set_cpu_controls hook to skip AI for human-controlled entries.
 static CSS_ENTRY_IS_HUMAN: [AtomicBool; 4] = [
     AtomicBool::new(true),  // entry 0 (P1) always human
     AtomicBool::new(false), // entry 1
@@ -3558,7 +3558,7 @@ static TEAM_COLORS: [AtomicU32; 4] = [
 ];
 
 /// Set in-game portrait background colors to match team colors.
-/// Called from handle_draw when layout is `info_melee` and team mode is active.
+/// Called from dtm_handle_draw when layout is `info_melee` and team mode is active.
 ///
 /// The vanilla game uses animation frame values on each player's Parts pane
 /// sub-layout to select portrait colors. The first AnimTransform in the
@@ -3593,7 +3593,7 @@ pub unsafe fn melee_portrait_team_colors(root_pane: &Pane) {
 const CURSOR_FRAME_HUMAN: [f32; 4] = [0.0, 1.0, 3.0, 2.0]; // indexed by team_color
 
 /// Set floating player cursor text colors to match team colors.
-/// Called from handle_draw when layout is `info_playercursor` and team mode is active.
+/// Called from dtm_handle_draw when layout is `info_playercursor` and team mode is active.
 ///
 /// The pane hierarchy is: root → 720p → set_cursor_p1..p4 (Parts panes).
 /// Each Parts pane's sub-layout has an anim_trans_list whose first node targets
@@ -3634,7 +3634,7 @@ pub unsafe fn playercursor_team_colors(root_pane: &Pane) {
 static mut CSS_LAYOUT_NAMES_LOGGED: bool = false;
 static mut CSS_LAYOUT_NAMES: Option<std::collections::BTreeSet<String>> = None;
 
-/// Called from handle_draw for every layout. When CSS scene is active,
+/// Called from dtm_handle_draw for every layout. When CSS scene is active,
 /// dumps the `chara_select` layout tree and probes hand/medal AnimTransforms.
 pub unsafe fn css_layout_name_logger(layout_name: &str) {
     let scene = CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
@@ -3648,7 +3648,7 @@ pub unsafe fn css_layout_name_logger(layout_name: &str) {
 
     // Dump the `chara_select` layout pane tree (separate from chara_select_base).
     if layout_name == "chara_select" {
-        // Get root pane from the Layout* that handle_draw receives.
+        // Get root pane from the Layout* that dtm_handle_draw receives.
         // We can't access it here directly, so use a flag + do it in css_btn_rule_draw.
         // Instead, just mark that we've seen it. The actual dump happens below.
     }
@@ -3918,7 +3918,7 @@ pub unsafe fn loupe_radar_diagnostic_dump(root_pane: &Pane, layout_name: &str) {
 // ---------------------------------------------------------------------------
 
 /// Set loupe bubble and arrow colors to match team colors.
-/// Called from handle_draw when layout is `info_loupe` and team mode is active.
+/// Called from dtm_handle_draw when layout is `info_loupe` and team mode is active.
 ///
 /// The `set_parts_loupe_p%d` Parts panes (sub-layout `info_loupe_lct_00`) each
 /// have an anim_trans_list where anim[0] (`p_col`) controls the bubble color.
@@ -4001,7 +4001,7 @@ pub unsafe fn loupe_team_colors(root_pane: &Pane) {
 }
 
 /// Set minimap radar marker colors to match team colors.
-/// Called from handle_draw when layout is `info_radar_a` and team mode is active.
+/// Called from dtm_handle_draw when layout is `info_radar_a` and team mode is active.
 ///
 /// `set_parts_marker_01`–`08` (1-indexed) each have anim[0] controlling color.
 /// Vanilla: P1=frame 9, P2+=frame 10 (cloned default). Base appears to be 9.
@@ -4026,7 +4026,7 @@ pub unsafe fn radar_marker_team_colors(root_pane: &Pane) {
     }
 }
 
-/// Called from handle_draw for every layout each frame.
+/// Called from dtm_handle_draw for every layout each frame.
 /// During training CSS on `chara_select_base`: polls the team mode toggle, restores saved CPU levels, hides
 /// the team flags and restores the panel colours in solo mode (team mode is drawn by the game's Team
 /// Battle), and hides the spirit buttons.
@@ -5109,7 +5109,7 @@ pub unsafe fn load_fighter_via_css_hook(css_list_head: usize, sel: *const u8) {
 /// whitelist from P1/CPU1 (via FighterManager) plus all CSS-confirmed kinds (P3/P4).
 /// Pokemon Trainer selections expand to include all three Pokemon kinds.
 ///
-/// NOTE: TRAINING_MENU_ADDR is null during training mode load (set only by stale_handle,
+/// NOTE: TRAINING_MENU_ADDR is null during training mode load (set only by dtm_stale_handle,
 /// which fires later). Use FIGHTER_MANAGER_ADDR instead — it is set at mod startup via
 /// LookupSymbol and P1/CPU1 FighterEntries are initialized before FUN_710064f820 runs.
 #[skyline::hook(offset = *OFFSET_LUA_AI_PATH_BUILDER)]
@@ -5517,7 +5517,7 @@ pub unsafe fn clone_write_hook(config: *mut u8, entry_index: u32, byte_flag: u8,
                 core::ptr::write_volatile(config.add(0x91) as *mut u8, panel_cpu_level);
                 let rank = css_level_to_ai_rank(panel_cpu_level) as u32;
                 core::ptr::write_volatile(config.add(0x224) as *mut u32, rank);
-                // Save for runtime self+0xC0C rank override in set_cpu_controls.
+                // Save for runtime self+0xC0C rank override in dtm_set_cpu_controls.
                 RUNTIME_CPU_LEVEL[entry_index as usize].store(panel_cpu_level as u32, Ordering::Relaxed);
             }
         }

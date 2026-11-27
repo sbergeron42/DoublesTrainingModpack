@@ -83,7 +83,7 @@ fn get_hazard_hook_address() -> usize {
 }
 
 #[hook(offset = *LOAD_ADDRESS, inline)]
-fn hazard_intercept(_ctx: &skyline::hooks::InlineCtx) {
+fn dtm_hazard_intercept(_ctx: &skyline::hooks::InlineCtx) {
     unsafe {
         if is_training_mode() {
             mod_handle_hazards();
@@ -130,7 +130,7 @@ pub fn hazard_manager() {
         if let Ok(()) = validate_hazards_addrs() {
             A64InlineHook(
                 (*LOAD_ADDRESS) as *const skyline::libc::c_void,
-                hazard_intercept as *const skyline::libc::c_void,
+                dtm_hazard_intercept as *const skyline::libc::c_void,
             );
         }
     }

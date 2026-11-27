@@ -504,7 +504,7 @@ macro_rules! daikon_replace {
             }
 
             #[skyline::hook(replace = [<$char daikon_ $num _prob>])]
-            pub unsafe fn [<handle_ $char daikon_ $num _prob>]() -> f32 {
+            pub unsafe fn [<dtm_handle_ $char daikon_ $num _prob>]() -> f32 {
                 let orig = original!()();
                 if is_training_mode() {
                     let turnip_chosen = read(&TURNIP_CHOSEN);
@@ -540,21 +540,21 @@ daikon_replace!(DAISY, daisy, 1);
 
 pub fn init() {
     skyline::install_hooks!(
-        handle_peachdaikon_8_prob,
-        handle_peachdaikon_7_prob,
-        handle_peachdaikon_6_prob,
-        handle_peachdaikon_5_prob,
-        handle_peachdaikon_4_prob,
-        handle_peachdaikon_3_prob,
-        handle_peachdaikon_2_prob,
-        handle_peachdaikon_1_prob,
-        handle_daisydaikon_8_prob,
-        handle_daisydaikon_7_prob,
-        handle_daisydaikon_6_prob,
-        handle_daisydaikon_5_prob,
-        handle_daisydaikon_4_prob,
-        handle_daisydaikon_3_prob,
-        handle_daisydaikon_2_prob,
-        handle_daisydaikon_1_prob,
+        dtm_handle_peachdaikon_8_prob,
+        dtm_handle_peachdaikon_7_prob,
+        dtm_handle_peachdaikon_6_prob,
+        dtm_handle_peachdaikon_5_prob,
+        dtm_handle_peachdaikon_4_prob,
+        dtm_handle_peachdaikon_3_prob,
+        dtm_handle_peachdaikon_2_prob,
+        dtm_handle_peachdaikon_1_prob,
+        dtm_handle_daisydaikon_8_prob,
+        dtm_handle_daisydaikon_7_prob,
+        dtm_handle_daisydaikon_6_prob,
+        dtm_handle_daisydaikon_5_prob,
+        dtm_handle_daisydaikon_4_prob,
+        dtm_handle_daisydaikon_3_prob,
+        dtm_handle_daisydaikon_2_prob,
+        dtm_handle_daisydaikon_1_prob,
     );
 }
