@@ -12,6 +12,7 @@ pub mod predict;
 pub mod prepos;
 pub mod sequence;
 pub mod specials;
+pub mod two_calc;
 pub mod zelda;
 pub mod zelda_jostle_data;
 pub mod zelda_specials_data;

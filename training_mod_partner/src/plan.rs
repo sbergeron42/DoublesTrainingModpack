@@ -3064,9 +3064,24 @@ pub fn plan_exhaustive(kit: &Kit, partner: Partner, lr: f32, target: &Target, ea
     plan_with(kit, partner, lr, target, earliest, MAX_WAIT, true, 0, 0, None, &mut Cost::default())
 }
 
+/// `plan_steps`' search kept to the tries whose jump is applied on offset `jump_on`: the same steps in the same order from the same
+/// `earliest`, so what one step found still decides how the next searches, as it did in the whole search. The two-calculation
+/// return (TAIGA-1-US-21) tries a plan made during the target's hitlag on its predicted flight again on the real flight this way
+/// (`two_calc::confirm`): with the same flight it gives back the same plan, and it costs one jump frame's tries, not 46.
+pub fn plan_steps_at(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, jump_on: u32, only: &[Step], cost: &mut Cost)
+                     -> Option<Planned> {
+    plan_with_at(kit, partner, lr, target, earliest, MAX_WAIT, false, 0, 0, Some(only), cost, Some(jump_on))
+}
+
 /// `wait`: how many frames past `earliest` a jump from the ground may come (`MAX_WAIT`, or 0 to go on `earliest`).
 fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, wait: u32, exhaustive: bool, not_before: u32, run_start: u32, only: Option<&[Step]>,
              cost: &mut Cost) -> Option<Planned> {
+    plan_with_at(kit, partner, lr, target, earliest, wait, exhaustive, not_before, run_start, only, cost, None)
+}
+
+/// `plan_with`, and with `jump_at` only the tries whose jump is applied on that offset.
+fn plan_with_at(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, wait: u32, exhaustive: bool, not_before: u32, run_start: u32,
+                only: Option<&[Step]>, cost: &mut Cost, jump_at: Option<u32>) -> Option<Planned> {
     let started = std::time::Instant::now();
     let lands = target.lands;
     // Switch 2, 2026-11-10: 95% of exchanges' slowest plan took 2.2 ms with the short hop and double jump passes, most of it trying
@@ -3162,7 +3177,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
         Step::Double | Step::DoubleShort if grounded => (earliest..=earliest + DOUBLE_WAIT.min(wait)).map(|jump_on| (jump_on, 0, 0)).collect(),
         _ => jumps.clone().map(|jump_on| (jump_on, 0, 0)).collect(),
     };
-    tries.retain(|t| t.0 >= not_before && (run_start == 0 || t.0 - t.1 == run_start));
+    tries.retain(|t| t.0 >= not_before && (run_start == 0 || t.0 - t.1 == run_start) && jump_at.map_or(true, |j| t.0 == j));
     tries.sort_by_key(|t| t.0);
     // The jumps each try is made with: whether a short hop, its heights, and the airborne frames a double jump may show on (0 for
     // none). From the ground a double jump goes on a full hop or a short hop: a short hop's is low and quick, which a full hop's

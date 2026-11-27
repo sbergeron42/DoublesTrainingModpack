@@ -63,20 +63,27 @@ fn jumps(s: &str) -> Jumps {
     }
 }
 
-/// A rep's logged target and planning frames.
+/// A rep's logged target and planning frames; for `TWO_CALC`, its `REP` line, the target's per-frame lines and its `P` lines.
 struct RepLog {
     tag: String,
     pt: Option<String>,
     frames: Vec<(String, String)>,
+    rep_line: String,
+    target_lines: Vec<String>,
+    p_lines: Vec<String>,
 }
 
 fn reps(text: &str) -> Vec<RepLog> {
     let mut out: Vec<RepLog> = Vec::new();
     let mut pi: Option<String> = None;
+    let keep_lines = std::env::var("TWO_CALC").is_ok();
+    let mut target_tag = String::new();
     for line in text.lines() {
         if line.starts_with("REP ") {
-            let tag = kv(line).get("tag").copied().unwrap_or("?").to_string();
-            out.push(RepLog { tag, pt: None, frames: Vec::new() });
+            let m = kv(line);
+            let tag = m.get("tag").copied().unwrap_or("?").to_string();
+            target_tag = format!(" e={} ", m.get("target").copied().unwrap_or("-1"));
+            out.push(RepLog { tag, pt: None, frames: Vec::new(), rep_line: line.to_string(), target_lines: Vec::new(), p_lines: Vec::new() });
             pi = None;
         } else if let Some(r) = out.last_mut() {
             if line.starts_with("PT ") {
@@ -87,10 +94,79 @@ fn reps(text: &str) -> Vec<RepLog> {
                 if let Some(p) = pi.take() {
                     r.frames.push((p, line.to_string()));
                 }
+            } else if keep_lines && line.starts_with("f=") && line.contains(&target_tag) {
+                r.target_lines.push(line.to_string());
+            } else if keep_lines && line.starts_with("P f=") {
+                r.p_lines.push(line.to_string());
             }
         }
     }
     out
+}
+
+/// `TWO_CALC`: the flight as the mod predicts it in the target's hitlag (`returns.rs`, the two-calculation return): the slide's end
+/// from its x on contact + 1 and + 2 (`knockback::slide_end`), the launch and the jostle energy's words as read on contact + 2, and
+/// the DI the target got (the mod rolls it at the hit; here, the `DI_FAN` stick nearest the logged flight). `path[i]` on the
+/// launch's final frame + 1 + i, as the `PT` line's. With no stage here the floor isn't met: the flight is cut where the logged one
+/// lands, and the landing frame taken from it (the mod finds both with the game's ground ray).
+fn hitlag_flight(rep: &RepLog, real: &Flight) -> Result<Flight, &'static str> {
+    use training_mod_partner::knockback::{hitlag_flight_start, slide_end, DI_FAN};
+    use training_mod_partner::predict::{predict, JostleParts, Launch};
+    let r = kv(&rep.rep_line);
+    let (contact, lf, hitlag): (u32, u32, u32) = (num(&r, "contact"), num(&r, "launch_final"), num(&r, "hitlag_read"));
+    let at = |f: u32| rep.target_lines.iter().find(|l| l.starts_with(&format!("f={f} "))).map(|l| kv(l));
+    let (Some(first), Some(second)) = (at(contact + 1), at(contact + 2)) else { return Err("no target line on contact + 1 or + 2") };
+    if second.get("stop") != Some(&"1") || first.get("stop") != Some(&"1") {
+        return Err("out of hitlag by contact + 2");
+    }
+    let Some(p) = rep.p_lines.iter().find(|l| l.starts_with(&format!("P f={lf} ")) && l.contains(&format!(" e={} ", r["target"]))).map(|l| kv(l))
+    else {
+        return Err("no P line on the launch's final frame");
+    };
+    let f = |m: &BTreeMap<&str, &str>, k: &str| -> f32 { m.get(k).and_then(|v| v.parse().ok()).unwrap_or(f32::NAN) };
+    let hs = f(&second, "rfl");
+    let on_hit = Launch {
+        x: f(&second, "x"),
+        y: f(&second, "y"),
+        launch_x: f(&second, "lx"),
+        launch_y: f(&second, "ly"),
+        fall: 0.0,
+        gravity: f(&second, "g"),
+        fall_cap: f(&second, "fs"),
+        ease: f(&p, "ease"),
+        gravity_after: f(&p, "ga"),
+        fall_cap_after: f(&p, "ca"),
+        speed_up: 0.0,
+        speed_up_max: f(&second, "mmag"),
+        hitstun: hs,
+        hitstun_left: hs,
+        jostle_x: 0.0,
+        jostle_y: 0.0,
+        jostle_parts: None,
+    };
+    let je: Vec<f32> = second.get("je").map_or(Vec::new(), |v| v.split(',').filter_map(|w| u32::from_str_radix(w, 16).ok()).map(f32::from_bits).collect());
+    let held = (je.len() > 28).then(|| JostleParts {
+        normal_x: je[16],
+        normal_y: je[17],
+        normal_brake: je[20],
+        pushed_x: je[24],
+        pushed_y: je[25],
+        pushed_brake: je[28],
+    });
+    let x_end = slide_end(f(&first, "x"), f(&second, "x"), hitlag + 1);
+    let n = real.path.len();
+    let mut best: Option<(f32, Vec<(f32, f32)>, Vec<f32>)> = None;
+    for stick in DI_FAN {
+        let flown = predict(&hitlag_flight_start(&on_hit, x_end, stick, held), n + 1, |_, _| None);
+        let path: Vec<(f32, f32)> = flown.frames.iter().skip(1).map(|q| (q.x, q.y)).take(n).collect();
+        let stun: Vec<f32> = flown.frames.iter().skip(1).map(|q| q.hitstun_left).take(n).collect();
+        let err = path.iter().zip(&real.path).take(30).map(|(a, b)| (a.0 - b.0).abs().max((a.1 - b.1).abs())).fold(0.0f32, f32::max);
+        if best.as_ref().map_or(true, |b| err < b.0) {
+            best = Some((err, path, stun));
+        }
+    }
+    let (_, path, stun) = best.unwrap();
+    Ok(Flight { path, stun, lands: real.lands, percent: real.percent, weight: real.weight, gravity: real.gravity, shapes: real.shapes.clone(), jostle: real.jostle.clone() })
 }
 
 /// The target's flight and hurtboxes from its `PT` line, as `hurt::ahead` works them out on the launch's final frame.
@@ -248,7 +324,30 @@ fn with_choice(fk: &'static FighterKit, attack: Move<'static>, aerial: Aerial, k
 /// The planning frame again, as `returns.rs` runs it: each option in turn with the plain jumps, then the extra ones, until one
 /// lands with `THIN_MARGIN`; else the first that lands at all, else the first option's answer. The chosen option (index), turn,
 /// and plan.
-fn replay(pi: &str, fk: &'static FighterKit, f: &Flight, mut choice: Option<&mut Choice>, ff_row: &str) -> Option<(usize, u32, Option<Planned>)> {
+fn replay(pi: &str, fk: &'static FighterKit, f: &Flight, choice: Option<&mut Choice>, ff_row: &str) -> Option<(usize, u32, Option<Planned>)> {
+    replay_picked(pi, fk, f, choice, ff_row).0
+}
+
+/// How an option's answer was made (`two_calc::Made`), for `TWO_CALC`.
+struct OptMade {
+    kit: Kit<'static>,
+    from: Partner,
+    facing: f32,
+    earliest: u32,
+    steps: &'static [training_mod_partner::plan::Step],
+}
+
+/// The replayed frame's answers, for `TWO_CALC`: each option's best answer and how it was made (None where the search didn't reach
+/// it), the option it played if one landed, whether a hit choice was on, and each option's turn.
+struct Picked {
+    options: Vec<Option<(Planned, OptMade)>>,
+    chosen: Option<usize>,
+    choice_mode: bool,
+    turns: Vec<u32>,
+}
+
+fn replay_picked(pi: &str, fk: &'static FighterKit, f: &Flight, mut choice: Option<&mut Choice>, ff_row: &str)
+                 -> (Option<(usize, u32, Option<Planned>)>, Option<Picked>) {
     let m = kv(pi);
     let (now, lf): (u32, u32) = (num(&m, "f"), num(&m, "lf"));
     let (x, y, vx, lr): (f32, f32, f32, f32) = (num(&m, "x"), num(&m, "y"), num(&m, "vx"), num(&m, "lr"));
@@ -308,14 +407,16 @@ fn replay(pi: &str, fk: &'static FighterKit, f: &Flight, mut choice: Option<&mut
         .collect();
     let choice_mode = attacks.iter().any(|(_, c)| *c);
     let ff_auto = if ff_row == "no" { FastFall::Never } else { FastFall::Auto };
-    let passes: Vec<(&[_], FastFall)> = if ff_row == "yes" {
-        vec![(&PLAIN_STEPS[..], FastFall::Only), (&PLAIN_STEPS[..], FastFall::Never), (&EXTRA_STEPS[..], FastFall::Never)]
+    let (plain, extra): (&'static [training_mod_partner::plan::Step], &'static [training_mod_partner::plan::Step]) = (&PLAIN_STEPS, &EXTRA_STEPS);
+    let passes: Vec<(&'static [_], FastFall)> = if ff_row == "yes" {
+        vec![(plain, FastFall::Only), (plain, FastFall::Never), (extra, FastFall::Never)]
     } else {
-        vec![(&PLAIN_STEPS[..], ff_auto), (&EXTRA_STEPS[..], ff_auto)]
+        vec![(plain, ff_auto), (extra, ff_auto)]
     };
     let last_pass = passes.len() - 1;
     let mut cost = Cost::default();
     let mut so_far: Vec<Option<Planned>> = vec![None; options.len()];
+    let mut so_far_made: Vec<Option<OptMade>> = (0..options.len()).map(|_| None).collect();
     let mut chosen: Option<(usize, Planned)> = None;
     let mut first_try: Option<(usize, Option<Planned>)> = None;
     'passes: for (pass_n, (pass, ff_mode)) in passes.into_iter().enumerate() {
@@ -334,6 +435,15 @@ fn replay(pi: &str, fk: &'static FighterKit, f: &Flight, mut choice: Option<&mut
             let jostle = Jostle { attack: fk.jostle_table(hit.aerial.name()), speed_now, way_now, ..partner_jostle };
             let kit = Kit { allow, attack, jostle, fast_fall: ff_mode, ..base };
             let p = plan_steps(&kit, from, facing_here, &target, turn_here + 1, pass, &mut cost);
+            let kept = match (lands(&so_far[i]), lands(&p)) {
+                (Some(a), Some(b)) => a >= b,
+                (Some(_), None) => true,
+                (None, None) => so_far[i].is_some(),
+                _ => false,
+            };
+            if !kept {
+                so_far_made[i] = Some(OptMade { kit, from, facing: facing_here, earliest: turn_here + 1, steps: pass });
+            }
             let best = match (lands(&so_far[i]), lands(&p)) {
                 (Some(a), Some(b)) if a >= b => so_far[i],
                 (Some(_), None) => so_far[i],
@@ -396,10 +506,17 @@ fn replay(pi: &str, fk: &'static FighterKit, f: &Flight, mut choice: Option<&mut
     if chosen.is_none() {
         chosen = so_far.iter().enumerate().find_map(|(i, p)| p.filter(|p| p.miss.is_none()).map(|p| (i, p)));
     }
-    match chosen {
+    let picked = Some(Picked {
+        options: so_far.iter().zip(so_far_made).map(|(p, made)| p.zip(made)).collect(),
+        chosen: chosen.map(|(i, _)| i),
+        choice_mode,
+        turns: options.iter().map(|o| if o.1 { turn } else { 0 }).collect(),
+    });
+    let out = match chosen {
         Some((i, p)) => Some((i, if options[i].1 { turn } else { 0 }, Some(p))),
         None => first_try.map(|(i, p)| (i, if options[i].1 { turn } else { 0 }, p)),
-    }
+    };
+    (out, picked)
 }
 
 /// The `PO` line this replay would write, to compare with the logged one (`arcs=` left out).
@@ -435,6 +552,9 @@ fn replay_logged_planning_frames() {
     // `REPLAY_OUT=<file>`: every replayed frame's PO line and its time, to diff one planner against another (DTM #12).
     let mut out = std::env::var("REPLAY_OUT").ok().map(|f| std::fs::File::create(&f).unwrap_or_else(|e| panic!("{f}: {e}")));
     let bench: u32 = std::env::var("BENCH").ok().and_then(|b| b.parse().ok()).unwrap_or(1).max(1);
+    // `TWO_CALC=1` (or `self`): each rep's first plan the two-calculation way as well (`two_calc_frame`).
+    let two_calc = std::env::var("TWO_CALC").ok();
+    let mut tc = TwoCalc::default();
     let t = std::time::Instant::now();
     for path in logs.split(',') {
         let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
@@ -491,8 +611,180 @@ fn replay_logged_planning_frames() {
                     shown += 1;
                     println!("{} rep {}:\n  logged   {theirs}\n  replayed {mine}", path, rep.tag);
                 }
+                if let Some(mode) = &two_calc {
+                    let set = path.rsplit(['/', '\\']).nth(2).unwrap_or(path);
+                    two_calc_frame(&mut tc, mode, set, &rep, pi, &m, fk, &flight, &r, fastest, choice.as_mut(), &ff_row, bench);
+                }
             }
         }
     }
     println!("{frames} planning frames replayed in {:.1} s: {same} the same as logged; skipped {skipped:?}", t.elapsed().as_secs_f64());
+    if two_calc.is_some() {
+        tc.report();
+    }
+}
+
+/// `TWO_CALC=1`'s tally over the reps' first plans (`TWO_CALC=self`: the logged flight stands in for the predicted one, which must
+/// give back today's plan every time).
+#[derive(Default)]
+struct TwoCalc {
+    first_plans: u32,
+    skipped: BTreeMap<&'static str, u32>,
+    outcomes: BTreeMap<&'static str, u32>,
+    /// Per first plan: today's search (host us), what the game's thread pays with the two calculations (the tries again, or the
+    /// search again), the search on the worker, and the frames the worker has for it (from contact + 2, when the job is sent, to the
+    /// frame before the plan's).
+    times: Vec<(u128, u128, u128, u32)>,
+    worst_flight: f32,
+}
+
+impl TwoCalc {
+    fn report(&self) {
+        println!("TWO_CALC: {} first plans; skipped {:?}", self.first_plans, self.skipped);
+        println!("TWO_CALC outcomes: {:?}", self.outcomes);
+        println!("TWO_CALC largest predicted-vs-logged flight difference (first 30 frames): {:.4}", self.worst_flight);
+        for ratio in [7.5f64, 12.0] {
+            let sw = |v: u128| v as f64 * ratio / 1000.0;
+            let mut today: Vec<f64> = self.times.iter().map(|t| sw(t.0)).collect();
+            let mut now: Vec<f64> = self.times.iter().map(|t| sw(t.1)).collect();
+            let mut worker: Vec<f64> = self.times.iter().map(|t| sw(t.2)).collect();
+            for v in [&mut today, &mut now, &mut worker] {
+                v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            }
+            let (n, over6, over10) = (now.len(), |v: &[f64]| v.iter().filter(|x| **x > 6.0).count(), |v: &[f64]| v.iter().filter(|x| **x > 10.0).count());
+            if n == 0 {
+                continue;
+            }
+            println!(
+                "TWO_CALC Switch = host x {ratio}: the game's thread on the plan's frame: today p50 {:.1} max {:.1} ms (over 6 ms {}, over 10 ms {}); \
+                 two calculations p50 {:.1} max {:.1} ms (over 6 ms {}, over 10 ms {}); the worker's search p50 {:.1} max {:.1} ms",
+                today[n / 2], today[n - 1], over6(&today), over10(&today), now[n / 2], now[n - 1], over6(&now), over10(&now), worker[n / 2], worker[n - 1]
+            );
+            // The worker only has the time the game leaves free on the frames before the plan's: where it isn't done, the plan's frame
+            // searches as today.
+            for free in [6.0f64, 10.0] {
+                let late = |t: &(u128, u128, u128, u32)| sw(t.2) > t.3 as f64 * free;
+                let mut paid: Vec<f64> = self.times.iter().map(|t| if late(t) { sw(t.0) } else { sw(t.1) }).collect();
+                paid.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                println!(
+                    "TWO_CALC   x {ratio}, {free} ms free a frame for the worker: {} of {n} not done in time (searched as today); \
+                     the plan's frame then p50 {:.1} max {:.1} ms, over 6 ms {}, over 10 ms {}",
+                    self.times.iter().filter(|t| late(t)).count(),
+                    paid[n / 2],
+                    paid[n - 1],
+                    over6(&paid),
+                    over10(&paid)
+                );
+            }
+        }
+    }
+}
+
+/// The real flight as `Target`, from the planning frame `m` on (`Rep::target_from`).
+fn target_at<'f>(f: &'f Flight, m: &BTreeMap<&str, &str>) -> Target<'f> {
+    let (now, lf): (u32, u32) = (num(m, "f"), num(m, "lf"));
+    let shift = (now.saturating_sub(lf) as usize).min(f.path.len());
+    Target {
+        path: &f.path[shift..],
+        lands: f.lands.map(|l| l.saturating_sub(shift)),
+        you_x: num(m, "p1"),
+        stun: &f.stun[shift.min(f.stun.len())..],
+        percent: f.percent,
+        weight: f.weight,
+        gravity: f.gravity,
+        shapes: &f.shapes[shift.min(f.shapes.len())..],
+        hurt: DEFAULT_HURT,
+        grow: 0.0,
+        jostle: &f.jostle[shift.min(f.jostle.len())..],
+    }
+}
+
+/// One rep's first plan the two-calculation way (`training_mod_partner::two_calc`): searched on the flight predicted in the hitlag,
+/// then used on the logged flight only if the two are the same flight and the stored plan, tried again on the logged flight, still
+/// lands (or every option stays clearly out of reach); else searched again, as today.
+#[allow(clippy::too_many_arguments)]
+fn two_calc_frame(tc: &mut TwoCalc, mode: &str, set: &str, rep: &RepLog, pi: &str, m: &BTreeMap<&str, &str>, fk: &'static FighterKit, real: &Flight,
+                  today: &Option<(usize, u32, Option<Planned>)>, today_us: u128, mut choice: Option<&mut Choice>, ff_row: &str, bench: u32) {
+    use training_mod_partner::two_calc::{decide, same_flight, Decision, Made, Stored};
+    let r = kv(&rep.rep_line);
+    let now: u32 = num(m, "f");
+    if r.get("launch_final").and_then(|v| v.parse::<u32>().ok()) != Some(now) {
+        return; // not the rep's first plan on the launch's final frame (a try again after a miss, or a plan held back)
+    }
+    tc.first_plans += 1;
+    let pred = if mode == "self" {
+        Ok(Flight { path: real.path.clone(), stun: real.stun.clone(), lands: real.lands, percent: real.percent, weight: real.weight,
+                    gravity: real.gravity, shapes: real.shapes.clone(), jostle: real.jostle.clone() })
+    } else {
+        hitlag_flight(rep, real)
+    };
+    let pred = match pred {
+        Ok(p) => p,
+        Err(why) => {
+            *tc.skipped.entry(why).or_default() += 1;
+            return;
+        }
+    };
+    let diff = pred.path.iter().zip(&real.path).take(30).map(|(a, b)| (a.0 - b.0).abs().max((a.1 - b.1).abs())).fold(0.0f32, f32::max);
+    tc.worst_flight = tc.worst_flight.max(diff);
+    // The worker's search, on the predicted flight.
+    let mut worker_us = u128::MAX;
+    let (mut stored, mut picked) = (None, None);
+    for _ in 0..bench {
+        let t0 = std::time::Instant::now();
+        (stored, picked) = replay_picked(pi, fk, &pred, choice.as_deref_mut(), ff_row);
+        worker_us = worker_us.min(t0.elapsed().as_micros());
+    }
+    // The plan's frame on the game's thread.
+    let lands = |p: &Option<Planned>| p.map_or(false, |p| p.miss.is_none());
+    let mut thread_us = u128::MAX;
+    let mut result: (&'static str, Option<(usize, u32, Option<Planned>)>) = ("", None);
+    for _ in 0..bench {
+        let t0 = std::time::Instant::now();
+        result = match &picked {
+            _ if !same_flight(&pred.path, pred.lands, &real.path, real.lands) => ("flight_differs", None),
+            None => ("nothing_stored", None),
+            Some(pk) => {
+                let opts: Vec<Stored> = pk
+                    .options
+                    .iter()
+                    .map(|o| o.as_ref().map(|(p, om)| (*p, Made { kit: &om.kit, from: om.from, facing: om.facing, earliest: om.earliest, steps: om.steps })))
+                    .collect();
+                match decide(pk.chosen, &opts, &target_at(real, m), pk.choice_mode, &mut Cost::default()) {
+                    Decision::Use(i, p) => (if pk.chosen.is_some() { "used" } else { "used_after_no_plan" }, Some((i, pk.turns[i], Some(p)))),
+                    Decision::NoPlan => ("no_plan_kept", stored.clone()),
+                    Decision::Search => ("searched_again", None),
+                }
+            }
+        };
+        thread_us = thread_us.min(t0.elapsed().as_micros());
+    }
+    let (outcome, used) = result;
+    // Searched again on the plan's frame, as today.
+    let (used, thread_us) = match used {
+        Some(u) => (Some(u), thread_us),
+        None => (today.clone(), thread_us + today_us),
+    };
+    let today_p = today.as_ref().and_then(|t| t.2);
+    let used_p = used.as_ref().and_then(|t| t.2);
+    let opts = m["opts"];
+    let same_plan = po(now, opts, &used) == po(now, opts, today);
+    let verdict = match (same_plan, lands(&used_p), lands(&today_p)) {
+        (true, _, _) => "same_as_today",
+        (false, true, true) => "other_plan_both_land",
+        (false, false, false) => "both_no_plan",
+        (false, true, false) => "lands_where_today_doesnt",
+        (false, false, true) => "MISSES_WHERE_TODAY_LANDS",
+    };
+    *tc.outcomes.entry(outcome).or_default() += 1;
+    *tc.outcomes.entry(verdict).or_default() += 1;
+    let avail = r.get("contact").and_then(|c| c.parse::<u32>().ok()).map_or(0, |c| now.saturating_sub(c + 2));
+    tc.times.push((today_us, thread_us, worker_us, avail));
+    println!(
+        "TC {set} rep {} f={now} diff={diff:.4} {outcome} {verdict} today_us={today_us} thread_us={thread_us} worker_us={worker_us} misses={:?}\n  today {}\n  used  {}",
+        rep.tag,
+        picked.as_ref().map(|p| p.options.iter().map(|o| o.as_ref().map(|(p, _)| p.miss)).collect::<Vec<_>>()),
+        po(now, opts, today),
+        po(now, opts, &used)
+    );
 }
