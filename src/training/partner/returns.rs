@@ -4584,12 +4584,13 @@ pub fn detail() -> String {
 }
 
 /// A ground plan for the log: start_on,dash,back,hold,press,lr,hit_on,hit_frame,margin,robust,deep,walk,turns,turn_run,jc,stand_turn,
-/// lead (0 none, 1 dance, 2 trot),lead_k,lead_pre,lead_back,stick,brev.
+/// lead (0 none, 1 dance, 2 trot),lead_k,lead_pre,lead_back,stick,brev,tpress.
 fn ground_plan_text(p: &GroundPlan) -> String {
     format!(
-        "{},{},{},{},{},{},{},{},{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        "{},{},{},{},{},{},{},{},{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
         p.start_on, p.dash as u8, p.back as u8, p.hold, p.press, p.lr, p.hit_on, p.hit_frame, p.margin, p.robust as u8, p.deep as u8,
-        p.walk as u8, p.turns as u8, p.turn_run as u8, p.jc as u8, p.stand_turn as u8, p.lead as u8, p.lead_k, p.lead_pre, p.lead_back as u8, p.stick, p.brev as u8
+        p.walk as u8, p.turns as u8, p.turn_run as u8, p.jc as u8, p.stand_turn as u8, p.lead as u8, p.lead_k, p.lead_pre, p.lead_back as u8, p.stick, p.brev as u8,
+        p.tpress as u8
     )
 }
 
@@ -5044,6 +5045,11 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
                 pad_xy(SMASH, lr * ANGLED_SMASH_XY.0, hit.mv.angle() * ANGLED_SMASH_XY.1)
             }
             // Plain specials (TAIGA-1-US-6): the special button with the stick neutral, toward the facing, up or down.
+            // A turnaround press (`GroundPlan::tpress`, TAIGA-1-US-27): the stick short of the side special, toward the turned
+            // facing (`lr`), or for a wavebounce against the facing it keeps.
+            GroundMove::SpecialN if p.tpress => {
+                pad(SPECIAL, if p.brev { -lr } else { lr } * training_mod_partner::plan::TURN_PRESS_X)
+            }
             GroundMove::SpecialN => pad(SPECIAL, 0),
             GroundMove::SpecialS => pad(SPECIAL, lr * STICK),
             // Reversed (`GroundPlan::brev`, TAIGA-1-US-7): as the capture pressed them (sp3), the up special on the back diagonal,

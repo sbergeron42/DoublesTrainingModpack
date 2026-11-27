@@ -312,7 +312,7 @@ fn a_jump_canceled_up_smash_slides_as_foxs_capture() {
     let hit = fox.ground_hits_of(GroundMove::Usmash).next().unwrap();
     let k = fox.kit(fox.ground_attack(hit), &ZELDA_KIT);
     assert!((k.ground_brake - 0.115).abs() < 1e-4, "{}", k.ground_brake);
-    let m = GroundMotion { kind: GroundKind::UpSmash, moves: false, start: 2, start_brake: 2.0, lead: 0, reverses: false, first_step: 0.0, skip: 0, carry: None, rev: None, rev_on: None };
+    let m = GroundMotion { kind: GroundKind::UpSmash, moves: false, start: 2, start_brake: 2.0, lead: 0, reverses: false, first_step: 0.0, skip: 0, carry: None, rev: None, turn: None, wave: None, rev_on: None };
     let (x1, v1, mm) = jc_slide(&k, &m, 0.0, 2.09, 1.0, true);
     assert!((v1 - 1.630).abs() < 0.002 && (x1 - (1.975 + 1.860 + 1.630)).abs() < 0.005, "{x1} {v1}");
     assert_eq!((mm.start, mm.start_brake), (1, 2.0));
@@ -448,4 +448,28 @@ fn a_reversed_special_moves_along_its_path_and_hits_behind() {
     let rev = RevSpecial { turn: 1, g: RevPath { n: 1, ..RevPath::NONE }, d: RevPath::NONE, r: RevPath::NONE };
     let p = plan(&GroundMotion { rev: Some(rev), ..m }).unwrap();
     assert!(p.plan.brev && p.plan.turns && p.plan.lr == -1.0 && !p.plan.dash && p.plan.hit_on == 4, "{p:?}");
+}
+
+#[test]
+fn a_turnaround_special_faces_back_and_a_wavebounce_keeps_its_facing() {
+    // TAIGA-1-US-27: the same set-up with the special as a turnaround (`gturn`): pressed with the stick back, it faces back with
+    // no B-reverse hold (`tpress` alone).
+    let k = kit_of(0);
+    let hit = *k.ground_hits_of(GroundMove::SpecialHi).last().unwrap();
+    let kit = training_mod_partner::plan::Kit { lead_dashes: false, ..k.kit(k.ground_attack(&hit), &ZELDA_KIT) };
+    let m = k.ground_motion(GroundMove::SpecialHi);
+    let still = RevSpecial { turn: 1, g: RevPath { n: 1, ..RevPath::NONE }, d: RevPath::NONE, r: RevPath::NONE };
+    let behind = hovering(6.0, 8.0);
+    let p = plan_ground(&kit, &GroundMotion { turn: Some(still), ..m }, 10.0, 0.0, 1.0, (200.0, 0.0), (200.0, 0.0), Some(-1.0), &target(&behind), 1)
+        .unwrap();
+    assert!(p.plan.tpress && !p.plan.brev && p.plan.turns && p.plan.lr == -1.0 && p.plan.hit_on == 4, "{p:?}");
+    // A wavebounce keeps the facing it had: asked to face right with the target ahead, it's planned facing right, `brev` with
+    // `tpress` (its path read as a reversed special's against `lr`: dx along the facing against the final one).
+    let ahead = hovering(14.0, 8.0);
+    let w = plan_ground(&kit, &GroundMotion { wave: Some(still), ..m }, 10.0, 0.0, 1.0, (200.0, 0.0), (200.0, 0.0), Some(1.0), &target(&ahead), 1);
+    assert!(w.map_or(true, |p| p.plan.lr == 1.0 && (!p.plan.tpress || p.plan.brev)), "{w:?}");
+    let mut back = RevPath { n: 3, ..RevPath::NONE };
+    back.dx[..3].copy_from_slice(&[1.0, 2.0, 3.0]);
+    let xs: Vec<f32> = ground_attack_path(&kit, &GroundMotion { rev_on: Some(back), ..m }, 1.0, 10.0, 0.0, 3).iter().map(|q| q.0).collect();
+    assert_eq!(xs, vec![9.0, 8.0, 7.0], "a wavebounce facing right with its momentum turned back slides left");
 }

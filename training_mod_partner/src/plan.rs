@@ -1479,6 +1479,12 @@ pub struct GroundMotion {
     /// A special reversed (B-reversed) with the stick held back after its press (`grev`, TAIGA-1-US-7): where it takes the partner
     /// from standing, out of a dash and out of a run, measured. None: not reversed.
     pub rev: Option<RevSpecial>,
+    /// The same special pressed as a turnaround (`gturn`, TAIGA-1-US-27): the stick against the facing at `TURN_PRESS_X` on the
+    /// press, so it turns as it starts.
+    pub turn: Option<RevSpecial>,
+    /// A wavebounce (`gwave`, TAIGA-1-US-27): the turnaround press, then the stick back `REV_HOLD` frames; it ends facing the way
+    /// it had, its paths read as a reversed special's.
+    pub wave: Option<RevSpecial>,
     /// The reversed path this plan moves by (`plan_ground` sets it from `rev` and the speed it came in at): `ground_attack_path`
     /// takes the partner along it in place of the root and the carried speed.
     pub rev_on: Option<RevPath>,
@@ -1497,6 +1503,9 @@ pub const REV_FRAMES: usize = 64;
 /// After the press, the stick is held toward the reversed facing this many frames (the capture's, sp3: `test_script`'s
 /// `SP_REV_FRAMES`).
 pub const REV_HOLD: u32 = 8;
+/// A turnaround press's stick (`GroundPlan::tpress`): this far against the facing with the special, short of the side special
+/// (the turnaround trial sp8, TAIGA-1-US-27).
+pub const TURN_PRESS_X: i32 = 32;
 
 /// A reversed special's measured path (the sp3 capture, TAIGA-1-US-7, 2026-11-26): `dx[k - 1]` is how far along the facing it had
 /// before the press the partner is on the special's frame k, from where it was the frame before frame 1; `vin` the speed it came in
@@ -1748,6 +1757,10 @@ pub struct GroundPlan {
     /// A reversed special (`GroundMotion::rev`, TAIGA-1-US-7): pressed as ever for the facing it had (`-lr`; the side special with the
     /// stick toward `lr`), then the stick toward `lr` for `REV_HOLD` frames. `lr` is the reversed facing; `turns` is set too.
     pub brev: bool,
+    /// A turnaround press (`GroundMotion::turn`, `wave`, TAIGA-1-US-27): the special pressed with the stick at `TURN_PRESS_X`
+    /// against the facing it had. Alone, `lr` is the turned facing (`turns` set); with `brev` (a wavebounce), `lr` is the facing it
+    /// had and keeps, the stick toward it for `REV_HOLD` frames after the press.
+    pub tpress: bool,
     /// A first dash before this one (`Lead`, `ground_leads`): a dash dance (its stick along the first dash's way for `lead_k`
     /// frames from `start_on - lead_pre`, then against it into this dash's) or a fox trot (along `lead_k` frames, let go one, along
     /// again into this dash's). `lead_back`: the first dash is a dash back from standing; `back` is then whether this one goes against
@@ -1887,6 +1900,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
         jc: false,
         stand_turn: false,
         brev: false,
+        tpress: false,
         lead: LeadKind::None,
         lead_k: 0,
         lead_pre: 0,
@@ -1915,6 +1929,22 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
             let rm = GroundMotion { rev_on: Some(r.g), ..*m };
             for a in earliest..=earliest + MAX_WAIT {
                 attack(GroundPlan { start_on: a, lr: -facing, turns: true, brev: true, ..plain }, x, 0.0, &rm);
+            }
+        }
+    }
+    // Turnaround and wavebounce from standing (TAIGA-1-US-27): the turnaround faces back along its measured path (`gturn`); the
+    // standing wavebounce (`gwave`) keeps the facing, along its own.
+    if ground_starts(Ground::Wait).allows(m.kind) {
+        if let Some(t) = m.turn.filter(|t| t.g.n > 0 && faces_ok(-facing)) {
+            let tm = GroundMotion { rev_on: Some(t.g), ..*m };
+            for a in earliest..=earliest + MAX_WAIT {
+                attack(GroundPlan { start_on: a, lr: -facing, turns: true, tpress: true, ..plain }, x, 0.0, &tm);
+            }
+        }
+        if let Some(w) = m.wave.filter(|w| w.g.n > 0 && faces_ok(facing)) {
+            let wm = GroundMotion { rev_on: Some(w.g), ..*m };
+            for a in earliest..=earliest + MAX_WAIT {
+                attack(GroundPlan { start_on: a, brev: true, tpress: true, ..plain }, x, 0.0, &wm);
             }
         }
     }
@@ -2148,6 +2178,30 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 let rm = GroundMotion { rev_on: Some(rp.blend(&r.g, before.speed)), ..*m };
                 if inside(f.x) {
                     attack(GroundPlan { hold: press + 1, press, lr: -way, turns: true, brev: true, ..dashed }, f.x, way * f.speed, &rm);
+                }
+            }
+        }
+        // A turnaround (`gturn`) or a wavebounce (`gwave`) out of a dash or a run (TAIGA-1-US-27), as the reversed special above:
+        // the turnaround faces against the dash; the wavebounce keeps the dash's facing, its momentum turned back.
+        for (sp, wave) in [(m.turn, false), (m.wave, true)] {
+            let Some(r) = sp.filter(|_| faces_ok(if wave { way } else { -way }) && lead.is_none() && stick == 127) else { continue };
+            let path = gp(u32::MAX / 2, GROUND_MAX_HOLD + 3);
+            for press in 2..=GROUND_MAX_HOLD {
+                let Some(&f) = path.get(press as usize + 2) else { break };
+                let rp = match path[press as usize].state {
+                    Ground::Dash { .. } if r.d.n > 0 => r.d,
+                    Ground::Run if r.r.n > 0 => r.r,
+                    _ => continue,
+                };
+                let before = path[press as usize + 1];
+                let rm = GroundMotion { rev_on: Some(rp.blend(&r.g, before.speed)), ..*m };
+                if inside(f.x) {
+                    let p = if wave {
+                        GroundPlan { hold: press + 1, press, lr: way, brev: true, tpress: true, ..dashed }
+                    } else {
+                        GroundPlan { hold: press + 1, press, lr: -way, turns: true, tpress: true, ..dashed }
+                    };
+                    attack(p, f.x, way * f.speed, &rm);
                 }
             }
         }

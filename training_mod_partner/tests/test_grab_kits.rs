@@ -91,7 +91,7 @@ fn best_ground_prefers_a_safe_margin_then_the_soonest() {
             plan: GroundPlan {
                 start_on: 1, dash: false, walk: false, turns: false, back: false, turn_run: false, jc: false, stand_turn: false,
                 lead: LeadKind::None, lead_k: 0, lead_pre: 0, lead_back: false, stick: 127, hold: 0, press: 0, lr: 1.0, hit_on,
-                hit_frame: 0, margin, robust: true, deep: true, brev: false,
+                hit_frame: 0, margin, robust: true, deep: true, brev: false, tpress: false,
             },
             miss,
         })
