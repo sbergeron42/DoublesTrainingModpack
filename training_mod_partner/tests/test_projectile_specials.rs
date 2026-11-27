@@ -106,3 +106,16 @@ fn a_detached_box_stays_where_the_projectile_left_the_partner() {
     assert_eq!(GroundMotion { detach: 0, ..m }.box_origin(&pos, 5), (4.0, 0.0));
 }
 
+
+/// Why a kit's specials give no hit: each special's skipped boxes. Run with
+/// `KIT_FILE=<kit> cargo test --release --test test_projectile_specials why_skipped -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn why_skipped() {
+    let k = FighterKit::parse(&std::fs::read_to_string(std::env::var("KIT_FILE").expect("KIT_FILE")).unwrap()).unwrap();
+    for g in [GroundMove::SpecialN, GroundMove::SpecialS, GroundMove::SpecialHi, GroundMove::SpecialLw] {
+        for (m, why) in k.ground_skipped.iter().filter(|(m, _)| *m == g) {
+            println!("{} skipped: {why}", m.name());
+        }
+    }
+}
