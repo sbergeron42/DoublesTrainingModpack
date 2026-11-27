@@ -287,10 +287,16 @@ pub fn capture(app: &mut App<'static>) {
 }
 
 pub fn save() {
+    // The choices as they are now; the SD card writes on the io worker, off the game's main thread (TAIGA-1-US-25: four or five
+    // file operations at every mod menu close).
+    let text = lock_read(&CHOSEN).to_string();
+    crate::common::io_worker::run(move || write_choices(text));
+}
+
+fn write_choices(text: String) {
     // Best effort, with a temporary file so an interrupted write preserves the old file. The Switch's file system doesn't let a
     // rename replace an existing file (Switch 1, 2026-11-20: the second save left hit_choice.txt.tmp beside the old choices),
     // so the old file goes first, and a direct write is the last resort.
-    let text = lock_read(&CHOSEN).to_string();
     let _ = fs::create_dir_all(ROOT);
     let temp = format!("{CHOICES}.tmp");
     if fs::write(&temp, &text).is_err() {

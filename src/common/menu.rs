@@ -6,7 +6,6 @@ use skyline::nn::hid::GetNpadStyleSet;
 
 use crate::common::button_config;
 use crate::common::{ButtonConfig, DEFAULTS_MENU, MENU};
-use crate::events::{Event, EVENT_QUEUE};
 use crate::input::{ButtonBitfield, ControllerStyle, MappedInputs, SomeControllerStruct};
 use crate::logging::*;
 use crate::training::frame_counter;
@@ -154,13 +153,15 @@ pub fn load_from_file() {
 
 pub fn set_menu_from_json(message: &str) {
     let response = serde_json::from_str::<MenuJsonStruct>(message);
-    info!("Received menu message: {message}");
+    info!("Received menu message ({} bytes)", message.len());
     if let Ok(message_json) = response {
         assign(&MENU, message_json.menu);
         assign(&DEFAULTS_MENU, message_json.defaults_menu);
         assign(&PROFILES, message_json.profiles);
         assign(&DEFAULT_PROFILES, message_json.default_profiles);
-        std::thread::spawn(move || {
+        // On the io worker (TAIGA-1-US-25): no thread created per close (Smash aborts at about the 60th of a boot), and the
+        // serializing and the SD card write stay off the game's main thread.
+        crate::common::io_worker::run(move || {
             fs::write(
                 MENU_OPTIONS_PATH,
                 serde_json::to_string_pretty(&message_json)
@@ -204,15 +205,25 @@ fn build_menu_json(app: &training_mod_tui::App<'static>) -> String {
 }
 
 fn close_menu(app: &training_mod_tui::App<'static>) {
+    // TAIGA-1-US-25: each step of a close timed, written by the io worker.
+    use crate::common::io_worker::us;
+    let t0 = std::time::Instant::now();
     crate::training::partner::hit_choice::save();
+    let hit_save = us(t0);
     frame_counter::start_counting(*MENU_CLOSE_FRAME_COUNTER);
     assign(&QUICK_MENU_ACTIVE, false);
+    let t = std::time::Instant::now();
     let menu_json = build_menu_json(app);
+    let json = us(t);
+    let json_len = menu_json.len();
+    let t = std::time::Instant::now();
     set_menu_from_json(&menu_json);
+    let set = us(t);
 
-    let mut event_queue_lock = lock_write(&EVENT_QUEUE);
-    (*event_queue_lock).push(Event::menu_open(menu_json));
-    drop(event_queue_lock);
+    crate::common::io_worker::log_line(format!(
+        "CLOSE frame={} total_us={} hit_save_us={} json_us={} set_menu_us={} json_bytes={}",
+        crate::training::frame_counter::ingame_frames(), us(t0), hit_save, json, set, json_len
+    ));
 }
 
 /// Open the mod menu for `owner` (the player whose combo opened it).
@@ -517,9 +528,13 @@ pub unsafe fn handle_final_input_mapping(
                 sync_profile_tabs(&mut app);
                 if app.page == AppPage::CLOSE {
                     // Save the profile being edited and each CPU's profile choice, then close
+                    let t_profile = std::time::Instant::now();
                     if let Some(idx) = app.loaded_profile {
                         save_profile_from_tabs(&app, idx);
                     }
+                    crate::common::io_worker::log_line(format!(
+                        "PROFILE_SAVE us={}", crate::common::io_worker::us(t_profile)
+                    ));
                     {
                         let mut menu = lock_write(&MENU);
                         menu.cpu_profile_assign = app.cpu_profile_assign;

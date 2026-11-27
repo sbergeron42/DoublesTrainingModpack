@@ -76,6 +76,8 @@ layout_arc_from_file = []
 doubles_debug_log = []
 # The practice partner's test script, driven by P1's D-pad. Never in a release build.
 partner_test = ["rand", "rand_chacha"]
+# The mod menu close timing lines (tui_close_times.log) in a build without the test script (TAIGA-1-US-25).
+menu_timing = []
 # Return decides from the hit, before the DI shows, but only logs what it would have done (`early`) and goes as before.
 partner_shadow_early = []
 # With partner_test: each other fighter's hurtboxes in hitstun, with their depth, in the drill log (U3 lines), every frame.

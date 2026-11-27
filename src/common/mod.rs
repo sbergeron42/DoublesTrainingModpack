@@ -19,6 +19,7 @@ pub mod http_fetch;
 pub mod kits_bundle;
 pub mod hook_stub;
 pub mod input;
+pub mod io_worker;
 pub mod menu;
 pub mod offsets;
 pub mod raygun_printer;
