@@ -27,12 +27,12 @@ fn target(path: &[(f32, f32)]) -> Target<'_> {
 #[test]
 fn the_built_in_kits_plan_their_plain_specials() {
     // Kirby's Hammer Flip, Fox's Reflector; since TAIGA-1-US-7 the movement specials too: Fox's Fire Fox and Mario's Super Jump
-    // Punch; since TAIGA-1-US-28 Mario's Fireball and Fox's Blaster and Illusion (projectiles), and Mario's Cape (its set knockback
+    // Punch; since TAIGA-1-US-28 Mario's Fireball and Fox Illusion (projectiles; Fox's Blaster doesn't flinch: left out), and Mario's Cape (its set knockback
     // launches: `gfixed`). Peach's parasol
     // rise is left out (Daisy's twin missed every planned rep).
     for (kind, specials) in [
         (6, &[GroundMove::SpecialS][..]),
-        (7, &[GroundMove::SpecialN, GroundMove::SpecialS, GroundMove::SpecialLw, GroundMove::SpecialHi][..]),
+        (7, &[GroundMove::SpecialS, GroundMove::SpecialLw, GroundMove::SpecialHi][..]),
         (0, &[GroundMove::SpecialN, GroundMove::SpecialS, GroundMove::SpecialHi][..]),
     ] {
         let k = kit_of(kind);
