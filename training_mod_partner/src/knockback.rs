@@ -13,7 +13,7 @@
 //! the 1-on-1 multiplier, and the speed-up's angle scaling (`damage_fly_speed_up_angle_rate` is 100, so it changes nothing).
 
 pub use crate::knockback_data::{Common, Target, COMMON, TARGETS};
-use crate::predict::Launch;
+use crate::predict::{JostleParts, Launch};
 
 /// A fighter's values by the name in its `fighter_kind` (`mario`, `koopa` for Bowser).
 pub fn target(name: &str) -> Option<Target> {
@@ -310,6 +310,59 @@ pub fn hitlag_end_from_hit(on_hit: &Launch, stick: (f32, f32)) -> Launch {
     }
 }
 
+/// The hitlag slide's length, from common.prc's `damage_knock_back_hitstop_frame_rate`: the slide takes this percentage of the
+/// hit's stop frames.
+pub const SLIDE_FRAME_RATE: f32 = 70.0;
+/// From common.prc's `damage_knock_back_speed_x_rate`: the first slide frame moves this percentage of the whole distance, and the
+/// curve's first control value is that share.
+pub const SLIDE_FIRST_RATE: f32 = 10.0;
+
+/// The hitlag slide (13.0.5 main, the stop energy's reset type 5 `FUN_71006d8560` and its update `FUN_71006d6650`; SSBU Reversing
+/// Agent `.lab/dtm/US-21`, "The hitlag slide's rule"). A target hit on the ground is pushed out of the attacker's body during the
+/// hitlag while its reported speed stays 0: by D, from where it was to the far side of the attacker's jostle area (or of two of the
+/// attacker's joints, if they reach further), over `slide_frames` frames along a cubic Bezier with control values 0.1, 0.6, 0.79 and
+/// 1. This is the share of D it has moved after slide frame `t` of `n` (t from 0). Exact on all 20,537 slides in the PC's 732 drill
+/// logs.
+pub fn slide_share(t: u32, n: u32) -> f32 {
+    let s = t as f32 / n as f32;
+    let u = 1.0 - s;
+    // The game's own order of operations.
+    SLIDE_FIRST_RATE * 0.01 * u * u * u + u * s * 3.0 * u * 0.6 + s * s * s + u * s * s * 3.0 * 0.79
+}
+
+/// Frames a slide takes for a hit of `stop_frames` hitlag frames (the drill log's `hitlag_read` + 1): 9 or 10 give 7, 11 gives 8,
+/// 16 gives 11. At least 1.
+pub fn slide_frames(stop_frames: u32) -> u32 {
+    ((SLIDE_FRAME_RATE as f64 * 0.01 * stop_frames as f64 + 1e-6).floor() as u32).max(1)
+}
+
+/// Where the slide leaves the target, from its x on the first two frames after the hit: `x1` on contact + 1 (after slide frame 0)
+/// and `x2` on contact + 2 (after slide frame 1). No move between them means no slide (D is 0, or it isn't on the ground) or one
+/// already over, so it stays at `x2`.
+pub fn slide_end(x1: f32, x2: f32, stop_frames: u32) -> f32 {
+    let n = slide_frames(stop_frames);
+    if x2 == x1 || n < 2 {
+        return x2;
+    }
+    let d = (x2 - x1) / (slide_share(1, n) - slide_share(0, n));
+    x1 + d * (slide_share(n - 1, n) - slide_share(0, n))
+}
+
+/// The predictor's start on the first frame out of hitlag, worked out during the hitlag (the two-calculation return, TAIGA-1-US-21):
+/// `hitlag_end_from_hit` with the target where its slide ends (`slide_end`) and the jostle energy it holds through the hitlag
+/// (`held`, read from the jostle energy object: frozen in the hitlag, it moves the target again from the first frame out of it).
+/// With the DI the target gets, the flight from here matched the one predicted once the launch was final to 0.0026 in all 138 logged
+/// reps that had one (`.lab/dtm/US-21/slide-rule-flights.txt`); without these two it was up to 3.73 off.
+pub fn hitlag_flight_start(on_hit: &Launch, x_end: f32, stick: (f32, f32), held: Option<JostleParts>) -> Launch {
+    let mut start = hitlag_end_from_hit(&Launch { x: x_end, ..*on_hit }, stick);
+    if let Some(j) = held {
+        start.jostle_parts = Some(j);
+        start.jostle_x = j.normal_x + j.pushed_x;
+        start.jostle_y = j.normal_y + j.pushed_y;
+    }
+    start
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +453,87 @@ mod tests {
     fn predictor_constants_are_the_files_values() {
         assert_eq!(crate::predict::LAUNCH_DECAY, COMMON.damage_air_brake);
         assert_eq!(crate::predict::SPEED_UP_FLOOR, COMMON.damage_fly_speed_up_reaction_frame_min);
+    }
+
+    #[test]
+    fn slide_lengths_from_the_stop_frames() {
+        // The drill logs' hitlag_read + 1: 9 and 10 slide 7 frames, 11 slides 8, 16 slides 11 (and 10 is exactly 7, not 6).
+        assert_eq!([10, 11, 12, 17, 20, 1].map(slide_frames), [7, 7, 8, 11, 14, 1]);
+        assert!((slide_share(0, 7) - 0.1).abs() < 1e-7);
+    }
+
+    #[test]
+    fn logged_slides_end_where_the_rule_says() {
+        // Switch 1 drill logs (the target's x on contact + 1, contact + 2, and once the slide is over), each to the log's 4 decimals:
+        // sw1-hc out-away rep 1 (a forward smash, hitlag 16) and rep 2 (a forward tilt, hitlag 9), MORTALITY 2026-11-21 rep 21
+        // (hitlag 11, sliding the other way).
+        for (x1, x2, hitlag, end) in [
+            (-27.5646f32, -26.9936f32, 16u32, -23.8313f32),
+            (-27.3848, -27.2001, 9, -26.6225),
+            (16.6483, 16.6912, 11, 16.8514),
+        ] {
+            let got = slide_end(x1, x2, hitlag + 1);
+            assert!((got - end).abs() < 1e-3, "hitlag {hitlag}: {got} against {end}");
+        }
+        // No move between the two frames: no slide.
+        assert_eq!(slide_end(3.0, 3.0, 10), 3.0);
+    }
+
+    #[test]
+    fn a_forward_tilt_flight_from_its_hitlag() {
+        // sw1-hc out-away rep 2 (Mario's forward tilt on a grounded target, hitlag 9, no DI): the target's state on contact + 2
+        // (launch, the jostle energy's words), and where it really was from the launch's final frame on, until the partner's hit.
+        let on_hit = Launch {
+            x: -27.2001,
+            y: 0.0103,
+            launch_x: 2.3854,
+            launch_y: 1.9237,
+            fall: 0.0,
+            gravity: 0.087,
+            fall_cap: 1.5,
+            ease: 0.015,
+            gravity_after: 0.087,
+            fall_cap_after: 1.5,
+            speed_up: 0.0,
+            speed_up_max: 2.0,
+            hitstun: 40.0,
+            hitstun_left: 40.0,
+            jostle_x: 0.0,
+            jostle_y: 0.0,
+            jostle_parts: None,
+        };
+        let held = JostleParts {
+            normal_x: f32::from_bits(0x3e8e4b2c),
+            normal_y: 0.0,
+            normal_brake: f32::from_bits(0x3d3851ec),
+            pushed_x: f32::from_bits(0x3e7d1836),
+            pushed_y: 0.0,
+            pushed_brake: f32::from_bits(0x3dcccccd),
+        };
+        let x_end = slide_end(-27.3848, -27.2001, 10);
+        let start = hitlag_flight_start(&on_hit, x_end, (0.0, 0.0), Some(held));
+        let flown = crate::predict::predict(&start, 13, |_, _| None);
+        let real = [
+            (-21.5908f32, 3.5005f32),
+            (-17.1810, 6.3079),
+            (-13.2858, 8.5422),
+            (-9.8104, 10.2966),
+            (-6.7130, 11.6509),
+            (-3.9567, 12.6726),
+            (-2.0100, 13.2811),
+            (-0.1031, 13.7705),
+            (1.7642, 14.1410),
+            (3.5918, 14.3924),
+            (5.3797, 14.5248),
+            (7.1278, 14.5382),
+            (8.8363, 14.4326),
+        ];
+        for (k, (p, r)) in flown.frames.iter().zip(real).enumerate() {
+            let d = ((p.x - r.0).powi(2) + (p.y - r.1).powi(2)).sqrt();
+            assert!(d < 3e-3, "frame {k} after the launch's final frame - 0: ({}, {}) against {r:?}, {d}", p.x, p.y);
+        }
+        // Without the slide and the held jostle, the frames the fan used before this were 0.76 off.
+        let plain = crate::predict::predict(&hitlag_end_from_hit(&on_hit, (0.0, 0.0)), 13, |_, _| None);
+        assert!((plain.frames[12].x - real[12].0).abs() > 0.5);
     }
 }
