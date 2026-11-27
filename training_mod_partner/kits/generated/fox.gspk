@@ -47,3 +47,37 @@ gmotion special_hi=1
 gcheck special_hi=0
 # Carried speed out of a dash or a run (TAIGA-1-US-7 sp2 capture, carry_fit.py)
 gcarry special_hi mul=0.481 brake=0.115
+# fox's projectile specials (TAIGA-1-US-28), from the projectile capture sp7 (13.0.5, box lane), SSBU Reversing Agent .lab/dtm/US-28/proj_kit.py
+gbox special_n f=11 mf=0 id=8 x=12.488 y=9.218 to=-5.11,0 z=0,0 r=1.44 dmg=3 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=12 mf=1 id=8 x=18.99 y=9.218 to=-10.213,0 z=0,0 r=1.44 dmg=3 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=13 mf=2 id=8 x=25.492 y=9.218 to=-15.315,0 z=0,0 r=1.44 dmg=2 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=14 mf=3 id=8 x=31.994 y=9.218 to=-20.417,0 z=0,0 r=1.44 dmg=2 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=15 mf=4 id=8 x=38.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=2 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=16 mf=5 id=8 x=45.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=2 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=17 mf=6 id=8 x=52.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=2 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=18 mf=7 id=8 x=59.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=2 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=19 mf=8 id=8 x=66.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=2 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=20 mf=9 id=8 x=73.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=1.4 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=21 mf=10 id=8 x=80.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=1.4 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=22 mf=11 id=8 x=87.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=1.4 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=23 mf=12 id=8 x=94.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=1.4 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=24 mf=13 id=8 x=101.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=1.4 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=25 mf=14 id=8 x=108.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=1.4 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=26 mf=15 id=8 x=115.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=1.4 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=27 mf=16 id=8 x=122.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=1.4 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=28 mf=17 id=8 x=129.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=1.4 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=29 mf=18 id=8 x=136.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=1.4 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=30 mf=19 id=8 x=143.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=1.4 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=31 mf=20 id=8 x=150.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=1.4 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gbox special_n f=32 mf=21 id=8 x=157.586 y=9.218 to=-24.6,0 z=0,0 r=1.44 dmg=1.4 ang=361 kbg=0 fkb=0 bkb=0 send=forward sit=0x3
+gdetach special_n=11
+gmotion special_n=0
+gcheck special_n=0
+gbox special_s f=25 mf=0 id=8 x=0 y=4 to=0,0 z=0,0 r=4 dmg=8 ang=85 kbg=110 fkb=0 bkb=35 send=forward sit=0x3
+gbox special_s f=26 mf=1 id=8 x=28.859 y=4 to=0,0 z=0,0 r=4 dmg=8 ang=85 kbg=110 fkb=0 bkb=35 send=forward sit=0x3
+gbox special_s f=27 mf=2 id=8 x=45.75 y=4 to=0,0 z=0,0 r=4 dmg=8 ang=85 kbg=110 fkb=0 bkb=35 send=forward sit=0x3
+gbox special_s f=28 mf=3 id=8 x=62.64 y=4 to=0,0 z=0,0 r=4 dmg=8 ang=85 kbg=110 fkb=0 bkb=35 send=forward sit=0x3
+gbox special_s f=29 mf=4 id=8 x=64.99 y=4 to=0,0 z=0,0 r=4 dmg=8 ang=85 kbg=110 fkb=0 bkb=35 send=forward sit=0x3
+gdetach special_s=25
+gmotion special_s=0
+gcheck special_s=0
