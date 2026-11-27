@@ -3296,6 +3296,21 @@ fn search_in_differs(a: &SearchIn, b: &SearchIn) -> Option<&'static str> {
 }
 
 /// Notes what the two-calculation return did, for the drill log (`TC` lines, test builds) and the rep's `tc=`.
+/// Whether the hurtboxes predicted in the hitlag are the ones read once the launch is final: on its first 30 frames, the same frames
+/// known, the same capsules to 0.001 (the rate is worked out the game's way, but not with its float steps).
+fn shapes_close(predicted: &[Option<Vec<Capsule>>], real: &[Option<Vec<Capsule>>]) -> bool {
+    predicted.iter().zip(real).take(30).all(|(a, b)| match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| {
+                    [a.ax - b.ax, a.ay - b.ay, a.bx - b.bx, a.by - b.by, a.r - b.r, a.az - b.az, a.bz - b.bz].iter().all(|d| d.abs() < 1e-3)
+                })
+        }
+        _ => false,
+    })
+}
+
 fn tc_log(r: &mut Rep, now: u32, what: String) {
     #[cfg(feature = "partner_test")]
     rep::note(format!("TC f={now} {what}"));
@@ -3306,16 +3321,14 @@ fn tc_log(r: &mut Rep, now: u32, what: String) {
 
 /// On contact + 2, in the target's hitlag: the flight it will take (`knockback::hitlag_flight_start`): its launch as the game holds
 /// it now, from where its slide will end (`knockback::slide_end`, from its x on contact + 1 and now), with the jostle energy it holds
-/// through the hitlag and the DI rolled for it now (`directional_influence::di_stick_at_hit`). Its hurtboxes are the fan's, from its
-/// hurtbox file (the fan's frames are on `fan_hit` + 1 + i). Not without them: its hurtboxes would come from memory once the launch
-/// is final, and the search would plan against other shapes.
+/// through the hitlag and the DI rolled for it now (`directional_influence::di_stick_at_hit`). Its hurtboxes on the flight are those
+/// of the animation the game will switch it to at the hitlag's end (`flight::launch_motion`, posed from its hurtbox file by
+/// `hurt::ahead_in`): through the hitlag a tumbling target holds a grounded damage animation, so the fan's hurtboxes (that one carried
+/// on) had none to give (MORTALITY, 2026-11-27: 24 of 24 reps skipped). When the game keeps the animation it holds, the fan's (the
+/// fan's frames are on `fan_hit` + 1 + i). Not without a file: its hurtboxes would come from memory once the launch is final, and the
+/// search would plan against other shapes.
 unsafe fn tc_predict(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, x1: f32, now: u32) {
     let started = Instant::now();
-    if r.fan_shapes.is_empty() {
-        tc_log(r, now, "skip shapes".to_string());
-        r.tc_tried = true;
-        return;
-    }
     let on_hit = flight::read_launch(boma);
     let held = flight::held_jostle(boma);
     let stick = crate::training::directional_influence::di_stick_at_hit(boma);
@@ -3330,10 +3343,35 @@ unsafe fn tc_predict(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, x1: f32
     }
     // `flown.frames[0]` is on the launch's final frame; `path[i]` on that frame + 1 + i (`Rep::path`'s convention).
     let n = flown.frames.len() - 1;
-    let off = hold as usize + 1;
-    let mut shapes: Vec<Option<Vec<Capsule>>> = r.fan_shapes.iter().skip(off).take(n).cloned().collect();
+    let fly = flight::launch_motion(boma, &on_hit);
+    let (mut shapes, mut jostle): (Vec<Option<Vec<Capsule>>>, Vec<Option<[f32; 4]>>) = (Vec::new(), Vec::new());
+    let from = match fly {
+        // On the launch's final frame the animation is on `start + rate`: where `hurt::ahead` reads it once the launch is final.
+        Some(m) if hurt::ahead_in(boma, m.motion, m.start + m.rate, m.rate, m.lr, n, &mut shapes, &mut jostle) => "motion",
+        Some(m) => {
+            tc_log(r, now, format!("skip shapes motion={:#x}", m.motion));
+            r.tc_tried = true;
+            return;
+        }
+        None if !r.fan_shapes.is_empty() => {
+            let off = hold as usize + 1;
+            shapes = r.fan_shapes.iter().skip(off).take(n).cloned().collect();
+            jostle = r.fan_jostle.iter().skip(off).take(n).copied().collect();
+            "fan"
+        }
+        None => {
+            tc_log(r, now, "skip shapes".to_string());
+            r.tc_tried = true;
+            return;
+        }
+    };
+    // Past the animation's end it changes into one the file doesn't have: out of reach (an empty shape), as `hurt::ahead`'s are.
+    if let Some(last) = shapes.iter().rposition(|s| s.is_some()) {
+        for s in shapes.iter_mut().skip(last + 1) {
+            *s = Some(Vec::new());
+        }
+    }
     shapes.resize(n, Some(Vec::new()));
-    let mut jostle: Vec<Option<[f32; 4]>> = r.fan_jostle.iter().skip(off).take(n).copied().collect();
     jostle.resize(n, None);
     let lf = r.fan_hit + 1 + hold;
     r.tc_flight = Some(TcFlight {
@@ -3349,7 +3387,9 @@ unsafe fn tc_predict(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, x1: f32
         jostle,
     });
     let held_x = held.map_or(0.0, |h| h.normal_x + h.pushed_x);
-    tc_log(r, now, format!("predicted lf={lf} di={:?} slide={:+.4} held={held_x:.4} us={}", stick, x_end - on_hit.x, us_since(started)));
+    let motion = fly.map_or(String::new(), |m| format!(" motion={:#x} start={} rate={:.5} lr={}", m.motion, m.start, m.rate, m.lr));
+    tc_log(r, now, format!("predicted lf={lf} shapes={from}{motion} di={:?} slide={:+.4} held={held_x:.4} us={}", stick, x_end - on_hit.x,
+                           us_since(started)));
 }
 
 /// In the target's hitlag, from the partner's frame: the first plan's search, sent to the plan worker on a copy of the rep with the
@@ -3433,7 +3473,7 @@ unsafe fn tc_take(r: &mut Rep, s: &SearchIn, now: u32) -> Option<SearchOut> {
         late(r, format!("flight:{d:.4}:lands={:?}/{:?}", fl.lands, r.lands));
         return None;
     }
-    let shapes_same = fl.shapes.iter().zip(&r.shapes).take(30).all(|(a, b)| a == b) as u8;
+    let shapes_same = shapes_close(&fl.shapes, &r.shapes);
     let mut cost = NO_COST;
     let decision = {
         let passes = search_passes(s.ff_yes, r.kit_plain().fast_fall);
@@ -3460,11 +3500,17 @@ unsafe fn tc_take(r: &mut Rep, s: &SearchIn, now: u32) -> Option<SearchOut> {
         decide(done.out.chosen.map(|(i, _)| i), &stored, &r.target_from(now), s.choice_mode, &mut cost)
     };
     let took = us_since(started);
-    let what = |kind: &str| format!("{kind} worker_us={} done_f={} trial_us={took} shapes_same={shapes_same}", done.us, done.at);
+    let what = |kind: &str| format!("{kind} worker_us={} done_f={} trial_us={took} shapes_same={}", done.us, done.at, shapes_same as u8);
     let out = match decision {
         Decision::Use(i, p) => {
             tc_log(r, now, what(if done.out.chosen.is_some() { "used" } else { "used_after_no_plan" }));
             SearchOut { chosen: Some((i, p)), extra_none: false, cost, ..done.out }
+        }
+        // The worker searched with the predicted hurtboxes: its "no plan" holds only if they are the real ones (a near miss turns on
+        // them). A plan it found was tried again on the real ones (`decide`).
+        Decision::NoPlan if !shapes_same => {
+            tc_log(r, now, what("searched no_plan_shapes"));
+            return None;
         }
         Decision::NoPlan => {
             tc_log(r, now, what("no_plan_kept"));

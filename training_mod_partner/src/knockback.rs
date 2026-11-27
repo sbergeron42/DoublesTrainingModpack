@@ -363,9 +363,58 @@ pub fn hitlag_flight_start(on_hit: &Launch, x_end: f32, stick: (f32, f32), held:
     start
 }
 
+/// The hitstun frames a launched target's tumble animation is timed to, as the game works them out on the hitlag's last frame (13.0.5
+/// lua2cpp_common `L2CFighterCommon::reaction_frame_mul_speed_up`, called from `FighterStatusUniqProcessDamage_leave_stop` through
+/// `calc_damage_motion_rate`; TAIGA-1-US-21). With the speed-up on (`FIGHTER_INSTANCE_WORK_ID_FLAG_DAMAGE_SPEED_UP`), a frame takes
+/// the multiplier's worth of hitstun while the multiplier is 1 or more, the multiplier falling off linearly from `speed_up_max` to 0
+/// as the hitstun left goes from the whole (`reaction_last`) to `damage_fly_speed_up_end_rate` of it less; the rest counts up to whole
+/// frames. Without the speed-up, the hitstun left as it is. This is the game's estimate for the animation only: the flight's own
+/// speed-up steps another way (`predict`).
+pub fn launch_motion_frames(reaction: f32, reaction_last: f32, speed_up_max: f32, speed_up_on: bool) -> f32 {
+    if !speed_up_on || reaction_last <= 0.0 {
+        return reaction;
+    }
+    let keep = 1.0 - COMMON.damage_fly_speed_up_end_rate / 100.0;
+    let (mut left, mut mag, mut frames) = (reaction, speed_up_max, 0u32);
+    while 1.0 < mag && frames < 1000 {
+        let d = ((reaction_last * keep - left) / (reaction_last * keep - reaction_last)).clamp(0.0, 1.0);
+        mag = speed_up_max * d;
+        left -= if mag < 1.0 { 1.0 } else { mag };
+        frames += 1;
+    }
+    frames as f32 + left.ceil()
+}
+
+/// A launched target's tumble animation rate from the hitlag's end (lua2cpp_common `calc_damage_motion_rate`): the animation's length
+/// (its cancel frame, else its end frame) over the frames it's timed to (`launch_motion_frames`) plus the frame it starts on, times
+/// `common.damage_motion_rate`; 1 when those frames are 0. `wall_damage` (cancel frame 40, starts on 3): 40 / (frames + 3).
+pub fn launch_motion_rate(length: f32, frames: f32, start: f32, motion_rate: f32) -> f32 {
+    let n = frames + start;
+    if 0.0 < n {
+        length / n * motion_rate
+    } else {
+        1.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_motion_rate_is_the_logged_wall_damage_rate() {
+        // (hitstun, speed-up max, the rate logged on the launch's final frame): every distinct case among 1,477 wall_damage launches in
+        // 301 drill logs (Switch and recomp), all starting on frame 3 (`.lab/dtm/US-21/launch_motions.py`).
+        let cases = [(32.0, 1.2, 1.14286), (40.0, 2.0, 1.02564), (41.0, 2.1, 1.02564), (42.0, 2.2, 1.0), (44.0, 2.4, 1.0),
+                     (47.0, 2.7, 0.97561), (49.0, 2.9, 0.95238), (51.0, 3.1, 0.93023), (54.0, 3.4, 0.90909)];
+        for (hitstun, max, logged) in cases {
+            let frames = launch_motion_frames(hitstun, hitstun, max, true);
+            let rate = launch_motion_rate(40.0, frames, 3.0, 1.0);
+            assert!((rate - logged).abs() < 1e-4, "hitstun {hitstun} max {max}: frames {frames} rate {rate} logged {logged}");
+        }
+        assert_eq!(launch_motion_frames(20.5, 20.5, 2.0, false), 20.5);
+        assert_eq!(launch_motion_rate(40.0, 0.0, 0.0, 1.0), 1.0);
+    }
 
     #[test]
     fn the_first_logged_forward_tilt_by_hand() {
