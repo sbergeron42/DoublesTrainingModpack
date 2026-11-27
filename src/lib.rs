@@ -69,6 +69,7 @@ pub fn main() {
     init_logger().expect("Could not initialize logger");
 
     info!("Initialized.");
+    info!("{}", crate::common::build_stamp::DTM_BUILD_STAMP);
 
     notification("Training Modpack".to_string(), "Welcome!".to_string(), 60);
 

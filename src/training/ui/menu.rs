@@ -207,6 +207,9 @@ unsafe fn draw_title(app: &App, root_pane: &Pane) {
     } else if let Some(group) = app.group_title() {
         // A group's page: its name (the tab's name shows in the tab bar; both together overrun the title box)
         group.to_string()
+    } else if crate::common::release::RELEASE_TAG.is_none() {
+        // A test or playtest build: its commit, so a tester can tell which build is installed (TAIGA-1-US-29)
+        format!("Menu \u{b7} {}", crate::common::build_stamp::short())
     } else {
         "Modpack Menu".to_string()
     };

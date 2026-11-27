@@ -10,6 +10,7 @@ use crate::common::offsets::OFFSET_GET_BATTLE_OBJECT_FROM_ID;
 use crate::training::character_specific::ptrainer;
 use training_mod_sync::*;
 
+pub mod build_stamp;
 pub mod button_config;
 pub mod consts;
 pub mod dev_config;
