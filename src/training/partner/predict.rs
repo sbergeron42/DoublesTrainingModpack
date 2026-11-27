@@ -64,6 +64,28 @@ unsafe fn jostle_parts(jostle: *const u8, total_x: f32, total_y: f32) -> Option<
     })
 }
 
+/// The jostle energy's parts as its object holds them, whatever its speed reads: during the hitlag it reads 0 while the parts it
+/// will move the target with from the first frame out of it are already there (the two-calculation return, TAIGA-1-US-21; with them
+/// the flight predicted in the hitlag matched the launch-final one to 0.0026 over 138 logged reps). None if its brakes aren't brakes.
+pub unsafe fn held_jostle(boma: &mut BattleObjectModuleAccessor) -> Option<JostleParts> {
+    let jostle = KineticModule::get_energy(boma, *FIGHTER_KINETIC_ENERGY_ID_JOSTLE) as *const u8;
+    if jostle.is_null() {
+        return None;
+    }
+    let (nb, pb) = (read_f32(jostle, JOSTLE_NORMAL_BRAKE), read_f32(jostle, JOSTLE_PUSHED_BRAKE));
+    if !(0.0..1.0).contains(&nb) || !(0.0..1.0).contains(&pb) {
+        return None;
+    }
+    Some(JostleParts {
+        normal_x: read_f32(jostle, JOSTLE_NORMAL),
+        normal_y: read_f32(jostle, JOSTLE_NORMAL + 4),
+        normal_brake: nb,
+        pushed_x: read_f32(jostle, JOSTLE_PUSHED),
+        pushed_y: read_f32(jostle, JOSTLE_PUSHED + 4),
+        pushed_brake: pb,
+    })
+}
+
 static LAST_FRAME: [AtomicU32; NUM_ENTRIES] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 static WAS_LAUNCHED: [AtomicBool; NUM_ENTRIES] =
     [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];

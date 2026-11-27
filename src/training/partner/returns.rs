@@ -36,7 +36,7 @@
 //! frame order: P1's first, then the CPUs'. With their AI on, the CPUs' order changes from frame to frame, so the partner can
 //! see a launch a frame after it's final. The plan works from the frame it's made on, so that only costs the frame.
 
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering::Relaxed};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -55,8 +55,9 @@ use training_mod_partner::hits::HitMove;
 use training_mod_partner::knockback::{hitlag_keep, launch_at_hitlag_end, Target as KbTarget};
 use training_mod_partner::plan::{ground_path, ground_walk_path, run_frame_for, Ground, LeadKind, JC_SQUAT, TURN_RUN_FRAMES, TURN_RUN_PRESS};
 use training_mod_partner::prepos::{predict_hit, Scene as PreScene};
-use training_mod_partner::knockback::{hitlag_end_from_hit, DI_FAN};
+use training_mod_partner::knockback::{hitlag_end_from_hit, hitlag_flight_start, slide_end, DI_FAN};
 use training_mod_partner::predict::{predict, Contact, Point};
+use training_mod_partner::two_calc::{decide, same_flight, Decision, Made, Stored};
 use training_mod_partner::specials::{plan_best_air, plan_best_moving, plan_best_over, plan_best_over_air, plan_best_over_moving, plan_one,
     plan_one_air, Aloft, 
     hit_name, last_box_on, plan_best, plan_dins, plan_farores, plan_nayru, plan_phantom, Special, SpecialPlan, FW_STICK_UNTIL,
@@ -624,6 +625,27 @@ struct Rep {
     // Hits of the partner's on the target after its first (`hit`): a chosen hit that isn't its move's last landed alone only if
     // none followed (the user, 2026-11-20: a full neutral air was scored as the chosen "Hit 1").
     after_hits: u32,
+    /// The Fast Fall row as read when a copy of the rep was made for the plan worker (`tc_send`): the worker doesn't read the menu.
+    /// None on the rep itself, which reads it.
+    ff_menu: Option<PartnerFastFall>,
+    /// The two-calculation return (`two_calc`, TAIGA-1-US-21): the target's x on contact + 1, the flight predicted on contact + 2,
+    /// whether a first-plan search was sent to the worker (and its job's number), and what happened, for the log.
+    tc_x1: Option<f32>,
+    tc_flight: Option<TcFlight>,
+    tc_tried: bool,
+    tc_job: Option<u64>,
+    tc_note: String,
+}
+
+/// The flight predicted during the target's hitlag (the two-calculation return, `tc_predict`): `path[i]` on `lf` + 1 + i, as
+/// `Rep::path` will be once the launch is final on `lf`.
+struct TcFlight {
+    lf: u32,
+    path: Vec<(f32, f32)>,
+    stun: Vec<f32>,
+    lands: Option<usize>,
+    shapes: Vec<Option<Vec<Capsule>>>,
+    jostle: Vec<Option<[f32; 4]>>,
 }
 
 impl Rep {
@@ -796,6 +818,12 @@ impl Rep {
             ground_motion: 0,
             choice: Vec::new(),
             after_hits: 0,
+            ff_menu: None,
+            tc_x1: None,
+            tc_flight: None,
+            tc_tried: false,
+            tc_job: None,
+            tc_note: String::new(),
         }
     }
 
@@ -818,6 +846,11 @@ impl Rep {
     /// is under way, the heights it's following replace the hop; already in the air when taken, its own fall does. Nothing cuts
     /// those short, after a double jump the attack comes after it, and once fast falling there's no other fast fall to plan.
     fn kit(&self) -> Kit<'_> {
+        self.kit_as(self.drop)
+    }
+
+    /// `kit`, as a drop through the platform (`drop`) or not, whatever `self.drop` says.
+    fn kit_as(&self, drop: bool) -> Kit<'_> {
         let kit = self.kit_plain();
         let kit = if self.floors.is_empty() {
             kit
@@ -825,13 +858,13 @@ impl Rep {
             // The hop itself (not a short hop's, double jump's or fast fall's heights, which `hop_table` has from these already).
             let plain = !(self.short || self.double_on > 0 || self.fast_fall_on > 0 || self.from_air);
             Kit {
-                floors: if self.drop { &self.floors_drop } else { &self.floors },
+                floors: if drop { &self.floors_drop } else { &self.floors },
                 hop: if plain && !self.hop_ext.is_empty() { &self.hop_ext } else { kit.hop },
                 short_hop: if self.short_ext.is_empty() { kit.short_hop } else { &self.short_ext },
                 ..kit
             }
         };
-        if !self.drop {
+        if !drop {
             return kit;
         }
         // A drop: the stick down on the "jump", in the air DROP_SQUAT frames later at the platform's height, falling from there. No
@@ -862,7 +895,8 @@ impl Rep {
 
     fn kit_plain(&self) -> Kit<'_> {
         let (allow, attack, base) = (self.jumps, self.attack, base_kit());
-        let fast_fall = if read_with(&MENU, |m| m.partner_ff_use) == PartnerFastFall::NO { FastFall::Never } else { FastFall::Auto };
+        let ff_row = self.ff_menu.unwrap_or_else(|| read_with(&MENU, |m| m.partner_ff_use));
+        let fast_fall = if ff_row == PartnerFastFall::NO { FastFall::Never } else { FastFall::Auto };
         let base = Kit { fast_fall, ..base };
         let jostle = self.jostle_kit();
         if self.short || self.double_on > 0 || self.fast_fall_on > 0 {
@@ -902,6 +936,61 @@ impl Rep {
         } else {
             base
         }
+    }
+
+    /// `set_hit`, with the move worked out already (`SearchIn::attacks`; None: work it out).
+    fn set_hit_as(&mut self, hit: Hit, made: &Option<(Move<'static>, Vec<super::hit_choice::Chosen>)>) {
+        match made {
+            Some((attack, choice)) => {
+                self.chosen = hit;
+                self.attack = *attack;
+                self.choice = choice.clone();
+            }
+            None => self.set_hit(hit),
+        }
+    }
+
+    /// A copy of what `search_first` reads of the rep, with the flight predicted in the target's hitlag (`tc_flight`) as the flight
+    /// and the Fast Fall row as read now: for the plan worker (`tc_send`).
+    fn tc_snapshot(&self) -> Rep {
+        let mut c = Rep::new();
+        c.partner = self.partner;
+        c.p1_x = self.p1_x;
+        c.moves = self.moves;
+        c.jumps = self.jumps;
+        c.short = self.short;
+        c.double_on = self.double_on;
+        c.double_stick = self.double_stick;
+        c.double_back = self.double_back;
+        c.fast_fall_on = self.fast_fall_on;
+        c.from_air = self.from_air;
+        c.hop_table = self.hop_table.clone();
+        c.air_hop = self.air_hop.clone();
+        c.drop_hop = self.drop_hop.clone();
+        c.floors = self.floors.clone();
+        c.floors_drop = self.floors_drop.clone();
+        c.hop_ext = self.hop_ext.clone();
+        c.short_ext = self.short_ext.clone();
+        c.push_now = self.push_now;
+        c.air_jostle = self.air_jostle;
+        c.air_jostle_frame = self.air_jostle_frame;
+        c.chosen = self.chosen;
+        c.attack = self.attack;
+        c.choice = self.choice.clone();
+        c.extra_found_none = self.extra_found_none;
+        c.target_percent = self.target_percent;
+        c.target_weight = self.target_weight;
+        c.target_gravity = self.target_gravity;
+        c.ff_menu = Some(self.ff_menu.unwrap_or_else(|| read_with(&MENU, |m| m.partner_ff_use)));
+        if let Some(f) = &self.tc_flight {
+            c.launch_final = Some(f.lf);
+            c.path = f.path.clone();
+            c.stun = f.stun.clone();
+            c.lands = f.lands;
+            c.shapes = f.shapes.clone();
+            c.jostle = f.jostle.clone();
+        }
+        c
     }
 
     /// Plans with this move from now on.
@@ -2053,6 +2142,10 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
         r.hitlag_end = None;
         r.fan_decided = false;
         r.early = None;
+        r.tc_x1 = None;
+        r.tc_flight = None;
+        r.tc_tried = false;
+        r.tc_job = None;
         r.target_was_launched = false;
         r.target_landed_at = None;
         r.busy_frames = 0;
@@ -2140,6 +2233,19 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
     }
     if !r.fan.is_empty() && r.hitlag_end.is_none() && !stopped {
         r.hitlag_end = Some(now);
+    }
+    // The two-calculation return (`two_calc`): the flight the target will take, worked out in its hitlag once its slide shows, for the
+    // first plan's search to run on before the launch is final.
+    if r.planning && !r.fan.is_empty() && r.launch_final.is_none() && stopped && two_calc_on() {
+        if let Some(c) = r.contact {
+            if now == c + 1 {
+                r.tc_x1 = Some(PostureModule::pos_x(boma));
+            } else if now == c + 2 && r.tc_flight.is_none() {
+                if let Some(x1) = r.tc_x1 {
+                    tc_predict(&mut r, boma, x1, now);
+                }
+            }
+        }
     }
 
     // At The Hit, a hit is the return's only if the partner made it: her own attack connected, or (the Phantom, Din's Fire: a
@@ -2450,6 +2556,10 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         } else {
             hold(r, boma, now, status, wrong_round, waited <= HOLD_FOR_LAUNCH_FRAMES);
         }
+        // The first plan's search on the flight predicted in the hitlag, on the plan worker (`two_calc`).
+        if r.tc_flight.is_some() && !r.tc_tried && forced.is_none() && r.prepos.is_none() {
+            tc_send(r, boma, now, x, vx, lr, vy, vy_was, status, options);
+        }
         return Watched::Wait;
     };
     r.prepos = None;
@@ -2557,16 +2667,6 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             pik
         ));
     }
-    let mut cost = NO_COST;
-    let mut planned: Option<Planned> = None;
-    let (mut turn, mut facing) = (0, lr);
-    let mut first_try: Option<(Hit, Option<Planned>)> = None;
-    let lands = |p: &Option<Planned>| p.as_ref().filter(|p| p.miss.is_none()).map(|p| p.plan.margin);
-    // Each move's best so far (by margin), for the second pass to better.
-    let mut so_far: [Option<Planned>; CHOICES] = [None; CHOICES];
-    let mut chosen: Option<(Hit, bool, Planned)> = None;
-    // Each move's best so far is a drop (`Rep::drop`).
-    let mut so_far_drop = [false; CHOICES];
     if air_from.is_none() {
         set_floors(r, boma, x, y);
     }
@@ -2593,159 +2693,20 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         .iter()
         .flatten()
         .any(|(h, _)| super::hit_choice::chosen_boxes(PARTNER_KIND.load(Relaxed), HitMove::Air(h.aerial)).is_some());
-    // The second pass: not again once a whole one found nothing at all this rep (the planning is tried again each frame until a plan
-    // lands), and no new move once this frame has made `FRAME_ARCS` arcs.
-    let mut extra_whole = false;
     // Fast Fall = Yes (the user, 2026-11-20, "add always fast fall as a style option"; its own row since 2026-11-21): a pass with
     // only fast falls first (with every jump Return Jump allows), then one without where none landed well. No: never (`Rep::kit`).
     let ff_yes = read_with(&MENU, |m| m.partner_ff_use) == PartnerFastFall::YES;
-    let passes: Vec<(&[Step], FastFall)> = if ff_yes {
-        vec![(&PLAIN_STEPS[..], FastFall::Only), (&PLAIN_STEPS[..], FastFall::Never), (&EXTRA_STEPS[..], FastFall::Never)]
-    } else {
-        vec![(&PLAIN_STEPS[..], r.kit().fast_fall), (&EXTRA_STEPS[..], r.kit().fast_fall)]
+    // The search (`search_first`). The two-calculation return (`two_calc`) made it already on the plan worker, during the target's
+    // hitlag on its predicted flight: then this frame only tries those answers again on the real flight (`tc_take`).
+    let s = search_in(r, boma, now, start, air_from, x, y, vx, lr, status, turn_frames, &usable, forced.is_some(), drop_ok, choice_mode, ff_yes);
+    let out = match tc_take(r, &s, now) {
+        Some(out) => out,
+        None => search_first(r, &s),
     };
-    let last_pass = passes.len() - 1;
-    'passes: for (pass_n, (pass, ff_mode)) in passes.into_iter().enumerate() {
-    // The double jumps' pass (`EXTRA_STEPS`) is the last.
-    let pass_i = if pass_n == last_pass { 1 } else { 0 };
-    if pass_i == 1 && r.extra_found_none {
-        break;
-    }
-    extra_whole = pass_i == 1;
-    for (i, (hit, turns)) in usable.iter().enumerate().filter_map(|(i, u)| u.map(|u| (i, u))).filter(|_| forced.is_none()) {
-        if pass_i == 1 && cost.arcs.iter().sum::<u32>() >= FRAME_ARCS {
-            extra_whole = false;
-            break 'passes;
-        }
-        // The jump can't be applied until the turn is showing.
-        let turn_here = if turns { turn_frames } else { 0 };
-        let facing_here = if turns { -lr } else { lr };
-        let from = match (air_from, start) {
-            (Some(a), _) => a,
-            (None, Start::Run) => running_partner(boma, &r.kit(), x, y, vx, facing_here, r.partner),
-            _ => Partner::Moving { x, y, vx, turning: turn_here > 0, run_room: run_room(r.partner, x, facing_here, status) },
-        };
-        r.set_hit(hit);
-        let p = {
-            let kit = r.kit();
-            // Turning around from the ground, a slingshot may do it: a run the way she faces now, turned around into the jump
-            // (`plan::Step::Sling`), as far as her lane that way is clear.
-            let kit = if turns && air_from.is_none() && partner_is_zelda() {
-                Kit {
-                    sling_room: run_room(r.partner, x, -facing, status),
-                    run_turn_brake: ZELDA_RUN_TURN_BRAKE,
-                    run_turn_speed: ZELDA_RUN_TURN_SPEED,
-                    sling_min_run: ZELDA_SLING_MIN_RUN,
-                    ..kit
-                }
-            } else {
-                kit
-            };
-            // Past this frame's arc budget, the rest of its moves leave out the double jumps (the costliest steps, in the first pass
-            // since 2026-11-20).
-            const NO_DOUBLES: [Step; 4] = [Step::Full, Step::Short, Step::Run, Step::Sling];
-            let steps_here: &[Step] = if cost.arcs.iter().sum::<u32>() >= FRAME_ARCS && pass.contains(&Step::Double) {
-                &NO_DOUBLES
-            } else {
-                pass
-            };
-            let kit = Kit { fast_fall: ff_mode, ..kit };
-            plan_steps(&kit, from, facing_here, &r.target_from(now), turn_here + 1, steps_here, &mut cost)
-        };
-        // The same move as a drop through the platform: taken where the jumps don't reach, or where it hits sooner.
-        let mut dropped = false;
-        let p = if drop_ok {
-            r.drop = true;
-            let pd = {
-                let kit = Kit { fast_fall: ff_mode, ..r.kit() };
-                let from_offset = if turns { DROP_TURN + 1 } else { 1 };
-                plan_steps(&kit, Partner::Standing { x, y }, facing_here, &r.target_from(now), from_offset, &[Step::Full], &mut cost)
-            };
-            r.drop = false;
-            let better = drop_only() || match (lands(&pd), lands(&p)) {
-                (Some(_), None) => true,
-                (Some(m), Some(_)) => m >= THIN_MARGIN && pd.map_or(u32::MAX, |d| d.plan.hit_on) < p.map_or(u32::MAX, |j| j.plan.hit_on),
-                _ => false,
-            };
-            if better {
-                dropped = true;
-                pd
-            } else {
-                p
-            }
-        } else {
-            p
-        };
-        // This move's best of both passes.
-        let best = match (lands(&so_far[i]), lands(&p)) {
-            (Some(a), Some(b)) if a >= b => so_far[i],
-            (Some(_), None) => so_far[i],
-            (None, None) if so_far[i].is_some() => so_far[i],
-            _ => p,
-        };
-        let kept = match (lands(&so_far[i]), lands(&p)) {
-            (Some(a), Some(b)) => a >= b,
-            (Some(_), None) => true,
-            (None, None) => so_far[i].is_some(),
-            _ => false,
-        };
-        if !kept {
-            so_far_drop[i] = dropped;
-        }
-        so_far[i] = best;
-        if !choice_mode && lands(&best).map_or(false, |m| m >= THIN_MARGIN) {
-            chosen = Some((hit, turns, best.unwrap()));
-            break 'passes;
-        }
-        if first_try.is_none() {
-            first_try = Some((hit, best));
-        }
-    }
-    if choice_mode && so_far.iter().any(|p| lands(p).map_or(false, |m| m >= THIN_MARGIN)) {
-        break 'passes;
-    }
-    }
-    // With a hit choice: every option planned, the best margin taken (`any_of` puts each chosen hit in both facings).
-    if choice_mode && chosen.is_none() {
-        let mut best_m = f32::MIN;
-        for (i, (hit, turns)) in usable.iter().enumerate().filter_map(|(i, u)| u.map(|u| (i, u))) {
-            if let Some(m) = lands(&so_far[i]).filter(|&m| m >= THIN_MARGIN && m > best_m) {
-                best_m = m;
-                chosen = Some((hit, turns, so_far[i].unwrap()));
-            }
-        }
-    }
-    if extra_whole && so_far.iter().all(|p| lands(p).is_none()) {
-        r.extra_found_none = true;
-    }
-    // None landed well: the first move that landed at all, else the first move's answer.
-    if chosen.is_none() {
-        for (i, (hit, turns)) in usable.iter().enumerate().filter_map(|(i, u)| u.map(|u| (i, u))).filter(|_| forced.is_none()) {
-            if let Some(p) = so_far[i].filter(|p| p.miss.is_none()) {
-                chosen = Some((hit, turns, p));
-                break;
-            }
-        }
-    }
-    r.drop = false;
-    match chosen {
-        Some((hit, turns, p)) => {
-            r.set_hit(hit);
-            planned = Some(p);
-            r.drop = usable.iter().position(|u| u.map(|(h, _)| h) == Some(hit)).map_or(false, |i| so_far_drop[i]);
-            turn = if !turns { 0 } else if r.drop { DROP_TURN } else { turn_frames };
-            facing = if turns { -lr } else { lr };
-        }
-        None => {
-            if let Some((hit, p)) = first_try {
-                r.set_hit(hit);
-                planned = p;
-                let turns = usable.iter().flatten().find(|(h, _)| *h == hit).map_or(false, |(_, t)| *t);
-                turn = if turns { turn_frames } else { 0 };
-                facing = if turns { -lr } else { lr };
-            }
-        }
-    }
+    let cost = out.cost;
+    // A forced plan (test builds) changes them.
+    #[allow(unused_mut)]
+    let (mut planned, mut turn, mut facing) = apply_search(r, &s, &out);
     // A forced plan (test builds, 2026-11-21: "test the 65% Tipman with a forced plan"): `partner/force_plans.txt` lines
     // `<rep tag> <turned 0|1> jump_on,run,short,double_on,fast_fall_on,stick,attack_on`, played as planned whatever the planner says,
     // with no planning again in the air.
@@ -2914,6 +2875,607 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     r.taken = Some(now);
     partner::set_owner(Some(r.partner));
     Watched::Take
+}
+
+/// What the first plan's search reads besides the rep (`search_first`), worked out on the game's thread: on the frame the plan is
+/// made, from the partner's state then (`watch_step`), or during the target's hitlag for the plan worker (`tc_send`). Each usable
+/// option's move with the menu's hit choice (`air_with_choice`) and the partner's start for it are read here, so the search itself
+/// reads nothing of the game's and can run off its thread.
+#[derive(Clone)]
+struct SearchIn {
+    now: u32,
+    start: Start,
+    air: bool,
+    x: f32,
+    y: f32,
+    vx: f32,
+    lr: f32,
+    status: i32,
+    turn_frames: u32,
+    usable: [Option<(Hit, bool)>; CHOICES],
+    attacks: [Option<(Move<'static>, Vec<super::hit_choice::Chosen>)>; CHOICES],
+    froms: [Option<Partner>; CHOICES],
+    sling_room: f32,
+    drop_ok: bool,
+    drop_only: bool,
+    choice_mode: bool,
+    ff_yes: bool,
+    zelda: bool,
+    forced: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn search_in(r: &Rep, boma: &mut BattleObjectModuleAccessor, now: u32, start: Start, air_from: Option<Partner>, x: f32, y: f32, vx: f32,
+                    lr: f32, status: i32, turn_frames: u32, usable: &[Option<(Hit, bool)>; CHOICES], forced: bool, drop_ok: bool,
+                    choice_mode: bool, ff_yes: bool) -> SearchIn {
+    let attacks = core::array::from_fn(|i| usable[i].map(|(hit, _)| air_with_choice(&hit)));
+    let mut froms = [None; CHOICES];
+    for (i, u) in usable.iter().enumerate() {
+        let Some((_, turns)) = *u else { continue };
+        // The jump can't be applied until the turn is showing.
+        let turn_here = if turns { turn_frames } else { 0 };
+        let facing_here = if turns { -lr } else { lr };
+        froms[i] = Some(match (air_from, start) {
+            (Some(a), _) => a,
+            (None, Start::Run) => running_partner(boma, &r.kit(), x, y, vx, facing_here, r.partner),
+            _ => Partner::Moving { x, y, vx, turning: turn_here > 0, run_room: run_room(r.partner, x, facing_here, status) },
+        });
+    }
+    SearchIn {
+        now,
+        start,
+        air: air_from.is_some(),
+        x,
+        y,
+        vx,
+        lr,
+        status,
+        turn_frames,
+        usable: *usable,
+        attacks,
+        froms,
+        sling_room: run_room(r.partner, x, -lr, status),
+        drop_ok,
+        drop_only: drop_only(),
+        choice_mode,
+        ff_yes,
+        zelda: partner_is_zelda(),
+        forced,
+    }
+}
+
+/// How `search_first` found an option's best answer: in which pass, whether as a drop through the platform, and whether past the
+/// frame's arc budget (its double jumps left out). To try it again (`tc_take`).
+#[derive(Clone, Copy)]
+struct Found {
+    pass: usize,
+    dropped: bool,
+    no_doubles: bool,
+}
+
+/// `search_first`'s answers: each option's best so far, how it was found, whether it's a drop; the option played (it landed), the
+/// first option's answer; whether a whole pass of the extra jumps found nothing (`Rep::extra_found_none`); and where the time went.
+struct SearchOut {
+    so_far: [Option<Planned>; CHOICES],
+    found: [Option<Found>; CHOICES],
+    so_far_drop: [bool; CHOICES],
+    chosen: Option<(usize, Planned)>,
+    first_try: Option<(usize, Option<Planned>)>,
+    extra_none: bool,
+    cost: Cost,
+}
+
+/// Past this frame's arc budget, the rest of the moves leave out the double jumps (the costliest steps, in the first pass since
+/// 2026-11-20).
+const NO_DOUBLES: [Step; 4] = [Step::Full, Step::Short, Step::Run, Step::Sling];
+
+/// The search's passes: each move with its plain jumps (`PLAIN_STEPS`), then where none landed well, the extra ones (`EXTRA_STEPS`).
+/// Fast Fall = Yes (the user, 2026-11-20, "add always fast fall as a style option"; its own row since 2026-11-21): a pass with only
+/// fast falls first (with every jump Return Jump allows), then one without where none landed well. No: never (`Rep::kit`).
+fn search_passes(ff_yes: bool, ff: FastFall) -> Vec<(&'static [Step], FastFall)> {
+    let (plain, extra): (&'static [Step], &'static [Step]) = (&PLAIN_STEPS, &EXTRA_STEPS);
+    if ff_yes {
+        vec![(plain, FastFall::Only), (plain, FastFall::Never), (extra, FastFall::Never)]
+    } else {
+        vec![(plain, ff), (extra, ff)]
+    }
+}
+
+/// The partner's kit for option `i` as the search plans it: the option's move and its jostle boxes, the pass's fast fall, a drop's
+/// fall (`Rep::kit_as`), and turning around from the ground, a slingshot: a run the way she faces now, turned around into the jump
+/// (`plan::Step::Sling`), as far as her lane that way is clear (Zelda's).
+fn option_kit<'a>(r: &'a Rep, s: &SearchIn, i: usize, ff_mode: FastFall, drop: bool) -> Kit<'a> {
+    let (hit, turns) = s.usable[i].expect("a usable option");
+    let kit = r.kit_as(drop);
+    let attack = s.attacks[i].as_ref().map_or(kit.attack, |a| a.0);
+    let kit = Kit { attack, jostle: Jostle { attack: partner_attack_jostle(hit.aerial), ..kit.jostle }, ..kit };
+    let kit = if !drop && turns && !s.air && s.zelda {
+        Kit {
+            sling_room: s.sling_room,
+            run_turn_brake: ZELDA_RUN_TURN_BRAKE,
+            run_turn_speed: ZELDA_RUN_TURN_SPEED,
+            sling_min_run: ZELDA_SLING_MIN_RUN,
+            ..kit
+        }
+    } else {
+        kit
+    };
+    Kit { fast_fall: ff_mode, ..kit }
+}
+
+/// The whole first plan, for each move in turn until one lands well (`THIN_MARGIN`): first every move with its plain jumps
+/// (`PLAIN_STEPS`), then, where none landed well, with fast falls and double jumps (`EXTRA_STEPS`); where still none did, the first
+/// move that landed at all. Planning it a step a frame cost returns and saved no frames: a plan's slowest frames, 2.6 to 2.8 ms,
+/// missed no vsync on the Training stage or Town and City (Switch 2, 2026-11-10; the agent repo's docs/PARTNER_HOPS.md, "Frames").
+/// Since TAIGA-1-US-21 it reads only the rep and `s`, so the plan worker can run it on a copy of the rep (`tc_send`).
+fn search_first(r: &mut Rep, s: &SearchIn) -> SearchOut {
+    let mut cost = NO_COST;
+    let lands = |p: &Option<Planned>| p.as_ref().filter(|p| p.miss.is_none()).map(|p| p.plan.margin);
+    // Each move's best so far (by margin), for the second pass to better; how it was found; whether it's a drop (`Rep::drop`).
+    let mut so_far: [Option<Planned>; CHOICES] = [None; CHOICES];
+    let mut found: [Option<Found>; CHOICES] = [None; CHOICES];
+    let mut so_far_drop = [false; CHOICES];
+    let mut chosen: Option<(usize, Planned)> = None;
+    let mut first_try: Option<(usize, Option<Planned>)> = None;
+    // The second pass: not again once a whole one found nothing at all this rep (the planning is tried again each frame until a plan
+    // lands), and no new move once this frame has made `FRAME_ARCS` arcs.
+    let mut extra_whole = false;
+    let passes = search_passes(s.ff_yes, r.kit_plain().fast_fall);
+    let last_pass = passes.len() - 1;
+    'passes: for (pass_n, &(pass, ff_mode)) in passes.iter().enumerate() {
+        // The double jumps' pass (`EXTRA_STEPS`) is the last.
+        let pass_i = if pass_n == last_pass { 1 } else { 0 };
+        if pass_i == 1 && r.extra_found_none {
+            break;
+        }
+        extra_whole = pass_i == 1;
+        for (i, (hit, turns)) in s.usable.iter().enumerate().filter_map(|(i, u)| u.map(|u| (i, u))).filter(|_| !s.forced) {
+            if pass_i == 1 && cost.arcs.iter().sum::<u32>() >= FRAME_ARCS {
+                extra_whole = false;
+                break 'passes;
+            }
+            let turn_here = if turns { s.turn_frames } else { 0 };
+            let facing_here = if turns { -s.lr } else { s.lr };
+            let from = s.froms[i].expect("a usable option's start");
+            r.set_hit_as(hit, &s.attacks[i]);
+            let no_doubles = cost.arcs.iter().sum::<u32>() >= FRAME_ARCS && pass.contains(&Step::Double);
+            let p = {
+                let kit = option_kit(r, s, i, ff_mode, false);
+                let steps_here: &[Step] = if no_doubles { &NO_DOUBLES } else { pass };
+                plan_steps(&kit, from, facing_here, &r.target_from(s.now), turn_here + 1, steps_here, &mut cost)
+            };
+            // The same move as a drop through the platform: taken where the jumps don't reach, or where it hits sooner.
+            let mut dropped = false;
+            let p = if s.drop_ok {
+                let pd = {
+                    let kit = option_kit(r, s, i, ff_mode, true);
+                    let from_offset = if turns { DROP_TURN + 1 } else { 1 };
+                    plan_steps(&kit, Partner::Standing { x: s.x, y: s.y }, facing_here, &r.target_from(s.now), from_offset, &[Step::Full], &mut cost)
+                };
+                let better = s.drop_only
+                    || match (lands(&pd), lands(&p)) {
+                        (Some(_), None) => true,
+                        (Some(m), Some(_)) => m >= THIN_MARGIN && pd.map_or(u32::MAX, |d| d.plan.hit_on) < p.map_or(u32::MAX, |j| j.plan.hit_on),
+                        _ => false,
+                    };
+                if better {
+                    dropped = true;
+                    pd
+                } else {
+                    p
+                }
+            } else {
+                p
+            };
+            // This move's best of both passes.
+            let best = match (lands(&so_far[i]), lands(&p)) {
+                (Some(a), Some(b)) if a >= b => so_far[i],
+                (Some(_), None) => so_far[i],
+                (None, None) if so_far[i].is_some() => so_far[i],
+                _ => p,
+            };
+            let kept = match (lands(&so_far[i]), lands(&p)) {
+                (Some(a), Some(b)) => a >= b,
+                (Some(_), None) => true,
+                (None, None) => so_far[i].is_some(),
+                _ => false,
+            };
+            if !kept {
+                so_far_drop[i] = dropped;
+                found[i] = Some(Found { pass: pass_n, dropped, no_doubles: no_doubles && !dropped });
+            }
+            so_far[i] = best;
+            if !s.choice_mode && lands(&best).map_or(false, |m| m >= THIN_MARGIN) {
+                chosen = Some((i, best.unwrap()));
+                break 'passes;
+            }
+            if first_try.is_none() {
+                first_try = Some((i, best));
+            }
+        }
+        if s.choice_mode && so_far.iter().any(|p| lands(p).map_or(false, |m| m >= THIN_MARGIN)) {
+            break 'passes;
+        }
+    }
+    // With a hit choice: every option planned, the best margin taken (`any_of` puts each chosen hit in both facings).
+    if s.choice_mode && chosen.is_none() {
+        let mut best_m = f32::MIN;
+        for (i, _) in s.usable.iter().enumerate().filter_map(|(i, u)| u.map(|u| (i, u))) {
+            if let Some(m) = lands(&so_far[i]).filter(|&m| m >= THIN_MARGIN && m > best_m) {
+                best_m = m;
+                chosen = Some((i, so_far[i].unwrap()));
+            }
+        }
+    }
+    let extra_none = extra_whole && so_far.iter().all(|p| lands(p).is_none());
+    // None landed well: the first move that landed at all, else the first move's answer.
+    if chosen.is_none() {
+        for (i, _) in s.usable.iter().enumerate().filter_map(|(i, u)| u.map(|u| (i, u))).filter(|_| !s.forced) {
+            if let Some(p) = so_far[i].filter(|p| p.miss.is_none()) {
+                chosen = Some((i, p));
+                break;
+            }
+        }
+    }
+    SearchOut { so_far, found, so_far_drop, chosen, first_try, extra_none, cost }
+}
+
+/// Plays the search's answer into the rep: the move planned with, a drop or not, and the plan with its turn and facing.
+fn apply_search(r: &mut Rep, s: &SearchIn, out: &SearchOut) -> (Option<Planned>, u32, f32) {
+    if out.extra_none {
+        r.extra_found_none = true;
+    }
+    r.drop = false;
+    match out.chosen {
+        Some((i, p)) => {
+            let (hit, turns) = s.usable[i].expect("a usable option");
+            r.set_hit_as(hit, &s.attacks[i]);
+            r.drop = s.usable.iter().position(|u| u.map(|(h, _)| h) == Some(hit)).map_or(false, |k| out.so_far_drop[k]);
+            let turn = if !turns { 0 } else if r.drop { DROP_TURN } else { s.turn_frames };
+            (Some(p), turn, if turns { -s.lr } else { s.lr })
+        }
+        None => match out.first_try {
+            Some((i, p)) => {
+                let (hit, _) = s.usable[i].expect("a usable option");
+                r.set_hit_as(hit, &s.attacks[i]);
+                let turns = s.usable.iter().flatten().find(|(h, _)| *h == hit).map_or(false, |(_, t)| *t);
+                (p, if turns { s.turn_frames } else { 0 }, if turns { -s.lr } else { s.lr })
+            }
+            None => (None, 0, s.lr),
+        },
+    }
+}
+
+// The two-calculation return (TAIGA-1-US-21, `training_mod_partner::two_calc`): the first plan's search runs during the target's
+// hitlag on the plan worker (`plan_worker`), on the flight predicted then (`tc_predict`), from a copy of the rep (`tc_send`); on the
+// plan's frame its answers are tried again on the real flight (`tc_take`).
+
+/// Whether the two-calculation return is on. Test builds turn it off with `partner/two_calc_off` on the SD card (for A/B runs).
+fn two_calc_on() -> bool {
+    #[cfg(feature = "partner_test")]
+    {
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *OFF.get_or_init(|| std::path::Path::new("sd:/ultimate/TrainingModpack/partner/two_calc_off").exists()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// A finished search from the plan worker: its job's number, what it searched with (`SearchIn`, `TcKey`), its answers, how long it
+/// took on the worker (us) and the frame it was done on.
+struct TcDone {
+    id: u64,
+    s: SearchIn,
+    key: TcKey,
+    out: SearchOut,
+    us: u32,
+    at: u32,
+}
+
+static TC_DONE: Mutex<Option<TcDone>> = Mutex::new(None);
+static TC_NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// What the rep's kit is made of besides the move (`Rep::kit_plain`, `Rep::kit_as`), and the target's values the search reads: the
+/// copy the worker searched with, against the rep on the plan's frame.
+#[derive(Clone)]
+struct TcKey {
+    jumps: Jumps,
+    short: bool,
+    double_on: u32,
+    double_back: bool,
+    fast_fall_on: u32,
+    from_air: bool,
+    floors: Vec<(f32, f32, f32)>,
+    floors_drop: Vec<(f32, f32, f32)>,
+    hop_ext: Vec<f32>,
+    short_ext: Vec<f32>,
+    drop_hop: Vec<f32>,
+    extra_found_none: bool,
+    ff_row: PartnerFastFall,
+    percent: f32,
+    weight: f32,
+    gravity: f32,
+    push_now: (f32, f32),
+    p1_x: f32,
+}
+
+impl TcKey {
+    fn of(r: &Rep) -> TcKey {
+        TcKey {
+            jumps: r.jumps,
+            short: r.short,
+            double_on: r.double_on,
+            double_back: r.double_back,
+            fast_fall_on: r.fast_fall_on,
+            from_air: r.from_air,
+            floors: r.floors.clone(),
+            floors_drop: r.floors_drop.clone(),
+            hop_ext: r.hop_ext.clone(),
+            short_ext: r.short_ext.clone(),
+            drop_hop: r.drop_hop.clone(),
+            extra_found_none: r.extra_found_none,
+            ff_row: r.ff_menu.unwrap_or_else(|| read_with(&MENU, |m| m.partner_ff_use)),
+            percent: r.target_percent,
+            weight: r.target_weight,
+            gravity: r.target_gravity,
+            push_now: r.push_now,
+            p1_x: r.p1_x,
+        }
+    }
+
+    /// Why the rep on the plan's frame isn't the copy the worker searched (None: it is). The push on the partner and where you are
+    /// may have moved a little (the trial on the real state checks the plan); the rest must be the same.
+    fn differs(&self, now: &TcKey) -> Option<&'static str> {
+        let near = |a: f32, b: f32, d: f32| (a - b).abs() <= d;
+        if (self.jumps, self.short, self.double_on, self.double_back, self.fast_fall_on, self.from_air, self.extra_found_none, self.ff_row)
+            != (now.jumps, now.short, now.double_on, now.double_back, now.fast_fall_on, now.from_air, now.extra_found_none, now.ff_row)
+        {
+            return Some("kit");
+        }
+        if self.floors != now.floors || self.floors_drop != now.floors_drop || self.hop_ext != now.hop_ext || self.short_ext != now.short_ext
+            || self.drop_hop != now.drop_hop
+        {
+            return Some("floors");
+        }
+        if (self.percent, self.weight, self.gravity) != (now.percent, now.weight, now.gravity) {
+            return Some("target");
+        }
+        if !near(self.push_now.0, now.push_now.0, 0.01) || self.push_now.1 != now.push_now.1 {
+            return Some("push");
+        }
+        if !near(self.p1_x, now.p1_x, 1.0) {
+            return Some("p1");
+        }
+        None
+    }
+}
+
+/// Why the search's inputs on the plan's frame aren't the ones the worker searched with (None: they are, near enough). The partner's
+/// place, speed and room may differ by a hair (it's held still; the trial on the real state checks the plan).
+fn search_in_differs(a: &SearchIn, b: &SearchIn) -> Option<&'static str> {
+    let near = |x: f32, y: f32, d: f32| x == y || (x - y).abs() <= d;
+    if a.now != b.now {
+        return Some("frame");
+    }
+    if a.start != b.start || a.air != b.air || a.status != b.status || a.lr != b.lr || a.turn_frames != b.turn_frames {
+        return Some("state");
+    }
+    if a.usable != b.usable {
+        return Some("options");
+    }
+    let same_move = |m: &Move, n: &Move| {
+        core::ptr::eq(m.boxes, n.boxes)
+            && core::ptr::eq(m.holds, n.holds)
+            && core::ptr::eq(m.chosen, n.chosen)
+            && (m.wanted_from, m.wanted_below, m.through, m.then_clear) == (n.wanted_from, n.wanted_below, n.through, n.then_clear)
+    };
+    let same_attacks = a.attacks.iter().zip(&b.attacks).all(|(m, n)| match (m, n) {
+        (Some(m), Some(n)) => same_move(&m.0, &n.0),
+        (None, None) => true,
+        _ => false,
+    });
+    if !same_attacks {
+        return Some("moves");
+    }
+    if (a.drop_ok, a.drop_only, a.choice_mode, a.ff_yes, a.zelda, a.forced) != (b.drop_ok, b.drop_only, b.choice_mode, b.ff_yes, b.zelda, b.forced) {
+        return Some("flags");
+    }
+    if !near(a.x, b.x, 0.05) || !near(a.y, b.y, 0.05) || !near(a.vx, b.vx, 0.01) {
+        return Some("place");
+    }
+    let same_from = |p: &Option<Partner>, q: &Option<Partner>| match (p, q) {
+        (Some(Partner::Moving { turning: t, run_room: r, .. }), Some(Partner::Moving { turning: u, run_room: s, .. })) => t == u && near(*r, *s, 1.0),
+        (None, None) => true,
+        _ => false,
+    };
+    if !a.froms.iter().zip(&b.froms).all(|(p, q)| same_from(p, q)) || !near(a.sling_room, b.sling_room, 1.0) {
+        return Some("room");
+    }
+    None
+}
+
+/// Notes what the two-calculation return did, for the drill log (`TC` lines, test builds) and the rep's `tc=`.
+fn tc_log(r: &mut Rep, now: u32, what: String) {
+    #[cfg(feature = "partner_test")]
+    rep::note(format!("TC f={now} {what}"));
+    #[cfg(not(feature = "partner_test"))]
+    let _ = now;
+    r.tc_note = what;
+}
+
+/// On contact + 2, in the target's hitlag: the flight it will take (`knockback::hitlag_flight_start`): its launch as the game holds
+/// it now, from where its slide will end (`knockback::slide_end`, from its x on contact + 1 and now), with the jostle energy it holds
+/// through the hitlag and the DI rolled for it now (`directional_influence::di_stick_at_hit`). Its hurtboxes are the fan's, from its
+/// hurtbox file (the fan's frames are on `fan_hit` + 1 + i). Not without them: its hurtboxes would come from memory once the launch
+/// is final, and the search would plan against other shapes.
+unsafe fn tc_predict(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, x1: f32, now: u32) {
+    let started = Instant::now();
+    if r.fan_shapes.is_empty() {
+        tc_log(r, now, "skip shapes".to_string());
+        r.tc_tried = true;
+        return;
+    }
+    let on_hit = flight::read_launch(boma);
+    let held = flight::held_jostle(boma);
+    let stick = crate::training::directional_influence::di_stick_at_hit(boma);
+    let hold = r.hitlag_read.max(0) as u32;
+    let x_end = slide_end(x1, on_hit.x, hold + 1);
+    let begin = hitlag_flight_start(&on_hit, x_end, stick.unwrap_or((0.0, 0.0)), held);
+    let flown = predict(&begin, PREDICT_FRAMES + 1, |from, to| flight::ground(boma, from, to));
+    if flown.frames.len() < 2 {
+        tc_log(r, now, "skip lands".to_string());
+        r.tc_tried = true;
+        return;
+    }
+    // `flown.frames[0]` is on the launch's final frame; `path[i]` on that frame + 1 + i (`Rep::path`'s convention).
+    let n = flown.frames.len() - 1;
+    let off = hold as usize + 1;
+    let mut shapes: Vec<Option<Vec<Capsule>>> = r.fan_shapes.iter().skip(off).take(n).cloned().collect();
+    shapes.resize(n, Some(Vec::new()));
+    let mut jostle: Vec<Option<[f32; 4]>> = r.fan_jostle.iter().skip(off).take(n).copied().collect();
+    jostle.resize(n, None);
+    let lf = r.fan_hit + 1 + hold;
+    r.tc_flight = Some(TcFlight {
+        lf,
+        path: flown.frames[1..].iter().map(|f| (f.x, f.y)).collect(),
+        stun: flown.frames[1..].iter().map(|f| f.hitstun_left).collect(),
+        // Landing on contact c of the flight from the hitlag's end: index c - 2 of the path from the launch's final frame + 1.
+        lands: match flown.contact {
+            Some((c, Contact::Floor)) => Some(c.saturating_sub(2)),
+            _ => None,
+        },
+        shapes,
+        jostle,
+    });
+    let held_x = held.map_or(0.0, |h| h.normal_x + h.pushed_x);
+    tc_log(r, now, format!("predicted lf={lf} di={:?} slide={:+.4} held={held_x:.4} us={}", stick, x_end - on_hit.x, us_since(started)));
+}
+
+/// In the target's hitlag, from the partner's frame: the first plan's search, sent to the plan worker on a copy of the rep with the
+/// predicted flight (`Rep::tc_snapshot`), for the frame the plan will be made on (the launch's final frame, or the reaction's gate if
+/// later). Only from standing (`Start::Ground`, still): the plan's frame must find the partner as it is now.
+#[allow(clippy::too_many_arguments)]
+unsafe fn tc_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, vy: f32, vy_was: f32, status: i32,
+                  options: [Option<(Hit, bool)>; CHOICES]) {
+    r.tc_tried = true;
+    let Some(lf) = r.tc_flight.as_ref().map(|f| f.lf) else { return };
+    if vx.abs() >= STANDING_SPEED {
+        tc_log(r, now, "skip moving".to_string());
+        return;
+    }
+    if can_start(boma, status, vy, vy_was) != Some(Start::Ground) {
+        tc_log(r, now, format!("skip status={status}"));
+        return;
+    }
+    let turn_frames = frames_to_turn(Start::Ground, status);
+    let usable = options.map(|o| o.filter(|&(_, turn)| !turn || turn_frames > 0));
+    if usable.iter().all(Option::is_none) {
+        tc_log(r, now, "skip facing".to_string());
+        return;
+    }
+    let job_frame = lf.max(r.gate().map_or(0, |g| g.saturating_sub(1))).max(r.next_try);
+    let y = PostureModule::pos_y(boma);
+    let mut snap = Box::new(r.tc_snapshot());
+    set_floors(&mut snap, boma, x, y);
+    let drop_ok = snap.jumps != Jumps::Short && snap.jumps != Jumps::Double && can_drop(boma, status, vx);
+    if drop_ok {
+        snap.drop_hop = drop_fall(boma, x, y);
+    }
+    let choice_mode = usable
+        .iter()
+        .flatten()
+        .any(|(h, _)| super::hit_choice::chosen_boxes(PARTNER_KIND.load(Relaxed), HitMove::Air(h.aerial)).is_some());
+    let ff_yes = snap.ff_menu == Some(PartnerFastFall::YES);
+    let s = search_in(&snap, boma, job_frame, Start::Ground, None, x, y, vx, lr, status, turn_frames, &usable, false, drop_ok, choice_mode, ff_yes);
+    let key = TcKey::of(&snap);
+    let id = TC_NEXT_ID.fetch_add(1, Relaxed);
+    let sent = super::plan_worker::submit(Box::new(move || {
+        let started = Instant::now();
+        let mut snap = snap;
+        let out = search_first(&mut snap, &s);
+        let us = us_since(started);
+        let at = frame_counter::ingame_frames();
+        if let Ok(mut done) = TC_DONE.lock() {
+            *done = Some(TcDone { id, s, key, out, us, at });
+        }
+    }));
+    if sent {
+        r.tc_job = Some(id);
+    }
+    let (was, prio) = super::plan_worker::priorities();
+    tc_log(r, now, format!("sent job={id} for_f={job_frame} lf={lf} ok={} prio={was}->{prio}", sent as u8));
+}
+
+/// On the plan's frame, the worker's answers, if it has them for this frame and this state and the real flight is the predicted one
+/// (`two_calc::same_flight`): each option's answer tried again on the real flight (`two_calc::decide`), as `SearchOut`. None: search
+/// here as before (not done in time, the partner or its options changed, another flight, or the answers don't hold).
+unsafe fn tc_take(r: &mut Rep, s: &SearchIn, now: u32) -> Option<SearchOut> {
+    let job = r.tc_job.take()?;
+    let started = Instant::now();
+    let done = TC_DONE.try_lock().ok().and_then(|mut d| if d.as_ref().map_or(false, |d| d.id == job) { d.take() } else { None });
+    let Some(done) = done else {
+        tc_log(r, now, format!("searched not_ready job={job}"));
+        return None;
+    };
+    let late = |r: &mut Rep, why: String| tc_log(r, now, format!("searched {why} worker_us={} done_f={}", done.us, done.at));
+    if let Some(why) = search_in_differs(&done.s, s).or_else(|| done.key.differs(&TcKey::of(r))) {
+        late(r, format!("inputs:{why}"));
+        return None;
+    }
+    let Some(fl) = r.tc_flight.as_ref() else { return None };
+    if r.launch_final != Some(fl.lf) {
+        late(r, format!("lf:{:?}", r.launch_final));
+        return None;
+    }
+    if !same_flight(&fl.path, fl.lands, &r.path, r.lands) {
+        let d = fl.path.iter().zip(&r.path).take(30).map(|(a, b)| (a.0 - b.0).abs().max((a.1 - b.1).abs())).fold(0.0f32, f32::max);
+        late(r, format!("flight:{d:.4}:lands={:?}/{:?}", fl.lands, r.lands));
+        return None;
+    }
+    let shapes_same = fl.shapes.iter().zip(&r.shapes).take(30).all(|(a, b)| a == b) as u8;
+    let mut cost = NO_COST;
+    let decision = {
+        let passes = search_passes(s.ff_yes, r.kit_plain().fast_fall);
+        let kits: Vec<Option<Kit<'_>>> = (0..CHOICES)
+            .map(|i| match (done.out.found[i], s.usable[i]) {
+                (Some(f), Some(_)) => passes.get(f.pass).map(|&(_, ff)| option_kit(r, s, i, ff, f.dropped)),
+                _ => None,
+            })
+            .collect();
+        let stored: Vec<Stored> = (0..CHOICES)
+            .map(|i| {
+                let (p, f, kit) = (done.out.so_far[i]?, done.out.found[i]?, kits[i].as_ref()?);
+                let (_, turns) = s.usable[i]?;
+                let facing = if turns { -s.lr } else { s.lr };
+                let made = if f.dropped {
+                    Made { kit, from: Partner::Standing { x: s.x, y: s.y }, facing, earliest: if turns { DROP_TURN + 1 } else { 1 }, steps: &[Step::Full] }
+                } else {
+                    let steps: &[Step] = if f.no_doubles { &NO_DOUBLES } else { passes[f.pass].0 };
+                    Made { kit, from: s.froms[i]?, facing, earliest: (if turns { s.turn_frames } else { 0 }) + 1, steps }
+                };
+                Some((p, made))
+            })
+            .collect();
+        decide(done.out.chosen.map(|(i, _)| i), &stored, &r.target_from(now), s.choice_mode, &mut cost)
+    };
+    let took = us_since(started);
+    let what = |kind: &str| format!("{kind} worker_us={} done_f={} trial_us={took} shapes_same={shapes_same}", done.us, done.at);
+    let out = match decision {
+        Decision::Use(i, p) => {
+            tc_log(r, now, what(if done.out.chosen.is_some() { "used" } else { "used_after_no_plan" }));
+            SearchOut { chosen: Some((i, p)), extra_none: false, cost, ..done.out }
+        }
+        Decision::NoPlan => {
+            tc_log(r, now, what("no_plan_kept"));
+            SearchOut { chosen: None, cost, ..done.out }
+        }
+        Decision::Search => {
+            tc_log(r, now, what("searched retry_failed"));
+            return None;
+        }
+    };
+    Some(out)
 }
 
 /// Stops its AI while the return waits, if that can help, so what it's doing runs out and nothing new starts. Once it's been let go,
