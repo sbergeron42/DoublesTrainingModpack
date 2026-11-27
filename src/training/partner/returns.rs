@@ -3286,12 +3286,16 @@ fn search_in_differs(a: &SearchIn, b: &SearchIn) -> Option<&'static str> {
     if !near(a.x, b.x, 0.05) || !near(a.y, b.y, 0.05) || !near(a.vx, b.vx, 0.01) {
         return Some("place");
     }
+    // Room to run: more on the plan's frame than the worker had could allow a plan it couldn't find; less only rules out some of
+    // its own, which the trial on the real state catches, and keeps its "no plan" true (the room behind shrinks as P1 walks up
+    // during the hitlag: Switch 1, 2026-11-27, 4 of 20 jobs thrown away when both ways counted).
+    let room_ok = |worker: f32, real: f32| real <= worker || real - worker <= 1.0;
     let same_from = |p: &Option<Partner>, q: &Option<Partner>| match (p, q) {
-        (Some(Partner::Moving { turning: t, run_room: r, .. }), Some(Partner::Moving { turning: u, run_room: s, .. })) => t == u && near(*r, *s, 1.0),
+        (Some(Partner::Moving { turning: t, run_room: r, .. }), Some(Partner::Moving { turning: u, run_room: s, .. })) => t == u && room_ok(*r, *s),
         (None, None) => true,
         _ => false,
     };
-    if !a.froms.iter().zip(&b.froms).all(|(p, q)| same_from(p, q)) || !near(a.sling_room, b.sling_room, 1.0) {
+    if !a.froms.iter().zip(&b.froms).all(|(p, q)| same_from(p, q)) || !room_ok(a.sling_room, b.sling_room) {
         return Some("room");
     }
     None
