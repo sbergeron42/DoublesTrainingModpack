@@ -86,7 +86,12 @@ Settings are saved to `sd:/ultimate/TrainingModpack/training_modpack_dubs.conf`.
 # Compatibility/Limitations
 
 - **Tested on Smash Ultimate 13.0.5.**
-- Not yet able to co-exist with Jugeeya's Ultimate Training Modpack. WIP.
+- **Works alongside jugeeya's Ultimate Training Modpack v7.1.1** on Smash 13.0.5 (tested on a Switch, 2026-11-27). Keep both
+  `libdubs_training_modpack.nro` and `libtraining_modpack.nro` in the plugins folder: this mod runs in Team Training,
+  jugeeya's runs in normal Training and everywhere else. Each menu opens only in its own mode (both use B + D-pad Up).
+  Only that pairing is tested: on another Smash version the two can't be used together (Smash closes at boot), and
+  other jugeeya versions are untested. Don't rename either plugin file: this mod must load first, by name. Each boot writes
+  `sd:/ultimate/TrainingModpack/coexist.log`; send it with bug reports.
 - Some features haven't been tested/scaled to 4 players, like character items.
 - Experimental/doubles-native features TBD (open to feedback!)
 
