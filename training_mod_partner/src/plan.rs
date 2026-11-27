@@ -1504,8 +1504,12 @@ pub const REV_FRAMES: usize = 64;
 /// `SP_REV_FRAMES`).
 pub const REV_HOLD: u32 = 8;
 /// A turnaround press's stick (`GroundPlan::tpress`): this far against the facing with the special, short of the side special
-/// (the turnaround trial sp8, TAIGA-1-US-27).
-pub const TURN_PRESS_X: i32 = 32;
+/// (the turnaround trials sp8 and sp8b, TAIGA-1-US-27: the neutral special turned on its frame 1 at 40 to 76, not at 32 or less;
+/// 88 and more was the side special; on 7 of 12 fighters, the others' neutral specials never turn this way).
+pub const TURN_PRESS_X: i8 = 52;
+/// A neutral special comes out of a dash from about the dash's frame 8 (the trial sp8b: pressed on its frame 8, 12 and 16 it came
+/// out; on frame 4, the dash went on, for all 12 fighters tried, as story 11's sp3 found).
+pub const SPECIAL_N_DASH_FROM: u32 = 8;
 
 /// A reversed special's measured path (the sp3 capture, TAIGA-1-US-7, 2026-11-26): `dx[k - 1]` is how far along the facing it had
 /// before the press the partner is on the special's frame k, from where it was the frame before frame 1; `vin` the speed it came in
@@ -2189,7 +2193,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
             for press in 2..=GROUND_MAX_HOLD {
                 let Some(&f) = path.get(press as usize + 2) else { break };
                 let rp = match path[press as usize].state {
-                    Ground::Dash { .. } if r.d.n > 0 => r.d,
+                    Ground::Dash { n, .. } if r.d.n > 0 && n >= SPECIAL_N_DASH_FROM => r.d,
                     Ground::Run if r.r.n > 0 => r.r,
                     _ => continue,
                 };

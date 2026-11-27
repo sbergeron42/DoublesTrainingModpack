@@ -417,9 +417,9 @@ const KIT_GM_ITEMS: [u32; 21] = [
 ];
 // KIT_GROUND's cycle: the attacks, then the ground movement.
 // The walk first (each fighter's walk table, hurtfiles/gm_walk.py), then its attacks, so a short capture of the cast has them.
-const KIT_GROUND_CYCLE: [u32; 260] = [
-    // The turnaround trial first (TAIGA-1-US-27).
-    548, 549, 550, 551, 552, 553, 554, 555, 556, 557, 558, 559, 560, 561, 562, 563,
+const KIT_GROUND_CYCLE: [u32; 250] = [
+    // The turnaround and wavebounce capture first (TAIGA-1-US-27, KIT_TURN_TRIAL).
+    549, 554, 558, 559, 561, 562,
     // The run items first (the run recapture, sp4: SP_RUN_PRESS 22).
     KIT_SP_BR_N, KIT_SP_BR_S, KIT_SP_BR_HI, KIT_SP_BR_LW, KIT_SP_R_N, KIT_SP_R_S, KIT_SP_R_HI, KIT_SP_R_LW,
     KIT_SP_BG_N, KIT_SP_BG_S, KIT_SP_BG_HI, KIT_SP_BG_LW, KIT_SP_BD_N, KIT_SP_BD_S, KIT_SP_BD_HI, KIT_SP_BD_LW,
@@ -798,24 +798,19 @@ const SP_REV_FRAMES: u32 = 8;
 // SP_RUN_PRESS frames of running; the special pressed with the stick `back` (0..127) against the facing; `pre` frames of the
 // stick fully back before the press (the stick then neutral on the press, unless `back`); after the press, `after` -1 holds the
 // stick fully back SP_REV_FRAMES frames, 1 fully forward (a wavebounce: the turnaround, then a B-reverse back), 0 lets it go.
+// The first trial (sp8, Mario): standing, 40 and more turned the special on its frame 1, 32 and less didn't; 1-3 frames of the
+// stick back first made a dash back; on the dash's frame 4 no special came out; out of a run 32 didn't turn it. The second trial
+// (sp8b): where the side special starts, the wavebounce at 52, later dash frames (start 3: frame 8, 4: frame 12, 5: frame 16) and
+// the run at 40 to 76. 40 to 76 turned it (88 and more: the side special); out of a dash it came out from frame 8 (12, 16 too);
+// the wavebounce turned it on frames 1-3 and back on 4, its momentum turned back. The cast capture (sp9): the plan's presses, 52.
 const SP_TURN_AT: u32 = 6;
-const KIT_TURN_TRIAL: [(u32, &str, u8, i32, u32, i32); 16] = [
-    (548, "ta_n_16", 0, 16, 0, 0),
-    (549, "ta_n_24", 0, 24, 0, 0),
-    (550, "ta_n_32", 0, 32, 0, 0),
-    (551, "ta_n_40", 0, 40, 0, 0),
-    (552, "ta_n_52", 0, 52, 0, 0),
-    (553, "ta_n_64", 0, 64, 0, 0),
-    (554, "ta_n_pre1", 0, 0, 1, 0),
-    (555, "ta_n_pre2", 0, 0, 2, 0),
-    (556, "ta_n_pre3", 0, 0, 3, 0),
-    (557, "ta_n_32w", 0, 32, 0, 1),
-    (558, "td_n_32", 1, 32, 0, 0),
-    (559, "td_n_32w", 1, 32, 0, 1),
-    (560, "tr_n_32", 2, 32, 0, 0),
-    (561, "tr_n_32w", 2, 32, 0, 1),
-    (562, "tr_n_pre1", 2, 0, 1, 0),
-    (563, "td_n_pre1", 1, 0, 1, 0),
+const KIT_TURN_TRIAL: [(u32, &str, u8, i32, u32, i32); 6] = [
+    (549, "ta_n_52", 0, 52, 0, 0),
+    (554, "ta_n_52w", 0, 52, 0, 1),
+    (558, "td8_n_52", 3, 52, 0, 0),
+    (559, "td8_n_52w", 3, 52, 0, 1),
+    (561, "tr_n_52", 2, 52, 0, 0),
+    (562, "tr_n_52w", 2, 52, 0, 1),
 ];
 fn turn_trial(scenario: u32) -> Option<(&'static str, u8, i32, u32, i32)> {
     KIT_TURN_TRIAL.iter().find(|t| t.0 == scenario).map(|t| (t.1, t.2, t.3, t.4, t.5))
@@ -1741,7 +1736,14 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
         _ if turn_trial(scenario).is_some() && f >= KIT_SPECIAL_RUN_FRAMES => None,
         _ if turn_trial(scenario).is_some() => {
             let (_, start, bx, pre, after) = turn_trial(scenario).unwrap_or(("", 0, 0, 0, 0));
-            let at = match start { 0 => SP_TURN_AT, 1 => KIT_PRESS_AT + SP_DASH_PRESS - 1, _ => KIT_PRESS_AT + SP_RUN_PRESS };
+            let at = match start {
+                0 => SP_TURN_AT,
+                1 => KIT_PRESS_AT + SP_DASH_PRESS - 1,
+                3 => KIT_PRESS_AT + 7,
+                4 => KIT_PRESS_AT + 11,
+                5 => KIT_PRESS_AT + 15,
+                _ => KIT_PRESS_AT + SP_RUN_PRESS,
+            };
             let bx = bx * -lr;
             Some(if start > 0 && f >= KIT_PRESS_AT && f + pre < at {
                 (inputs_xy(NEUTRAL, forward, 0), None)
