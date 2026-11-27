@@ -418,11 +418,13 @@ const KIT_GM_ITEMS: [u32; 21] = [
 // KIT_GROUND's cycle: the attacks, then the ground movement.
 // The walk first (each fighter's walk table, hurtfiles/gm_walk.py), then its attacks, so a short capture of the cast has them.
 const KIT_GROUND_CYCLE: [u32; 244] = [
-    // The run items first (the run recapture, sp4: SP_RUN_PRESS 22).
+    // The standing and reversed standing specials first (the projectile capture, sp7: PROJ_CLEAR_ITEMS), then the run items
+    // (the run recapture, sp4: SP_RUN_PRESS 22).
+    KIT_SP_G_N, KIT_SP_G_S, KIT_SP_G_HI, KIT_SP_G_LW, KIT_SP_BG_N, KIT_SP_BG_S, KIT_SP_BG_HI, KIT_SP_BG_LW,
     KIT_SP_BR_N, KIT_SP_BR_S, KIT_SP_BR_HI, KIT_SP_BR_LW, KIT_SP_R_N, KIT_SP_R_S, KIT_SP_R_HI, KIT_SP_R_LW,
-    KIT_SP_BG_N, KIT_SP_BG_S, KIT_SP_BG_HI, KIT_SP_BG_LW, KIT_SP_BD_N, KIT_SP_BD_S, KIT_SP_BD_HI, KIT_SP_BD_LW,
+    KIT_SP_BD_N, KIT_SP_BD_S, KIT_SP_BD_HI, KIT_SP_BD_LW,
     KIT_SP_D_N, KIT_SP_D_S, KIT_SP_D_HI, KIT_SP_D_LW,
-    KIT_SP_G_N, KIT_SP_G_S, KIT_SP_G_HI, KIT_SP_G_LW, KIT_SP_A_N, KIT_SP_A_S, KIT_SP_A_HI, KIT_SP_A_LW,
+    KIT_SP_A_N, KIT_SP_A_S, KIT_SP_A_HI, KIT_SP_A_LW,
     KIT_GM_JC_STAND, KIT_GM_DD_SRT_UTILT_2, KIT_GM_DD_SRT_DTILT_2, KIT_GM_DD_SRT_FTILT_2, KIT_GM_DD_SRT_FTILT_1, KIT_GM_DD_SRT_UTILT_1, KIT_GM_DD_SRT_JC_FWD, KIT_GM_DD_SRT_PG_1, KIT_GM_DD_SRT_PG_3, KIT_GM_PG_RUN_TURN_0, KIT_GM_PG_RUN_TURN_1, KIT_GM_PG_RUN_TURN_2, KIT_GM_PG_RUN_TURN_3, KIT_GM_DD_RUN108_PIVOT, KIT_GM_DD_RUN108_TURN_PIVOT, KIT_GM_DD_BB_3, KIT_GM_DD_BB_5, KIT_GM_DD_BB_6, KIT_GM_DD_BB_10, KIT_GM_DD_BB_12, KIT_GM_DD_BB_14, KIT_GM_DD_BB_15, KIT_GM_DD_BB_17, KIT_GM_DD_BB_18, KIT_GM_DD_BTROT_10, KIT_GM_DD_BTROT_12, KIT_GM_DD_BTROT_14, KIT_GM_DD_BTROT_15, KIT_GM_DD_BTROT_17, KIT_GM_DD_BACK_3, KIT_GM_DD_BACK_5, KIT_GM_DD_BACK_6, KIT_GM_DD_BACK_7, KIT_GM_DD_BACK_8, KIT_GM_DD_BACK_10, KIT_GM_DD_BACK_12, KIT_GM_DD_BACK_13, KIT_GM_DD_BACK_14, KIT_GM_DD_BACK_15, KIT_GM_DD_BACK_16, KIT_GM_DD_BACK_18, KIT_GM_DD_BACK_22, KIT_GM_DD_TROT_6, KIT_GM_DD_TROT_10, KIT_GM_DD_TROT_12, KIT_GM_DD_TROT_13, KIT_GM_DD_TROT_14, KIT_GM_DD_TROT_15, KIT_GM_DD_TROT_16, KIT_GM_DD_TROT_18, KIT_GM_DD_TROT_24, KIT_GM_DD_TROT2_15, KIT_GM_DD_HOLD_127, KIT_GM_DD_HOLD_120, KIT_GM_DD_HOLD_114, KIT_GM_DD_HOLD_110, KIT_GM_DD_HOLD_108, KIT_GM_DD_FLICK_HOLD_110, KIT_GM_DD_TROT_HOLD_110_15,
     KIT_GM_PG_TURN_1, KIT_GM_PG_TURN_2, KIT_GM_PG_TURN_3, KIT_GM_PG_TURN_4, KIT_GM_PG_TURN_5, KIT_GM_PG_TURN_6, KIT_GM_PG_TURN_NEUTRAL_8, KIT_GM_PG_DASH_FLICK_0, KIT_GM_PG_DASH_FLICK_1, KIT_GM_PG_DASH_FLICK_2, KIT_GM_PG_DASH_FLICK_3, KIT_GM_PG_DBACK_1, KIT_GM_PG_DBACK_2, KIT_GM_PG_DBACK_3, KIT_GM_PG_DBACK_4, KIT_GM_PG_RUN_TURN_0, KIT_GM_PG_RUN_TURN_1, KIT_GM_PG_RUN_TURN_2, KIT_GM_PG_RUN_TURN_3, KIT_GM_PG_WALK_GRAB, KIT_GM_PG_WALK_GRAB_NEUTRAL, KIT_GM_JC_STAND_A, KIT_GM_JC_DASH_3, KIT_GM_JC_DASH_3_BACK, KIT_GM_JC_DASH_3_UPBACK, KIT_GM_JC_DBACK_1, KIT_GM_JC_DBACK_1_FWD, KIT_GM_JC_RUN_BACK, KIT_GM_JC_RUN_BACK_FWD, KIT_GM_JC_DASH_3_LATE, KIT_GM_JC_DBACK_1_NEUTRAL,
     KIT_GM_JC_RUN_FLICK_FWD, KIT_GM_JC_RUN_HOLD_FWD, KIT_GM_JC_RUN_TURN_FWD, KIT_GM_JC_DBACK_6_FWD, KIT_GM_JC_DBACK_6_BACK, KIT_GM_JC_DBACK_6_HOLD_FWD, KIT_GM_JC_WALK_BACK_FWD,
@@ -791,6 +793,12 @@ const KIT_REVERSE_SPECIAL_ITEMS: [u32; 12] = [
     KIT_SP_BR_S, KIT_SP_BR_HI, KIT_SP_BR_LW,
 ];
 const SP_REV_FRAMES: u32 = 8;
+// The projectile capture (TAIGA-1-US-28, sp7): the standing and reversed standing specials with the other fighters intangible
+// (their entries' bits in CLEARED while it lasts), so a projectile's boxes are logged over its whole flight.
+const PROJ_CLEAR_ITEMS: [u32; 8] =
+    [KIT_SP_G_N, KIT_SP_G_S, KIT_SP_G_HI, KIT_SP_G_LW, KIT_SP_BG_N, KIT_SP_BG_S, KIT_SP_BG_HI, KIT_SP_BG_LW];
+const NUM_OTHERS_MAX: i32 = 8;
+static CLEARED: AtomicU32 = AtomicU32::new(0);
 const SP_RUN_ITEMS: [u32; 8] =
     [KIT_SP_R_N, KIT_SP_R_S, KIT_SP_R_HI, KIT_SP_R_LW, KIT_SP_BR_N, KIT_SP_BR_S, KIT_SP_BR_HI, KIT_SP_BR_LW];
 const SP_RUN_BACK: f32 = 35.0;
@@ -3841,6 +3849,18 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     let running = RUNNING.load(Relaxed);
     if running && entry != ENTRY {
         line(format!("O f={} entry={} x={:.4} y={:.4} status={}", frame, entry, x, y, status));
+    }
+    // Projectiles fly their whole path in the projectile captures (TAIGA-1-US-28): the other fighters are intangible for the
+    // standing items, so a fireball isn't stopped by the target or P1 it passes. Back to normal once after.
+    if entry != ENTRY && (0..NUM_OTHERS_MAX).contains(&entry) {
+        let scenario = if LOOPING.load(Relaxed) { LOOP_SCENARIO.load(Relaxed) } else { SCENARIO.load(Relaxed) };
+        let bit = 1u32 << entry;
+        if running && PROJ_CLEAR_ITEMS.contains(&scenario) {
+            HitModule::set_whole(module_accessor, app::HitStatus(*HIT_STATUS_XLU), 0);
+            CLEARED.fetch_or(bit, Relaxed);
+        } else if CLEARED.fetch_and(!bit, Relaxed) & bit != 0 {
+            HitModule::set_whole(module_accessor, app::HitStatus(*HIT_STATUS_NORMAL), 0);
+        }
     }
     if entry != ENTRY || !partner::owns(ENTRY) || !running {
         return;

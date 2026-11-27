@@ -31,6 +31,8 @@ static LAST_FRAME: [AtomicU32; NUM_ENTRIES] = [AtomicU32::new(0), AtomicU32::new
 // article any more (its blast, once the fireball that made it is gone).
 static LAST_ARTICLE_OBJECT: AtomicU32 = AtomicU32::new(0);
 const WEAPON_SLOTS: u32 = 0x100;
+// Weapons' battle object ids: category 1 in the top nibble (Din's Fire's fireball 0x102a0000).
+const WEAPON_BASE: u32 = 0x1000_0000;
 
 /// The game writes 16 bytes of the position, so it gets one of its own vectors (see `vector`).
 unsafe fn world(boma: &mut BattleObjectModuleAccessor, node: u64, x: f32, y: f32, z: f32, flag: bool) -> Vector3f {
@@ -284,18 +286,18 @@ pub unsafe fn on_fighter_hook(boma: &mut BattleObjectModuleAccessor) {
     grab_lines(boma, frame, entry);
     hit_lines(boma, frame, entry, None);
     article_lines(boma, frame, entry, 0, 1);
-    nearby_weapon_lines(frame, entry);
+    nearby_weapon_lines(frame, entry, boma.battle_object_id);
 }
 
-/// Weapons in the other slots of the partner's last article's id range, other than that article: an `A` line each (article 900 and
-/// its object id), then its hitboxes.
-unsafe fn nearby_weapon_lines(frame: u32, entry: i32) {
+/// Weapons in the other slots of the partner's last article's id range (before any article is seen, the weapon range
+/// `WEAPON_BASE`), other than that article, founded by the partner: an `A` line each (article 900 and its object id), then its
+/// hitboxes. A weapon shot loose on the frame it's made (Mario's Fireball, TAIGA-1-US-28) is never one of the partner's
+/// articles at a frame's end, so the range can't wait for one: the sp1 capture logged no Fireball at all.
+unsafe fn nearby_weapon_lines(frame: u32, entry: i32, partner: u32) {
     let last = LAST_ARTICLE_OBJECT.load(Relaxed);
-    if last == 0 {
-        return;
-    }
+    let base = if last == 0 { WEAPON_BASE } else { last & 0xff00_0000 };
     for slot in 0..WEAPON_SLOTS {
-        let object = (last & 0xff00_0000) | (slot << 16);
+        let object = base | (slot << 16);
         if object == last {
             continue;
         }
@@ -310,6 +312,10 @@ unsafe fn nearby_weapon_lines(frame: u32, entry: i32) {
             continue;
         }
         let held = &mut *held;
+        // Another fighter's weapon (the target's or P1's) shares the range.
+        if WorkModule::get_int(held, *WEAPON_INSTANCE_WORK_ID_INT_ACTIVATE_FOUNDER_ID) as u32 != partner {
+            continue;
+        }
         rep::note(format!(
             "A f={} e={} article=900 obj={:#x} kind={} s={} x={:.4} y={:.4} lr={} scale={:.4} motion={:#x} mf={:.2}",
             frame,

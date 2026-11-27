@@ -1486,6 +1486,19 @@ pub struct GroundMotion {
     /// into the run's turnaround starts its catch_turn motion on frame j + 1 (PC lane dd5, the four fighters: Mario's box on the
     /// grab's frame 10, 9, 8, 7 for j = 0 to 3, Donkey Kong's 12 to 9). 0 for the rest.
     pub skip: u32,
+    /// A projectile special (`gdetach`, TAIGA-1-US-28): from this attack frame on its boxes are a projectile's, out on its own from
+    /// where the partner was on that frame, so they stay there however the partner slides on (out of a dash or a run). 0: the boxes
+    /// are the partner's own and move with it.
+    pub detach: u32,
+}
+
+impl GroundMotion {
+    /// Where boxes out on attack frame `n` are measured from, given the partner's place on each attack frame (`ground_attack_path`):
+    /// the partner's place then, or, for a projectile's boxes (`detach`), its place on the frame the projectile left it.
+    pub fn box_origin(&self, pos: &[(f32, f32)], n: u32) -> (f32, f32) {
+        let k = if self.detach > 0 && n >= self.detach { self.detach } else { n };
+        pos[(k as usize).max(1).min(pos.len()) - 1]
+    }
 }
 
 /// An up or down smash's start brakes this many times the ground brake (Mario's up smash out of a dash: 1.658, 1.454, 1.25, his
@@ -1846,7 +1859,7 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
             return;
         }
         let at = |n: u32| {
-            let (px, up) = pos[(n as usize - 1).min(pos.len() - 1)];
+            let (px, up) = mm.box_origin(&pos, n);
             (px, y + up)
         };
         let trial = |t: &Target| attack_at(kit, &boxes, p.lr, 1, applied + 1, 1, t, &bounds, &[], at);

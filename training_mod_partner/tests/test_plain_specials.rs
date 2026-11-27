@@ -27,11 +27,12 @@ fn target(path: &[(f32, f32)]) -> Target<'_> {
 #[test]
 fn the_built_in_kits_plan_their_plain_specials() {
     // Kirby's Hammer Flip, Fox's Reflector; since TAIGA-1-US-7 the movement specials too: Fox's Fire Fox and Mario's Super Jump
-    // Punch. Mario's Cape only holds (set knockback) and Peach's parasol rise is left out (Daisy's twin missed every planned rep).
+    // Punch; since TAIGA-1-US-28 Mario's Fireball (a projectile) and Cape (its set knockback launches: `gfixed`). Peach's parasol
+    // rise is left out (Daisy's twin missed every planned rep).
     for (kind, specials) in [
         (6, &[GroundMove::SpecialS][..]),
         (7, &[GroundMove::SpecialLw, GroundMove::SpecialHi][..]),
-        (0, &[GroundMove::SpecialHi][..]),
+        (0, &[GroundMove::SpecialN, GroundMove::SpecialS, GroundMove::SpecialHi][..]),
     ] {
         let k = kit_of(kind);
         for &special in specials {
@@ -73,8 +74,8 @@ fn foxs_reflector_plans_against_a_target_in_reach() {
         }
     }
     assert!(hit_one);
-    // Mario's ground plan never picks his Cape: no hit of it to plan.
-    assert_eq!(kit_of(0).ground_hits_of(GroundMove::SpecialS).count(), 0);
+    // Mario's Cape: a hit to plan since TAIGA-1-US-28 (its set knockback launches, `gfixed`).
+    assert!(kit_of(0).ground_hits_of(GroundMove::SpecialS).count() > 0);
 }
 
 /// The cast's SD kits with the specials' lines (`.lab/dtm/US-6/lane/kit`): which specials each plans.
