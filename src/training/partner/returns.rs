@@ -646,6 +646,8 @@ struct TcFlight {
     lands: Option<usize>,
     shapes: Vec<Option<Vec<Capsule>>>,
     jostle: Vec<Option<[f32; 4]>>,
+    /// In an air damage status: in the air from the launch, so out of the partner's room to run then (`run_room`).
+    airborne: bool,
 }
 
 impl Rep {
@@ -3385,6 +3387,9 @@ unsafe fn tc_predict(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, x1: f32
         },
         shapes,
         jostle,
+        airborne: [*FIGHTER_STATUS_KIND_DAMAGE_AIR, *FIGHTER_STATUS_KIND_DAMAGE_FLY, *FIGHTER_STATUS_KIND_DAMAGE_FLY_ROLL,
+                   *FIGHTER_STATUS_KIND_DAMAGE_FLY_METEOR]
+            .contains(&StatusModule::status_kind(boma)),
     });
     let held_x = held.map_or(0.0, |h| h.normal_x + h.pushed_x);
     let motion = fly.map_or(String::new(), |m| format!(" motion={:#x} start={} rate={:.5} lr={}", m.motion, m.start, m.rate, m.lr));
@@ -3427,7 +3432,18 @@ unsafe fn tc_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
         .flatten()
         .any(|(h, _)| super::hit_choice::chosen_boxes(PARTNER_KIND.load(Relaxed), HitMove::Air(h.aerial)).is_some());
     let ff_yes = snap.ff_menu == Some(PartnerFastFall::YES);
-    let s = search_in(&snap, boma, job_frame, Start::Ground, None, x, y, vx, lr, status, turn_frames, &usable, false, drop_ok, choice_mode, ff_yes);
+    let mut s = search_in(&snap, boma, job_frame, Start::Ground, None, x, y, vx, lr, status, turn_frames, &usable, false, drop_ok, choice_mode,
+                          ff_yes);
+    // The room to run counts grounded fighters ahead: the target is one now, in its hitlag, but in the air on the plan's frame (Switch
+    // 1, 2026-11-27: 4 of 20 jobs thrown away for it). Worked out as the plan's frame will see it.
+    if let Some(t) = r.target.filter(|_| r.tc_flight.as_ref().map_or(false, |f| f.airborne)) {
+        for (i, u) in usable.iter().enumerate() {
+            if let (Some((_, turns)), Some(Partner::Moving { run_room: room, .. })) = (u, s.froms[i].as_mut()) {
+                *room = run_room_skipping(r.partner, Some(t), x, if *turns { -lr } else { lr }, status);
+            }
+        }
+        s.sling_room = run_room_skipping(r.partner, Some(t), x, -lr, status);
+    }
     let key = TcKey::of(&snap);
     let id = TC_NEXT_ID.fetch_add(1, Relaxed);
     let sent = super::plan_worker::submit(Box::new(move || {
@@ -3444,7 +3460,8 @@ unsafe fn tc_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
         r.tc_job = Some(id);
     }
     let (was, prio) = super::plan_worker::priorities();
-    tc_log(r, now, format!("sent job={id} for_f={job_frame} lf={lf} ok={} prio={was}->{prio}", sent as u8));
+    let (mask, core) = super::plan_worker::cores();
+    tc_log(r, now, format!("sent job={id} for_f={job_frame} lf={lf} ok={} prio={was}->{prio} cores={mask:#x} last_core={core}", sent as u8));
 }
 
 /// On the plan's frame, the worker's answers, if it has them for this frame and this state and the real flight is the predicted one
@@ -4152,12 +4169,17 @@ fn wanted(hit: &Hit) -> String {
 
 /// How far it can run along `facing` from here: none unless it's standing, and short of any other fighter on the ground.
 unsafe fn run_room(partner: i32, x: f32, facing: f32, status: i32) -> f32 {
+    run_room_skipping(partner, None, x, facing, status)
+}
+
+/// `run_room` leaving out one more fighter (`skip`, an entry id): one on the ground now that won't be on the frame planned for.
+unsafe fn run_room_skipping(partner: i32, skip: Option<i32>, x: f32, facing: f32, status: i32) -> f32 {
     if status != *FIGHTER_STATUS_KIND_WAIT {
         return 0.0;
     }
     let mut room = f32::MAX;
     for (entry, fighter) in [FighterId::Player, FighterId::CPU, FighterId::CPU2, FighterId::CPU3].into_iter().enumerate() {
-        if entry as i32 == partner || !save_states::entry_is_active(entry as i32) {
+        if entry as i32 == partner || Some(entry as i32) == skip || !save_states::entry_is_active(entry as i32) {
             continue;
         }
         let Some(other) = try_get_module_accessor(*fighter) else { continue };
