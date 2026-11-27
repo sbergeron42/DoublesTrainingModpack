@@ -2148,7 +2148,10 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
     let attackers = WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_SUCCEED_ATTACKER_ENTRY_ID);
     // Olimar's forward, back, up and down airs hit with the lead Pikmin, an article of his: its hit is credited to his entry too.
     let pikmin_air = r.special.is_none() && PARTNER_KIND.load(Relaxed) == *FIGHTER_KIND_PIKMIN && r.chosen.aerial != Aerial::Nair;
-    let weapon = pikmin_air || matches!(r.special, Some(Special::Phantom) | Some(Special::DinsFire));
+    // A ground special that throws a projectile (`gdetach`, TAIGA-1-US-28): its hit is the projectile's, credited to her entry. The
+    // PC lane's first run (us28a, 2026-11-27) had Mario's Fireball land on the target in all 5 planned reps, counted in none.
+    let projectile = r.ground_hit.map_or(false, |h| partner_kit().ground_motion(h.mv).detach > 0);
+    let weapon = pikmin_air || projectile || matches!(r.special, Some(Special::Phantom) | Some(Special::DinsFire));
     let by_partner = partner_hit || (weapon && (0..8).contains(&r.partner) && attackers & (1 << r.partner) != 0);
     if rose && r.attack_frame.is_some() {
         r.hit_attackers = attackers;
