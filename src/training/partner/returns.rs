@@ -3246,9 +3246,7 @@ impl TcKey {
         if !near(self.push_now.0, now.push_now.0, 0.01) || self.push_now.1 != now.push_now.1 {
             return Some("push");
         }
-        if !near(self.p1_x, now.p1_x, 1.0) {
-            return Some("p1");
-        }
+        // Where you are (`p1_x`) is checked against the flight on the plan's frame (`tc_take`): only your side of it counts.
         None
     }
 }
@@ -3493,6 +3491,17 @@ unsafe fn tc_take(r: &mut Rep, s: &SearchIn, now: u32) -> Option<SearchOut> {
         let d = fl.path.iter().zip(&r.path).take(30).map(|(a, b)| (a.0 - b.0).abs().max((a.1 - b.1).abs())).fold(0.0f32, f32::max);
         late(r, format!("flight:{d:.4}:lands={:?}/{:?}", fl.lands, r.lands));
         return None;
+    }
+    // Where you are enters a plan only as your side of the target (`Target::you_x`, by its sign against the target's x: `Sends::Away`).
+    // You may move in the hitlag (after a smash you step on: Switch 1, 2026-11-27, about 2.5) as long as no point of the flight is
+    // between where you were and where you are, with 1 to spare.
+    let (was, at) = (done.key.p1_x, r.p1_x);
+    if was != at {
+        let (lo, hi) = (was.min(at) - 1.0, was.max(at) + 1.0);
+        if fl.path.iter().chain(&r.path).any(|&(tx, _)| lo <= tx && tx <= hi) {
+            late(r, format!("p1_side:{was:.2}->{at:.2}"));
+            return None;
+        }
     }
     let shapes_same = shapes_close(&fl.shapes, &r.shapes);
     let mut cost = NO_COST;
