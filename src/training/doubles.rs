@@ -1494,6 +1494,19 @@ pub fn is_team_mode() -> bool {
     TEAM_MODE.load(Ordering::Relaxed)
 }
 
+/// Team/Solo changed. With jugeeya's plugin on the SD card, Team Training is ours and the rest his: route the shared
+/// hooks (TAIGA-1-US-30). Leaving Team, forget the controllers our input hook saved, because it stops running and they
+/// would go stale: the Team toggle then reads the controllers itself (poll_css_team_toggle).
+fn store_team_mode(team: bool) {
+    TEAM_MODE.store(team, Ordering::Relaxed);
+    crate::common::coexist::set_ours(team);
+    if !team && crate::common::coexist::is_active() {
+        for ptr in CONTROLLER_PTRS.iter() {
+            ptr.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Whether two entries are on the same team (team mode only; their team colors).
 pub fn are_teammates(a: i32, b: i32) -> bool {
     is_team_mode()
@@ -1685,7 +1698,7 @@ unsafe fn css_toggle_team_mode() {
 unsafe fn css_toggle_team_mode_with(team_slots: u32) {
     {
         let new_val = !TEAM_MODE.load(Ordering::Relaxed);
-        TEAM_MODE.store(new_val, Ordering::Relaxed);
+        store_team_mode(new_val);
         let scene = CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
         let orig_addr = PANEL_LAYOUT_ORIG_FN.load(Ordering::Relaxed);
         if scene != 0 && orig_addr != 0 {
@@ -4613,7 +4626,7 @@ pub unsafe fn btn_rule_handler_hook(scene_obj: *mut u8) -> u64 {
     let result = call_original!(scene_obj);
     if result == 1 {
         let new_val = !TEAM_MODE.load(Ordering::Relaxed);
-        TEAM_MODE.store(new_val, Ordering::Relaxed);
+        store_team_mode(new_val);
         invalidate_hit_teams();
         DEFERRED_TEAM_BATTLE.store(new_val as i32, Ordering::Relaxed);
         debug_log(&format!("btn_rule toggle: team_mode = {}", new_val));

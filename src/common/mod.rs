@@ -18,6 +18,8 @@ pub mod dialog;
 pub mod events;
 pub mod http_fetch;
 pub mod kits_bundle;
+pub mod coexist;
+mod coexist_sites;
 pub mod hook_stub;
 pub mod input;
 pub mod io_worker;

@@ -64,6 +64,13 @@ pub unsafe fn handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u64) 
         .to_str()
         .unwrap_or("");
     let root_pane = &mut *(*layout).root_pane;
+    if let Some(his) = crate::common::coexist::draw_other() {
+        // jugeeya's plugin is installed and this isn't Team Training (TAIGA-1-US-30): keep only the Team/Solo toggle on
+        // the character select, and give the frame to his draw hook (it runs the game's own draw after his).
+        crate::training::doubles::css_btn_rule_draw(root_pane, layout_name);
+        let his: extern "C" fn(*mut Layout, u64, u64) = core::mem::transmute(his);
+        return his(layout, draw_info, cmd_buffer);
+    }
     pane_cache::set_active(is_training_mode() && is_ready_go());
 
     // Set HUD to invisible if HUD is toggled off (team mode only)
@@ -185,7 +192,8 @@ unsafe fn training_menu_closed(root: *const Pane) -> bool {
 
 #[skyline::hook(offset = *OFFSET_LAYOUT_ANIMATE)]
 pub unsafe fn handle_layout_animate(layout: *mut Layout, step: f32) {
-    if !is_training_mode_raw() {
+    crate::common::coexist::ensure_routed();
+    if !is_training_mode_raw() || crate::common::coexist::steps_aside() {
         return original!()(layout, step);
     }
     let name = core::ffi::CStr::from_ptr((*layout).layout_name as *const _).to_bytes();

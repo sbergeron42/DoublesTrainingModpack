@@ -32,11 +32,21 @@ fn nro_main(nro: &NroInfo<'_>) {
     }
 
     if nro.name == "common" {
+        // jugeeya's plugin hooks the same three functions (TAIGA-1-US-30, coexist.rs).
+        coexist::common_before_ours(&[
+            ("L2CFighterCommon_sub_guard_cont", smash::lua2cpp::L2CFighterCommon_sub_guard_cont as usize),
+            (
+                "L2CFighterCommon_FighterStatusDamage__correctDamageVectorCommon",
+                smash::lua2cpp::L2CFighterCommon_FighterStatusDamage__correctDamageVectorCommon as usize,
+            ),
+            ("L2CFighterBase_change_status", smash::lua2cpp::L2CFighterBase_change_status as usize),
+        ]);
         skyline::install_hooks!(
             training::shield::handle_sub_guard_cont,
             training::directional_influence::handle_correct_damage_vector_common,
             training::tech::handle_change_status,
         );
+        coexist::common_after_ours();
     }
 }
 
@@ -70,6 +80,8 @@ pub fn main() {
 
     info!("Initialized.");
     info!("{}", crate::common::build_stamp::DTM_BUILD_STAMP);
+    // jugeeya's Training Modpack on the same SD card: check the shared sites before any of our hooks go in.
+    coexist::begin();
 
     notification("Training Modpack".to_string(), "Welcome!".to_string(), 60);
 
@@ -77,6 +89,8 @@ pub fn main() {
     hazard_manager::hazard_manager();
     training::training_mods();
     nro::add_hook(nro_main).expect("Did not find nro_hook plugin!");
+    // All of our hooks are in: give the shared sites back to the game's clean code for jugeeya's plugin.
+    coexist::after_our_hooks();
 
     fs::create_dir_all(TRAINING_MODPACK_ROOT)
         .expect("Could not create Training Modpack root folder!");
