@@ -25,7 +25,7 @@ fn the_built_in_kits_read_their_ground_moves() {
             let has = k.ground_boxes.iter().any(|b| b.mv == g);
             let grab = matches!(g, GroundMove::Grab | GroundMove::DashGrab | GroundMove::PivotGrab);
             // Plain specials (TAIGA-1-US-6), like the grabs, only where the kit has their lines.
-            let special = g.kind() == training_mod_partner::plan::GroundKind::Special;
+            let special = matches!(g.kind(), training_mod_partner::plan::GroundKind::Special | training_mod_partner::plan::GroundKind::SpecialRun);
             assert!(k.ground_planned(g) == ((g.angle() == 0 && !grab && !special) || has), "{} {}: {:?} {:?}", k.name, g.name(), k.ground_check, k.ground_moves);
         }
         // Mario's and Kirby's forward tilts angle (Fox's and Peach's don't).
@@ -312,7 +312,7 @@ fn a_jump_canceled_up_smash_slides_as_foxs_capture() {
     let hit = fox.ground_hits_of(GroundMove::Usmash).next().unwrap();
     let k = fox.kit(fox.ground_attack(hit), &ZELDA_KIT);
     assert!((k.ground_brake - 0.115).abs() < 1e-4, "{}", k.ground_brake);
-    let m = GroundMotion { kind: GroundKind::UpSmash, moves: false, start: 2, start_brake: 2.0, lead: 0, reverses: false, first_step: 0.0, skip: 0 };
+    let m = GroundMotion { kind: GroundKind::UpSmash, moves: false, start: 2, start_brake: 2.0, lead: 0, reverses: false, first_step: 0.0, skip: 0, carry: None, rev: None, rev_on: None };
     let (x1, v1, mm) = jc_slide(&k, &m, 0.0, 2.09, 1.0, true);
     assert!((v1 - 1.630).abs() < 0.002 && (x1 - (1.975 + 1.860 + 1.630)).abs() < 0.005, "{x1} {v1}");
     assert_eq!((mm.start, mm.start_brake), (1, 2.0));
@@ -422,4 +422,30 @@ fn the_turnaround_starts_from_the_runs_next_speed() {
             assert!((g - w).abs() < 0.004, "{got:?} against {want:?}");
         }
     }
+}
+
+#[test]
+fn a_reversed_special_moves_along_its_path_and_hits_behind() {
+    // TAIGA-1-US-7 (the user, 2026-11-26: "teach the planner how to B Reverse"): Mario's up special reversed from standing, facing
+    // back (his built-in kit has no side special boxes).
+    let k = kit_of(0);
+    let hit = *k.ground_hits_of(GroundMove::SpecialHi).last().unwrap();
+    let kit = k.kit(k.ground_attack(&hit), &ZELDA_KIT);
+    let m = k.ground_motion(GroundMove::SpecialHi);
+    // The path: its -1, -2 along the facing it had (right) take it left, facing left.
+    let mut p = RevPath { n: 3, ..RevPath::NONE };
+    p.dx[..3].copy_from_slice(&[0.0, -1.0, -2.0]);
+    let xs: Vec<f32> = ground_attack_path(&kit, &GroundMotion { rev_on: Some(p), ..m }, -1.0, 10.0, 0.0, 4).iter().map(|q| q.0).collect();
+    assert_eq!(xs, vec![10.0, 9.0, 8.0, 8.0]);
+    // A target just behind, facing left asked for, no room behind him at all: nothing without the reversed special (a standing turn
+    // isn't planned for specials); with it (standing still, as Mario's Cape is: sp3b), a reversed plan where he stands, whose first
+    // box (frame 3) is on the target behind him: on frame 4. (Mario's up special is a multi-hit whose launch is its frame 17 box, so
+    // touching with the first ones is `WrongHitbox`.)
+    let behind = hovering(6.0, 8.0);
+    let still = training_mod_partner::plan::Kit { lead_dashes: false, ..kit };
+    let plan = |m: &GroundMotion| plan_ground(&still, m, 10.0, 0.0, 1.0, (200.0, 0.0), (200.0, 0.0), Some(-1.0), &target(&behind), 1);
+    assert!(plan(&m).map_or(true, |p| !p.plan.brev && p.plan.lr == -1.0 || p.plan.lr == 1.0), "{:?}", plan(&m));
+    let rev = RevSpecial { turn: 1, g: RevPath { n: 1, ..RevPath::NONE }, d: RevPath::NONE, r: RevPath::NONE };
+    let p = plan(&GroundMotion { rev: Some(rev), ..m }).unwrap();
+    assert!(p.plan.brev && p.plan.turns && p.plan.lr == -1.0 && !p.plan.dash && p.plan.hit_on == 4, "{p:?}");
 }

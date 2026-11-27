@@ -26,16 +26,22 @@ fn target(path: &[(f32, f32)]) -> Target<'_> {
 
 #[test]
 fn the_built_in_kits_plan_their_plain_specials() {
-    // Kirby's Hammer Flip, Fox's Reflector. Mario's Cape only holds (set knockback) and none of Peach's is plain: none planned.
-    for (kind, special) in [(6, GroundMove::SpecialS), (7, GroundMove::SpecialLw)] {
+    // Kirby's Hammer Flip, Fox's Reflector; since TAIGA-1-US-7 the movement specials too: Fox's Fire Fox and Mario's Super Jump
+    // Punch. Mario's Cape only holds (set knockback) and Peach's parasol rise is left out (Daisy's twin missed every planned rep).
+    for (kind, specials) in [
+        (6, &[GroundMove::SpecialS][..]),
+        (7, &[GroundMove::SpecialLw, GroundMove::SpecialHi][..]),
+        (0, &[GroundMove::SpecialHi][..]),
+    ] {
         let k = kit_of(kind);
-        assert!(k.ground_planned(special), "{} {}", k.name, special.name());
-        assert!(k.ground_hits_of(special).count() > 0, "{} {}", k.name, special.name());
+        for &special in specials {
+            assert!(k.ground_hits_of(special).count() > 0, "{} {}", k.name, special.name());
+        }
         for g in [GroundMove::SpecialN, GroundMove::SpecialS, GroundMove::SpecialHi, GroundMove::SpecialLw] {
-            assert_eq!(k.ground_planned(g), g == special, "{} {}", k.name, g.name());
+            assert_eq!(k.ground_planned(g), specials.contains(&g), "{} {}", k.name, g.name());
         }
     }
-    for kind in [0, 13] {
+    for kind in [13] {
         let k = kit_of(kind);
         assert!(![GroundMove::SpecialN, GroundMove::SpecialS, GroundMove::SpecialHi, GroundMove::SpecialLw].iter().any(|g| k.ground_planned(*g)), "{}", k.name);
     }

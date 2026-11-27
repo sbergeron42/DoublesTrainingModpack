@@ -417,7 +417,11 @@ const KIT_GM_ITEMS: [u32; 21] = [
 ];
 // KIT_GROUND's cycle: the attacks, then the ground movement.
 // The walk first (each fighter's walk table, hurtfiles/gm_walk.py), then its attacks, so a short capture of the cast has them.
-const KIT_GROUND_CYCLE: [u32; 224] = [
+const KIT_GROUND_CYCLE: [u32; 244] = [
+    // The run items first (the run recapture, sp4: SP_RUN_PRESS 22).
+    KIT_SP_BR_N, KIT_SP_BR_S, KIT_SP_BR_HI, KIT_SP_BR_LW, KIT_SP_R_N, KIT_SP_R_S, KIT_SP_R_HI, KIT_SP_R_LW,
+    KIT_SP_BG_N, KIT_SP_BG_S, KIT_SP_BG_HI, KIT_SP_BG_LW, KIT_SP_BD_N, KIT_SP_BD_S, KIT_SP_BD_HI, KIT_SP_BD_LW,
+    KIT_SP_D_N, KIT_SP_D_S, KIT_SP_D_HI, KIT_SP_D_LW,
     KIT_SP_G_N, KIT_SP_G_S, KIT_SP_G_HI, KIT_SP_G_LW, KIT_SP_A_N, KIT_SP_A_S, KIT_SP_A_HI, KIT_SP_A_LW,
     KIT_GM_JC_STAND, KIT_GM_DD_SRT_UTILT_2, KIT_GM_DD_SRT_DTILT_2, KIT_GM_DD_SRT_FTILT_2, KIT_GM_DD_SRT_FTILT_1, KIT_GM_DD_SRT_UTILT_1, KIT_GM_DD_SRT_JC_FWD, KIT_GM_DD_SRT_PG_1, KIT_GM_DD_SRT_PG_3, KIT_GM_PG_RUN_TURN_0, KIT_GM_PG_RUN_TURN_1, KIT_GM_PG_RUN_TURN_2, KIT_GM_PG_RUN_TURN_3, KIT_GM_DD_RUN108_PIVOT, KIT_GM_DD_RUN108_TURN_PIVOT, KIT_GM_DD_BB_3, KIT_GM_DD_BB_5, KIT_GM_DD_BB_6, KIT_GM_DD_BB_10, KIT_GM_DD_BB_12, KIT_GM_DD_BB_14, KIT_GM_DD_BB_15, KIT_GM_DD_BB_17, KIT_GM_DD_BB_18, KIT_GM_DD_BTROT_10, KIT_GM_DD_BTROT_12, KIT_GM_DD_BTROT_14, KIT_GM_DD_BTROT_15, KIT_GM_DD_BTROT_17, KIT_GM_DD_BACK_3, KIT_GM_DD_BACK_5, KIT_GM_DD_BACK_6, KIT_GM_DD_BACK_7, KIT_GM_DD_BACK_8, KIT_GM_DD_BACK_10, KIT_GM_DD_BACK_12, KIT_GM_DD_BACK_13, KIT_GM_DD_BACK_14, KIT_GM_DD_BACK_15, KIT_GM_DD_BACK_16, KIT_GM_DD_BACK_18, KIT_GM_DD_BACK_22, KIT_GM_DD_TROT_6, KIT_GM_DD_TROT_10, KIT_GM_DD_TROT_12, KIT_GM_DD_TROT_13, KIT_GM_DD_TROT_14, KIT_GM_DD_TROT_15, KIT_GM_DD_TROT_16, KIT_GM_DD_TROT_18, KIT_GM_DD_TROT_24, KIT_GM_DD_TROT2_15, KIT_GM_DD_HOLD_127, KIT_GM_DD_HOLD_120, KIT_GM_DD_HOLD_114, KIT_GM_DD_HOLD_110, KIT_GM_DD_HOLD_108, KIT_GM_DD_FLICK_HOLD_110, KIT_GM_DD_TROT_HOLD_110_15,
     KIT_GM_PG_TURN_1, KIT_GM_PG_TURN_2, KIT_GM_PG_TURN_3, KIT_GM_PG_TURN_4, KIT_GM_PG_TURN_5, KIT_GM_PG_TURN_6, KIT_GM_PG_TURN_NEUTRAL_8, KIT_GM_PG_DASH_FLICK_0, KIT_GM_PG_DASH_FLICK_1, KIT_GM_PG_DASH_FLICK_2, KIT_GM_PG_DASH_FLICK_3, KIT_GM_PG_DBACK_1, KIT_GM_PG_DBACK_2, KIT_GM_PG_DBACK_3, KIT_GM_PG_DBACK_4, KIT_GM_PG_RUN_TURN_0, KIT_GM_PG_RUN_TURN_1, KIT_GM_PG_RUN_TURN_2, KIT_GM_PG_RUN_TURN_3, KIT_GM_PG_WALK_GRAB, KIT_GM_PG_WALK_GRAB_NEUTRAL, KIT_GM_JC_STAND_A, KIT_GM_JC_DASH_3, KIT_GM_JC_DASH_3_BACK, KIT_GM_JC_DASH_3_UPBACK, KIT_GM_JC_DBACK_1, KIT_GM_JC_DBACK_1_FWD, KIT_GM_JC_RUN_BACK, KIT_GM_JC_RUN_BACK_FWD, KIT_GM_JC_DASH_3_LATE, KIT_GM_JC_DBACK_1_NEUTRAL,
@@ -748,6 +752,51 @@ const KIT_SP_A_N: u32 = 524;
 const KIT_SP_A_S: u32 = 525;
 const KIT_SP_A_HI: u32 = 526;
 const KIT_SP_A_LW: u32 = 527;
+// The specials out of a dash and a run (TAIGA-1-US-7, 2026-11-25, the user: the planner never uses a special out of a dash or a
+// run): each special pressed with its stick on the dash's frame SP_DASH_PRESS (the stick forward from KIT_PRESS_AT), and after
+// SP_RUN_PRESS frames of the stick held forward (a run), then the stick let go. They open KIT_GROUND_CYCLE.
+const KIT_SP_D_N: u32 = 528;
+const KIT_SP_D_S: u32 = 529;
+const KIT_SP_D_HI: u32 = 530;
+const KIT_SP_D_LW: u32 = 531;
+const KIT_SP_R_N: u32 = 532;
+const KIT_SP_R_S: u32 = 533;
+const KIT_SP_R_HI: u32 = 534;
+const KIT_SP_R_LW: u32 = 535;
+const KIT_MOVING_SPECIAL_ITEMS: [u32; 8] = [KIT_SP_D_N, KIT_SP_D_S, KIT_SP_D_HI, KIT_SP_D_LW, KIT_SP_R_N, KIT_SP_R_S, KIT_SP_R_HI, KIT_SP_R_LW];
+const SP_DASH_PRESS: u32 = 4;
+// 22, not 30: after 30 frames the runner reached the target standing at x=70 and pushed it (86 of the cast's reversed-special run
+// captures and most neutral and down specials' carried speed, sp2/sp3), spoiling the measured paths. A run by frame 22 still
+// (status 4 from the dash's frame ~11).
+const SP_RUN_PRESS: u32 = 22;
+// B-reversed specials (TAIGA-1-US-7, second reopen, 2026-11-26, the user: "teach the planner how to B Reverse"): each special
+// pressed as in the items above, from standing (bg), on the dash's frame SP_DASH_PRESS (bd) and after SP_RUN_PRESS frames of
+// running (br), then the stick held back for SP_REV_FRAMES frames from the frame after the press (a flick on the first two
+// frames turned none of Captain Falcon's or Ryu's ground specials: trial sp3-186d3fff). The side special is pressed with the stick
+// back, the up special on the back diagonal, the down special down and a little back. They open KIT_GROUND_CYCLE.
+const KIT_SP_BG_N: u32 = 536;
+const KIT_SP_BG_S: u32 = 537;
+const KIT_SP_BG_HI: u32 = 538;
+const KIT_SP_BG_LW: u32 = 539;
+const KIT_SP_BD_N: u32 = 540;
+const KIT_SP_BD_S: u32 = 541;
+const KIT_SP_BD_HI: u32 = 542;
+const KIT_SP_BD_LW: u32 = 543;
+const KIT_SP_BR_N: u32 = 544;
+const KIT_SP_BR_S: u32 = 545;
+const KIT_SP_BR_HI: u32 = 546;
+const KIT_SP_BR_LW: u32 = 547;
+const KIT_REVERSE_SPECIAL_ITEMS: [u32; 12] = [
+    KIT_SP_BG_N, KIT_SP_BG_S, KIT_SP_BG_HI, KIT_SP_BG_LW, KIT_SP_BD_N, KIT_SP_BD_S, KIT_SP_BD_HI, KIT_SP_BD_LW, KIT_SP_BR_N,
+    KIT_SP_BR_S, KIT_SP_BR_HI, KIT_SP_BR_LW,
+];
+const SP_REV_FRAMES: u32 = 8;
+const SP_RUN_ITEMS: [u32; 8] =
+    [KIT_SP_R_N, KIT_SP_R_S, KIT_SP_R_HI, KIT_SP_R_LW, KIT_SP_BR_N, KIT_SP_BR_S, KIT_SP_BR_HI, KIT_SP_BR_LW];
+const SP_RUN_BACK: f32 = 35.0;
+const SP_REV_STAND_ITEMS: [u32; 8] =
+    [KIT_SP_BG_N, KIT_SP_BG_S, KIT_SP_BG_HI, KIT_SP_BG_LW, KIT_SP_BD_N, KIT_SP_BD_S, KIT_SP_BD_HI, KIT_SP_BD_LW];
+const SP_REV_FORWARD: f32 = 30.0;
 const KIT_PLAIN_SPECIAL_ITEMS: [u32; 8] =
     [KIT_SP_G_N, KIT_SP_G_S, KIT_SP_G_HI, KIT_SP_G_LW, KIT_SP_A_N, KIT_SP_A_S, KIT_SP_A_HI, KIT_SP_A_LW];
 // The stick on a diagonal (127 / sqrt 2), and half way.
@@ -1658,6 +1707,45 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
                 (inputs_xy(base, sx, sy), None)
             } else {
                 (inputs(base, 0), None)
+            })
+        }
+        _ if KIT_REVERSE_SPECIAL_ITEMS.contains(&scenario) && f >= KIT_SPECIAL_RUN_FRAMES => None,
+        _ if KIT_REVERSE_SPECIAL_ITEMS.contains(&scenario) => {
+            let i = KIT_REVERSE_SPECIAL_ITEMS.iter().position(|&s| s == scenario).unwrap_or(0) as u32;
+            let at = KIT_PRESS_AT + match i / 4 { 0 => 0, 1 => SP_DASH_PRESS - 1, _ => SP_RUN_PRESS };
+            let (sx, sy) = match i % 4 {
+                1 => (back, 0),
+                2 => (back * DIAG / STICK, DIAG),
+                // The back diagonal down read as the side special (trial sp3b): steeper.
+                3 => (back * 45 / STICK, -STICK),
+                _ => (0, 0),
+            };
+            Some(if i >= 4 && f >= KIT_PRESS_AT && f < at {
+                (inputs_xy(NEUTRAL, forward, 0), None)
+            } else if f == at {
+                (inputs_xy(SPECIAL, sx, sy), None)
+            } else if f > at && f <= at + SP_REV_FRAMES {
+                (inputs_xy(NEUTRAL, back, 0), None)
+            } else {
+                (inputs(NEUTRAL, 0), None)
+            })
+        }
+        _ if KIT_MOVING_SPECIAL_ITEMS.contains(&scenario) && f >= KIT_SPECIAL_RUN_FRAMES => None,
+        _ if KIT_MOVING_SPECIAL_ITEMS.contains(&scenario) => {
+            let run = scenario >= KIT_SP_R_N;
+            let at = KIT_PRESS_AT + if run { SP_RUN_PRESS } else { SP_DASH_PRESS - 1 };
+            let (sx, sy) = match scenario {
+                KIT_SP_D_S | KIT_SP_R_S => (forward, 0),
+                KIT_SP_D_HI | KIT_SP_R_HI => (0, STICK),
+                KIT_SP_D_LW | KIT_SP_R_LW => (0, -STICK),
+                _ => (0, 0),
+            };
+            Some(if f >= KIT_PRESS_AT && f < at {
+                (inputs_xy(NEUTRAL, forward, 0), None)
+            } else if f == at {
+                (inputs_xy(SPECIAL, sx, sy), None)
+            } else {
+                (inputs(NEUTRAL, 0), None)
             })
         }
         _ if KIT_PLAIN_SPECIAL_ITEMS.contains(&scenario) && f >= KIT_SPECIAL_RUN_FRAMES => None,
@@ -3453,6 +3541,26 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
                             KIT_SP_A_S => "sp_a_s",
                             KIT_SP_A_HI => "sp_a_hi",
                             KIT_SP_A_LW => "sp_a_lw",
+                            KIT_SP_D_N => "sp_d_n",
+                            KIT_SP_D_S => "sp_d_s",
+                            KIT_SP_D_HI => "sp_d_hi",
+                            KIT_SP_D_LW => "sp_d_lw",
+                            KIT_SP_R_N => "sp_r_n",
+                            KIT_SP_R_S => "sp_r_s",
+                            KIT_SP_R_HI => "sp_r_hi",
+                            KIT_SP_R_LW => "sp_r_lw",
+                            KIT_SP_BG_N => "sp_bg_n",
+                            KIT_SP_BG_S => "sp_bg_s",
+                            KIT_SP_BG_HI => "sp_bg_hi",
+                            KIT_SP_BG_LW => "sp_bg_lw",
+                            KIT_SP_BD_N => "sp_bd_n",
+                            KIT_SP_BD_S => "sp_bd_s",
+                            KIT_SP_BD_HI => "sp_bd_hi",
+                            KIT_SP_BD_LW => "sp_bd_lw",
+                            KIT_SP_BR_N => "sp_br_n",
+                            KIT_SP_BR_S => "sp_br_s",
+                            KIT_SP_BR_HI => "sp_br_hi",
+                            KIT_SP_BR_LW => "sp_br_lw",
                             KIT_JAB => "jab",
                             KIT_FTILT => "ftilt",
                             KIT_UTILT => "utilt",
@@ -3751,6 +3859,22 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
             RUN_LR.load(Relaxed),
             jump_hold()
         ));
+    }
+    // The run items start SP_RUN_BACK units further from the target (sp5): pressed 22 frames into the run, the fast runners
+    // (Falcon, Fox, Little Mac, Sonic, ZSS, Sheik) were still within ~8 of it, and long specials (Ganondorf's, Ridley's) reached it.
+    if f == 0 && SP_RUN_ITEMS.contains(&scenario) {
+        let pos = *PostureModule::pos(module_accessor);
+        let x = pos.x - SP_RUN_BACK * RUN_LR.load(Relaxed) as f32;
+        PostureModule::set_pos(module_accessor, &Vector3f { x, y: pos.y, z: pos.z });
+        rep::note(format!("RB f={} x={:.2} from={:.2}", frame, x, pos.x));
+    }
+    // The reversed standing and dash items start SP_REV_FORWARD units nearer the target (sp6): the long reversed specials (Raptor
+    // Boost, Sonic's side special, ~70 units back) reached P1 behind on frames 35-60, before their last boxes.
+    if f == 0 && SP_REV_STAND_ITEMS.contains(&scenario) {
+        let pos = *PostureModule::pos(module_accessor);
+        let x = pos.x + SP_REV_FORWARD * RUN_LR.load(Relaxed) as f32;
+        PostureModule::set_pos(module_accessor, &Vector3f { x, y: pos.y, z: pos.z });
+        rep::note(format!("RF f={} x={:.2} from={:.2}", frame, x, pos.x));
     }
     if KIT_PLAT_ITEMS.contains(&scenario) {
         static LEFT: Mutex<Option<(f32, f32, f32)>> = Mutex::new(None);
