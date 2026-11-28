@@ -1049,7 +1049,28 @@ struct ArcKey {
 /// The most arcs one share keeps (each is its path, about 50 frames): past it, arcs are built as before.
 const ARC_SHARE_MAX: usize = 4096;
 
-static ARC_SHARE: std::sync::Mutex<Option<ArcCache>> = std::sync::Mutex::new(None);
+/// One cache for each plan that may run at once (the game thread, the plan worker, the search helpers: TAIGA-1-US-42). A plan takes
+/// a free one: first one already holding arcs, else an empty slot gets a new cache. Any cache gives the same arcs, so which one a
+/// plan gets changes only how many it builds.
+const SHARE_SLOTS: usize = 4;
+
+#[derive(Default)]
+enum Slot {
+    #[default]
+    Empty,
+    /// Taken by a plan, with the take's number (`gen`): only that take puts it back.
+    Out,
+    Held(ArcCache),
+}
+
+#[derive(Default)]
+struct SlotState {
+    gen: u32,
+    slot: Slot,
+}
+
+static ARC_SHARE: [std::sync::Mutex<SlotState>; SHARE_SLOTS] =
+    [const { std::sync::Mutex::new(SlotState { gen: 0, slot: Slot::Empty }) }; SHARE_SLOTS];
 /// The live `ArcShare`'s number (0: none), and the last one given.
 static SHARE_LIVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static SHARE_LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1072,42 +1093,83 @@ impl ArcShare {
         {
             *SHARE_OWNER.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::thread::current().id());
         }
-        if let Ok(mut s) = ARC_SHARE.try_lock() {
-            *s = Some(ArcCache { share: n, ..ArcCache::default() });
-            SHARE_LIVE.store(n, SeqCst);
+        for (i, slot) in ARC_SHARE.iter().enumerate() {
+            if let Ok(mut s) = slot.try_lock() {
+                s.gen = s.gen.wrapping_add(1);
+                s.slot = if i == 0 { Slot::Held(ArcCache { share: n, ..ArcCache::default() }) } else { Slot::Empty };
+            }
         }
+        SHARE_LIVE.store(n, SeqCst);
         ArcShare(())
     }
 
-    /// [arcs taken from the share, arcs built, reach maps taken, reach maps made] so far.
+    /// [arcs taken from the share, arcs built, reach maps taken, reach maps made] so far, over the caches not out with a plan.
     pub fn stats(&self) -> [u32; 4] {
-        ARC_SHARE.try_lock().ok().and_then(|s| s.as_ref().map(|c| [c.hits, c.misses, c.map_hits, c.map_misses])).unwrap_or([0; 4])
+        let mut t = [0u32; 4];
+        for slot in &ARC_SHARE {
+            if let Ok(s) = slot.try_lock() {
+                if let Slot::Held(c) = &s.slot {
+                    for (a, b) in t.iter_mut().zip([c.hits, c.misses, c.map_hits, c.map_misses]) {
+                        *a += b;
+                    }
+                }
+            }
+        }
+        t
     }
 }
 
 impl Drop for ArcShare {
     fn drop(&mut self) {
-        // A cache still out (another thread's plan) or left in place (the lock busy) is dropped by the next plan to take it.
+        // A cache still out (another thread's plan) is dropped when that plan ends (`TakenShare`).
         SHARE_LIVE.store(0, std::sync::atomic::Ordering::SeqCst);
-        if let Ok(mut s) = ARC_SHARE.try_lock() {
-            *s = None;
-        }
-    }
-}
-
-/// The share taken for one plan, put back when it ends (any return) if its `ArcShare` still lasts.
-struct TakenShare(Option<ArcCache>);
-
-impl Drop for TakenShare {
-    fn drop(&mut self) {
-        if let Some(c) = self.0.take() {
-            if let Ok(mut s) = ARC_SHARE.try_lock() {
-                if s.is_none() && c.share == SHARE_LIVE.load(std::sync::atomic::Ordering::SeqCst) {
-                    *s = Some(c);
+        for slot in &ARC_SHARE {
+            if let Ok(mut s) = slot.try_lock() {
+                if !matches!(s.slot, Slot::Out) {
+                    s.slot = Slot::Empty;
                 }
             }
         }
     }
+}
+
+/// The share taken for one plan (its slot and take number), put back when it ends (any return) if its `ArcShare` still lasts.
+struct TakenShare(Option<ArcCache>, usize, u32);
+
+impl Drop for TakenShare {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.take() {
+            if let Ok(mut s) = ARC_SHARE[self.1].lock() {
+                if matches!(s.slot, Slot::Out) && s.gen == self.2 {
+                    s.slot = if c.share == SHARE_LIVE.load(std::sync::atomic::Ordering::SeqCst) { Slot::Held(c) } else { Slot::Empty };
+                }
+            }
+        }
+    }
+}
+
+/// A cache for one plan: a free one holding the live share's arcs, else a new one in an empty slot (None: every slot is out).
+fn take_slot(live: u32) -> Option<TakenShare> {
+    for want_held in [true, false] {
+        for (i, slot) in ARC_SHARE.iter().enumerate() {
+            let Ok(mut s) = slot.try_lock() else { continue };
+            let held_live = matches!(&s.slot, Slot::Held(c) if c.share == live);
+            if matches!(&s.slot, Slot::Held(c) if c.share != live) {
+                s.slot = Slot::Empty; // left over from a share that ended
+            }
+            if want_held && !held_live || !want_held && !matches!(s.slot, Slot::Empty) {
+                continue;
+            }
+            s.gen = s.gen.wrapping_add(1);
+            let gen = s.gen;
+            let c = match core::mem::replace(&mut s.slot, Slot::Out) {
+                Slot::Held(c) => c,
+                _ => ArcCache { share: live, ..ArcCache::default() },
+            };
+            return Some(TakenShare(Some(c), i, gen));
+        }
+    }
+    None
 }
 
 /// Every number of the kit that `arc`, `add_double_along`, `land_on` and the heights they're given (`with_double`,
@@ -1176,12 +1238,14 @@ fn share_target(share: &mut TakenShare, target: &Target, bounds: &[Option<Bound>
 fn take_share(kit: &Kit) -> (TakenShare, Option<u16>) {
     #[cfg(test)]
     if *SHARE_OWNER.lock().unwrap_or_else(|e| e.into_inner()) != Some(std::thread::current().id()) {
-        return (TakenShare(None), None);
+        return (TakenShare(None, 0, 0), None);
     }
-    let Some(mut c) = ARC_SHARE.try_lock().ok().and_then(|mut s| s.take()) else { return (TakenShare(None), None) };
-    if c.share != SHARE_LIVE.load(std::sync::atomic::Ordering::SeqCst) {
-        return (TakenShare(None), None); // left over from a share that ended: dropped here
+    let live = SHARE_LIVE.load(std::sync::atomic::Ordering::SeqCst);
+    if live == 0 {
+        return (TakenShare(None, 0, 0), None);
     }
+    let Some(mut taken) = take_slot(live) else { return (TakenShare(None, 0, 0), None) };
+    let c = taken.0.as_mut().expect("a taken slot holds its cache");
     let bits = motion_bits(kit);
     let motion = match c.motions.iter().position(|m| *m == bits) {
         Some(i) => Some(i as u16),
@@ -1191,7 +1255,7 @@ fn take_share(kit: &Kit) -> (TakenShare, Option<u16>) {
         }
         None => None,
     };
-    (TakenShare(Some(c)), motion)
+    (taken, motion)
 }
 
 /// `arc`, `add_double_along` and `land_on` for one try (the path into `path`, and where it lands), or the same taken from the share.
@@ -3488,6 +3552,23 @@ pub struct Cost {
 }
 
 impl Cost {
+    /// Adds another cost's counts and times (one plan's, made apart: TAIGA-1-US-42's helpers).
+    pub fn add(&mut self, o: &Cost) {
+        for i in 0..4 {
+            self.us[i] += o.us[i];
+            self.arcs[i] += o.arcs[i];
+            self.trials[i] += o.trials[i];
+            self.skipped[i] += o.skipped[i];
+            self.checks[i] += o.checks[i];
+            self.part_ticks[i] += o.part_ticks[i];
+        }
+        for i in 0..3 {
+            self.attack_ticks[i] += o.attack_ticks[i];
+        }
+        self.setup_us += o.setup_us;
+        self.calls += o.calls;
+    }
+
     /// `part_ticks` in microseconds.
     pub fn part_us(&self) -> [u32; 4] {
         self.part_ticks.map(|t| (t as f64 / TICKS_PER_US) as u32)

@@ -31,6 +31,7 @@ pub mod core_probe;
 pub mod feeder;
 pub mod hurt;
 pub mod hit_choice;
+pub mod plan_pool;
 pub mod plan_worker;
 pub mod predict;
 pub mod rep;

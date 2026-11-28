@@ -1346,6 +1346,151 @@ unsafe fn prepos_pick(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, option
 #[allow(clippy::too_many_arguments)]
 fn prepos_pick_with(rr: &mut Rep, options: &[(Hit, bool)], made: &[MoveMade], cands: &[PreCand], y: f32, target: &Target, platform: Option<(f32, f32)>,
                     pick: &PickIn, cost: &mut Cost) -> PickOut {
+    let mode = *PAR_MODE;
+    if mode == PAR_OFF || rr.drop {
+        return prepos_pick_run(rr, options, made, cands, y, target, platform, pick, cost, None);
+    }
+    let timer = Instant::now();
+    let memo = pick_memo(rr, options, made, cands, y, target, platform, pick);
+    let memo_us = us_since(timer);
+    if mode == PAR_LIVE {
+        return prepos_pick_run(rr, options, made, cands, y, target, platform, pick, cost, Some(&memo));
+    }
+    // Shadow: the search with the plans made ahead, on a copy, then as it was; the answers and work compared.
+    let (mut copy, mut copy_cost) = (rr.clone(), *cost);
+    let timer = Instant::now();
+    let par = prepos_pick_run(&mut copy, options, made, cands, y, target, platform, pick, &mut copy_cost, Some(&memo));
+    let par_us = us_since(timer);
+    let timer = Instant::now();
+    let seq = prepos_pick_run(rr, options, made, cands, y, target, platform, pick, cost, None);
+    let seq_us = us_since(timer);
+    let same = format!("{par:?}") == format!("{seq:?}") && work_of(&copy_cost) == work_of(cost) && copy.drop_hop == rr.drop_hop;
+    par_log(format!("PS pick same={} tasks={} seq_us={seq_us} memo_us={memo_us} replay_us={par_us} helped={}", same as u8, memo.plain.len() + memo.drop.len(),
+                    super::plan_pool::stats().1));
+    seq
+}
+
+/// TAIGA-1-US-42: a search's plans made ahead on the helper threads (`plan_pool`), each a task of its own, and then taken by the
+/// search in its own order instead of planning there. Planning reads only its inputs (the kit, where it starts, the flight), so the
+/// search makes the same plans in the same order, adds the same work and gives the same answer. Test builds:
+/// `partner/parallel.txt` says off, shadow (both ways each search, compared in `PS` lines) or live; other builds: off.
+const PAR_OFF: u8 = 0;
+#[cfg_attr(not(feature = "partner_test"), allow(dead_code))]
+const PAR_SHADOW: u8 = 1;
+const PAR_LIVE: u8 = 2;
+static PAR_MODE: Lazy<u8> = Lazy::new(|| {
+    #[cfg(feature = "partner_test")]
+    {
+        match std::fs::read_to_string("sd:/ultimate/TrainingModpack/partner/parallel.txt").unwrap_or_default().trim() {
+            "shadow" => PAR_SHADOW,
+            "live" => PAR_LIVE,
+            _ => PAR_OFF,
+        }
+    }
+    #[cfg(not(feature = "partner_test"))]
+    {
+        PAR_OFF
+    }
+});
+
+fn par_log(line: String) {
+    #[cfg(feature = "partner_test")]
+    rep::note_early(line);
+    #[cfg(not(feature = "partner_test"))]
+    let _ = line;
+}
+
+/// A cost's counts (not its times): what has to be the same however the search was run.
+fn work_of(c: &Cost) -> ([u32; 4], [u32; 4], [u32; 4], [u32; 4], u32) {
+    (c.arcs, c.trials, c.skipped, c.checks, c.calls)
+}
+
+/// One task's plan and what it cost.
+type Made1 = (Option<Planned>, Cost);
+
+/// The pre-positioning search's plans, made ahead (`pick_memo`): for each place `i` and option `k` the plan from there
+/// (`plain[i * n + k]`), and for the places where a drop is scored, the drop's (`drop`, by (i, k)).
+struct PickMemo {
+    n: usize,
+    plain: Vec<Made1>,
+    drop: Vec<((usize, usize), Made1)>,
+}
+
+impl PickMemo {
+    fn plain(&self, i: usize, k: usize) -> Option<Made1> {
+        self.plain.get(i * self.n + k).copied()
+    }
+    fn drop(&self, i: usize, k: usize) -> Option<Made1> {
+        self.drop.iter().find(|(ik, _)| *ik == (i, k)).map(|(_, m)| *m)
+    }
+}
+
+/// Every plan `prepos_pick_run` makes, made on the helpers: each option's kit from a copy of the rep with that option's move set
+/// (`set_made`, which only assigns), each drop's with its place's fall, as the search sets them. Only for a rep not already set to
+/// drop (`prepos_pick_with`): then nothing a plan reads depends on the places before it.
+#[allow(clippy::too_many_arguments)]
+fn pick_memo(rr: &Rep, options: &[(Hit, bool)], made: &[MoveMade], cands: &[PreCand], y: f32, target: &Target, platform: Option<(f32, f32)>,
+             pick: &PickIn) -> PickMemo {
+    let n = options.len();
+    let reps: Vec<Rep> = options
+        .iter()
+        .enumerate()
+        .map(|(k, &(hit, _))| {
+            let mut r = rr.clone();
+            r.set_made(hit, &made[k]);
+            r
+        })
+        .collect();
+    let drops: Vec<(usize, usize)> = cands
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.hold == 0 && !c.turn && !c.dash && platform.map_or(false, |(x0, x1)| c.x >= x0 && c.x <= x1))
+        .flat_map(|(i, _)| (0..n).map(move |k| (i, k)))
+        .collect();
+    let drop_reps: Vec<Rep> = drops
+        .iter()
+        .map(|&(i, k)| {
+            let mut r = reps[k].clone();
+            r.drop_hop = pick.drop_hops[i].clone().unwrap_or_default();
+            r.drop = true;
+            r
+        })
+        .collect();
+    let kits: Vec<Kit> = reps.iter().map(|r| r.kit()).collect();
+    let drop_kits: Vec<Kit> = drop_reps.iter().map(|r| r.kit()).collect();
+    let plain_n = cands.len() * n;
+    let total = plain_n + drops.len();
+    let slots: Vec<Mutex<Option<Made1>>> = (0..total).map(|_| Mutex::new(None)).collect();
+    super::plan_pool::run(total, &|t| {
+        let mut c = NO_COST;
+        let p = if t < plain_n {
+            let (i, k) = (t / n, t % n);
+            let (cand, turns) = (&cands[i], options[k].1);
+            let turn_here = if turns { PREPOS_TURN } else { 0 };
+            let f = if turns { -cand.facing } else { cand.facing };
+            let from = Partner::Moving { x: cand.x, y, vx: cand.vx, turning: turn_here > 0, run_room: pick.rooms[i][turns as usize] };
+            plan_steps(&kits[k], from, f, target, turn_here + 1, &PLAIN_STEPS, &mut c)
+        } else {
+            let d = t - plain_n;
+            let (i, k) = drops[d];
+            let (cand, turns) = (&cands[i], options[k].1);
+            let f = if turns { -cand.facing } else { cand.facing };
+            plan_steps(&drop_kits[d], Partner::Standing { x: cand.x, y }, f, target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut c)
+        };
+        if let Ok(mut slot) = slots[t].lock() {
+            *slot = Some((p, c));
+        }
+    });
+    let mut got = slots.into_iter().map(|m| m.into_inner().ok().flatten());
+    let plain: Vec<Made1> = (&mut got).take(plain_n).map(|m| m.expect("every task ran")).collect();
+    let drop = drops.into_iter().zip(got).map(|(ik, m)| (ik, m.expect("every task ran"))).collect();
+    PickMemo { n, plain, drop }
+}
+
+/// `prepos_pick_with`'s search; with `memo`, each plan taken from it (`pick_memo`) instead of made here.
+#[allow(clippy::too_many_arguments)]
+fn prepos_pick_run(rr: &mut Rep, options: &[(Hit, bool)], made: &[MoveMade], cands: &[PreCand], y: f32, target: &Target, platform: Option<(f32, f32)>,
+                   pick: &PickIn, cost: &mut Cost, memo: Option<&PickMemo>) -> PickOut {
     let stay_plan: core::cell::Cell<Option<(bool, Plan)>> = core::cell::Cell::new(None);
     let mut last_hit: Option<(Hit, usize)> = None;
     let mut drop_hop: Option<Vec<f32>> = None;
@@ -1355,12 +1500,20 @@ fn prepos_pick_with(rr: &mut Rep, options: &[(Hit, bool)], made: &[MoveMade], ca
         for (k, &(hit, turns)) in options.iter().enumerate() {
             rr.set_made(hit, &made[k]);
             last_hit = Some((hit, k));
-            let kit = rr.kit();
-            let turn_here = if turns { PREPOS_TURN } else { 0 };
-            let f = if turns { -c.facing } else { c.facing };
-            let room = pick.rooms[i][turns as usize];
-            let from = Partner::Moving { x: c.x, y, vx: c.vx, turning: turn_here > 0, run_room: room };
-            let p = plan_steps(&kit, from, f, target, turn_here + 1, &PLAIN_STEPS, &mut *cost);
+            let p = match memo.and_then(|m| m.plain(i, k)) {
+                Some((p, c)) => {
+                    cost.add(&c);
+                    p
+                }
+                None => {
+                    let kit = rr.kit();
+                    let turn_here = if turns { PREPOS_TURN } else { 0 };
+                    let f = if turns { -c.facing } else { c.facing };
+                    let room = pick.rooms[i][turns as usize];
+                    let from = Partner::Moving { x: c.x, y, vx: c.vx, turning: turn_here > 0, run_room: room };
+                    plan_steps(&kit, from, f, target, turn_here + 1, &PLAIN_STEPS, &mut *cost)
+                }
+            };
             if let Some(m) = p.filter(|p| p.miss.is_none()).map(|p| p.plan.margin) {
                 if first && best.map_or(true, |b| m > b) {
                     stay_plan.set(p.map(|p| (turns, p.plan)));
@@ -1379,10 +1532,16 @@ fn prepos_pick_with(rr: &mut Rep, options: &[(Hit, bool)], made: &[MoveMade], ca
                 rr.set_made(hit, &made[k]);
                 last_hit = Some((hit, k));
                 rr.drop = true;
-                let p = {
-                    let kit = rr.kit();
-                    let f = if turns { -c.facing } else { c.facing };
-                    plan_steps(&kit, Partner::Standing { x: c.x, y }, f, target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut *cost)
+                let p = match memo.and_then(|m| m.drop(i, k)) {
+                    Some((p, c)) => {
+                        cost.add(&c);
+                        p
+                    }
+                    None => {
+                        let kit = rr.kit();
+                        let f = if turns { -c.facing } else { c.facing };
+                        plan_steps(&kit, Partner::Standing { x: c.x, y }, f, target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut *cost)
+                    }
                 };
                 rr.drop = false;
                 if let Some(m) = p.filter(|p| p.miss.is_none()).map(|p| p.plan.margin) {
@@ -1959,6 +2118,155 @@ struct EarlyOut {
 /// The early whole return's search on what `early_gather` read: on the rep on its frame, or on a copy on the plan worker. Reads
 /// nothing of the game.
 fn early_compute(rr: &mut Rep, e: &EarlyIn) -> EarlyOut {
+    let mode = *PAR_MODE;
+    if mode == PAR_OFF || rr.drop {
+        return early_run(rr, e, None);
+    }
+    let timer = Instant::now();
+    let memo = early_memo(rr, e);
+    let memo_us = us_since(timer);
+    if mode == PAR_LIVE {
+        return early_run(rr, e, Some(&memo));
+    }
+    let mut copy = rr.clone();
+    let timer = Instant::now();
+    let par = early_run(&mut copy, e, Some(&memo));
+    let par_us = us_since(timer);
+    let timer = Instant::now();
+    let seq = early_run(rr, e, None);
+    let seq_us = us_since(timer);
+    let shown = |o: &EarlyOut| format!("{:?} {:?} {} {} {:?} {:?}", o.best, o.best_drop, o.move_only, o.marks, o.last_hit, work_of(&o.cost));
+    let same = shown(&par) == shown(&seq);
+    par_log(format!("PS early at_hit={} same={} tasks={} made={} seq_us={seq_us} memo_us={memo_us} replay_us={par_us} helped={}", e.at_hit as u8,
+                    same as u8, memo.tasks, memo.made(), super::plan_pool::stats().1));
+    seq
+}
+
+/// The early whole return's plans for each option and DI flight (`k * flights + j`), made ahead on the helpers (`early_memo`):
+/// the drop's (`drop`) and the jump's (`plain`), None where the helpers skipped it.
+struct EarlyMemo {
+    flights: usize,
+    tasks: usize,
+    plain: Vec<Option<Made1>>,
+    drop: Vec<Option<Made1>>,
+}
+
+impl EarlyMemo {
+    fn plain(&self, k: usize, j: usize) -> Option<Made1> {
+        self.plain.get(k * self.flights + j).copied().flatten()
+    }
+    fn drop(&self, k: usize, j: usize) -> Option<Made1> {
+        self.drop.get(k * self.flights + j).copied().flatten()
+    }
+    fn made(&self) -> usize {
+        self.plain.iter().chain(self.drop.iter()).filter(|m| m.is_some()).count()
+    }
+}
+
+/// The plans `early_run` makes against each DI's flight, made on the helpers: each option's kits from a copy of the rep with its
+/// move set (and as a drop), as the search sets them. The search stops an option's flights at the first that fails (no plan; for
+/// the drop, also one short of `WANTED_MARGIN`), so the tasks go flight by flight across the options, and a flight after one that
+/// failed is skipped (the search plans any it still needs itself). The run started before the launch (`plan_run_at`) isn't made
+/// here.
+fn early_memo(rr: &Rep, e: &EarlyIn) -> EarlyMemo {
+    use core::sync::atomic::AtomicUsize;
+    let (start, status, x, y, vx, lr) = (e.start, e.status, e.x, e.y, e.vx, e.lr);
+    let (n_o, n_f) = (e.options.len(), e.flights.len());
+    let turn_of = |turns: bool| if turns { frames_to_turn(start, status) } else { 0 };
+    let usable: Vec<bool> = e.options.iter().map(|&(_, turns)| !(turns && turn_of(turns) == 0)).collect();
+    let reps: Vec<Rep> = e
+        .options
+        .iter()
+        .enumerate()
+        .map(|(k, &(hit, _))| {
+            let mut r = rr.clone();
+            r.set_made(hit, &e.made[k]);
+            r
+        })
+        .collect();
+    let drop_reps: Vec<Rep> = reps
+        .iter()
+        .map(|r| {
+            let mut r = r.clone();
+            r.drop = true;
+            r
+        })
+        .collect();
+    let kits: Vec<Kit> = reps.iter().map(|r| r.kit()).collect();
+    let drop_kits: Vec<Kit> = drop_reps.iter().map(|r| r.kit()).collect();
+    // (drop?, option, flight), flight by flight.
+    let mut tasks: Vec<(bool, usize, usize)> = Vec::new();
+    for j in 0..n_f {
+        for k in (0..n_o).filter(|&k| usable[k]) {
+            if e.drop_ok {
+                tasks.push((true, k, j));
+            }
+            tasks.push((false, k, j));
+        }
+    }
+    let failed: Vec<AtomicUsize> = (0..2 * n_o).map(|_| AtomicUsize::new(usize::MAX)).collect();
+    let slots: Vec<Mutex<Option<Made1>>> = (0..tasks.len()).map(|_| Mutex::new(None)).collect();
+    let target_of = |j: usize| {
+        let (path, stun, lands, shapes, jostle) = &e.flights[j];
+        Target {
+            path,
+            lands: *lands,
+            you_x: e.you_x,
+            stun,
+            percent: e.percent,
+            weight: e.weight.max(1.0),
+            gravity: e.gravity,
+            shapes,
+            hurt: DEFAULT_HURT,
+            grow: 0.0,
+            jostle,
+        }
+    };
+    super::plan_pool::run(tasks.len(), &|t| {
+        let (drop, k, j) = tasks[t];
+        let fail = &failed[2 * k + drop as usize];
+        if fail.load(core::sync::atomic::Ordering::SeqCst) < j {
+            return;
+        }
+        let turns = e.options[k].1;
+        let turn_here = turn_of(turns);
+        let facing = if turns { -lr } else { lr };
+        let target = target_of(j);
+        let mut c = NO_COST;
+        let p = if drop {
+            plan_steps(&drop_kits[k], Partner::Standing { x, y }, facing, &target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut c)
+        } else {
+            let kit = &kits[k];
+            let from = if start == Start::Run {
+                Partner::Running { x, y, t: run_frame_for(kit, vx.abs(), e.dash), run_room: e.room_wait[turns as usize] }
+            } else {
+                Partner::Moving { x, y, vx, turning: turn_here > 0, run_room: e.room[turns as usize] }
+            };
+            plan_steps(kit, from, facing, &target, turn_here + 1, &PLAIN_STEPS, &mut c)
+        };
+        let got = p.filter(|p| p.miss.is_none()).map(|p| p.plan);
+        if got.map_or(true, |g| drop && g.margin < WANTED_MARGIN) {
+            fail.fetch_min(j, core::sync::atomic::Ordering::SeqCst);
+        }
+        if let Ok(mut slot) = slots[t].lock() {
+            *slot = Some((p, c));
+        }
+    });
+    let mut plain = vec![None; n_o * n_f];
+    let mut dropped = vec![None; n_o * n_f];
+    for (&(drop, k, j), m) in tasks.iter().zip(slots) {
+        let m = m.into_inner().ok().flatten();
+        if drop {
+            dropped[k * n_f + j] = m;
+        } else {
+            plain[k * n_f + j] = m;
+        }
+    }
+    EarlyMemo { flights: n_f, tasks: tasks.len(), plain, drop: dropped }
+}
+
+/// `early_compute`'s search; with `memo`, each plan against a DI's flight taken from it where it has one (`early_memo`).
+fn early_run(rr: &mut Rep, e: &EarlyIn, memo: Option<&EarlyMemo>) -> EarlyOut {
     let (start, status, x, y, vx, lr) = (e.start, e.status, e.x, e.y, e.vx, e.lr);
     let (at_hit, launch_in, percent) = (e.at_hit, e.launch_in, e.percent);
     let flights = &e.flights;
@@ -1988,7 +2296,7 @@ fn early_compute(rr: &mut Rep, e: &EarlyIn) -> EarlyOut {
             rr.drop = true;
             let dkit = rr.kit();
             let (mut dfirst, mut dleast, mut dall): (Option<Plan>, f32, bool) = (None, f32::MAX, true);
-            for (path, stun, lands, shapes, jostle) in flights {
+            for (j, (path, stun, lands, shapes, jostle)) in flights.iter().enumerate() {
                 let target = Target {
                     path,
                     lands: *lands,
@@ -2002,9 +2310,14 @@ fn early_compute(rr: &mut Rep, e: &EarlyIn) -> EarlyOut {
                     grow: 0.0,
                     jostle,
                 };
-                let got = plan_steps(&dkit, Partner::Standing { x, y }, facing, &target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut cost)
-                    .filter(|p| p.miss.is_none())
-                    .map(|p| p.plan);
+                let planned = match memo.and_then(|m| m.drop(k, j)) {
+                    Some((p, c)) => {
+                        cost.add(&c);
+                        p
+                    }
+                    None => plan_steps(&dkit, Partner::Standing { x, y }, facing, &target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut cost),
+                };
+                let got = planned.filter(|p| p.miss.is_none()).map(|p| p.plan);
                 let ok = match (dfirst, got) {
                     (_, None) => false,
                     (None, Some(p)) => p.margin >= WANTED_MARGIN,
@@ -2039,7 +2352,7 @@ fn early_compute(rr: &mut Rep, e: &EarlyIn) -> EarlyOut {
         let mut least = f32::MAX;
         let mut all = true;
         let mut plans: Vec<Plan> = Vec::new();
-        for (path, stun, lands, shapes, jostle) in flights {
+        for (j, (path, stun, lands, shapes, jostle)) in flights.iter().enumerate() {
             let target = Target {
                 path,
                 lands: *lands,
@@ -2053,7 +2366,14 @@ fn early_compute(rr: &mut Rep, e: &EarlyIn) -> EarlyOut {
                 grow: 0.0,
                 jostle,
             };
-            let got = plan_steps(&kit, from, facing, &target, turn_here + 1, &PLAIN_STEPS, &mut cost).filter(|p| p.miss.is_none()).map(|p| p.plan);
+            let planned = match memo.and_then(|m| m.plain(k, j)) {
+                Some((p, c)) => {
+                    cost.add(&c);
+                    p
+                }
+                None => plan_steps(&kit, from, facing, &target, turn_here + 1, &PLAIN_STEPS, &mut cost),
+            };
+            let got = planned.filter(|p| p.miss.is_none()).map(|p| p.plan);
             let ok = match (first, got) {
                 (_, None) => false,
                 (None, Some(p)) => p.margin >= WANTED_MARGIN,
