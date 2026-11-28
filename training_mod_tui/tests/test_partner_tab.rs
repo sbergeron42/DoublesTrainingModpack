@@ -135,6 +135,10 @@ fn buttons_show_their_values() {
     // Throws.
     set(&mut app, THROW_ROW, "Up");
     assert_eq!(text(&app, GRAB_THROW_GROUP).0, "Grab & Throw: Up");
+    // Nothing ticked throws Forward, and says so.
+    set(&mut app, THROW_ROW, "none of them");
+    assert_eq!(text(&app, THROW_ROW).0, "Throw Direction: Forward");
+    assert_eq!(text(&app, GRAB_THROW_GROUP).0, "Grab & Throw: Forward");
     // Other tabs' buttons are left as they were.
     let misc = app.tabs.iter().find(|t| t.id == "misc").unwrap().submenus.get(0, 0).unwrap().clone();
     assert!(app.button_text(&misc).is_none());

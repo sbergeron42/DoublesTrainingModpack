@@ -182,7 +182,11 @@ impl<'a> App<'a> {
                 (text, off || !(self.feeds() || self.grab_returns()))
             }
             REPS_GROUP => (self.first_choice("partner_takeover").unwrap_or("Save State").to_string(), off),
-            THROW_ROW => (value_text(s), !(self.feeds() || self.grab_returns())),
+            // Nothing ticked throws Forward (`feeder`, `returns`): say so rather than "None" (Switch 1, 2026-11-28).
+            THROW_ROW => {
+                let text = if chosen(s).is_empty() { "Forward".to_string() } else { value_text(s) };
+                (text, !(self.feeds() || self.grab_returns()))
+            }
             "partner_pummels" | "partner_target_escape" | LINE_UP_ROW => (value_text(s), !self.feeds()),
             PRESET_ROW | STIMULUS_ROW | FRAMES_ROW | STRINGS_ROW => (value_text(s), !self.returns()),
             "partner_takeover" | "partner_auto_reset" | START_POSITION_ROW => (value_text(s), false),
