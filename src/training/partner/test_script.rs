@@ -417,7 +417,10 @@ const KIT_GM_ITEMS: [u32; 21] = [
 ];
 // KIT_GROUND's cycle: the attacks, then the ground movement.
 // The walk first (each fighter's walk table, hurtfiles/gm_walk.py), then its attacks, so a short capture of the cast has them.
-const KIT_GROUND_CYCLE: [u32; 244] = [
+const KIT_GROUND_CYCLE: [u32; 272] = [
+    // The air specials capture first (TAIGA-1-US-31, KIT_AIR_SPECIALS): the wavebounce and drifting B-reverse items (sp12) first.
+    586, 587, 588, 589, 590, 591,
+    564, 565, 566, 567, 568, 569, 570, 571, 572, 573, 574, 575, 576, 577, 578, 579, 580, 581, 582, 583, 584, 585,
     // The run items first (the run recapture, sp4: SP_RUN_PRESS 22).
     KIT_SP_BR_N, KIT_SP_BR_S, KIT_SP_BR_HI, KIT_SP_BR_LW, KIT_SP_R_N, KIT_SP_R_S, KIT_SP_R_HI, KIT_SP_R_LW,
     KIT_SP_BG_N, KIT_SP_BG_S, KIT_SP_BG_HI, KIT_SP_BG_LW, KIT_SP_BD_N, KIT_SP_BD_S, KIT_SP_BD_HI, KIT_SP_BD_LW,
@@ -791,6 +794,36 @@ const KIT_REVERSE_SPECIAL_ITEMS: [u32; 12] = [
     KIT_SP_BR_S, KIT_SP_BR_HI, KIT_SP_BR_LW,
 ];
 const SP_REV_FRAMES: u32 = 8;
+// Air specials (TAIGA-1-US-31, 2026-11-27): each special pressed in the air, its stick as story 10's (neutral, forward, up, down),
+// then let go, so its path can be modelled from the speeds it comes in at. Each item: (id, name, kind, slot, press frame). kind:
+// 0 short hop; 1 full hop; 2 full hop with the stick forward from KIT_DRIFT_FROM to the press (speed across); 3 full hop, then
+// the stick back SP_REV_FRAMES frames after the press (air B-reverse); 4 out of a run (SP_RUN_PRESS frames), the jump on the
+// run's last frame and the up special pressed `press` frames after it (jump-cancelled: in the jump squat or just after); 5 full
+// hop, the special pressed with the stick back (the neutral special at AIR_TURN_PRESS_X, a turnaround; the side special full back),
+// then the stick forward SP_REV_FRAMES frames (air wavebounce: it faces as it started, its momentum reversed); 6 as 2 (drifting
+// forward), then the stick back as 3 (a B-reverse with speed across, for its momentum).
+// slot 0 n, 1 s, 2 hi, 3 lw. The full hop's rising press is story 10's frame (KIT_AIR_PRESS_AT), its falling one AIR_FALL_AT.
+const AIR_FALL_AT: u32 = 36; // 48 was after Fox landed (trial sp10, 2026-11-27)
+// The neutral special's turnaround press in the air (story 32's ground TURN_PRESS_X: 40 to 76 turns it, 88 on is the side special).
+const AIR_TURN_PRESS_X: i32 = 52;
+const KIT_AIR_SPECIALS: [(u32, &str, u8, u8, u32); 28] = [
+    (564, "as_sh_n", 0, 0, 7), (565, "as_sh_s", 0, 1, 7), (566, "as_sh_hi", 0, 2, 7), (567, "as_sh_lw", 0, 3, 7),
+    (568, "as_fh_n", 1, 0, KIT_AIR_PRESS_AT), (569, "as_fh_s", 1, 1, KIT_AIR_PRESS_AT), (570, "as_fh_hi", 1, 2, KIT_AIR_PRESS_AT),
+    (571, "as_fh_lw", 1, 3, KIT_AIR_PRESS_AT),
+    (572, "as_fl_n", 1, 0, AIR_FALL_AT), (573, "as_fl_s", 1, 1, AIR_FALL_AT), (574, "as_fl_hi", 1, 2, AIR_FALL_AT),
+    (575, "as_fl_lw", 1, 3, AIR_FALL_AT),
+    (576, "as_fd_n", 2, 0, KIT_AIR_PRESS_AT), (577, "as_fd_s", 2, 1, KIT_AIR_PRESS_AT), (578, "as_fd_hi", 2, 2, KIT_AIR_PRESS_AT),
+    (579, "as_fd_lw", 2, 3, KIT_AIR_PRESS_AT),
+    (580, "as_br_n", 3, 0, KIT_AIR_PRESS_AT), (581, "as_br_s", 3, 1, KIT_AIR_PRESS_AT), (582, "as_br_hi", 3, 2, KIT_AIR_PRESS_AT),
+    (583, "as_br_lw", 3, 3, KIT_AIR_PRESS_AT),
+    (584, "as_jc_hi1", 4, 2, 1), (585, "as_jc_hi4", 4, 2, 4),
+    (586, "as_wb_n", 5, 0, KIT_AIR_PRESS_AT), (587, "as_wb_s", 5, 1, KIT_AIR_PRESS_AT),
+    (588, "as_bd_n", 6, 0, KIT_AIR_PRESS_AT), (589, "as_bd_s", 6, 1, KIT_AIR_PRESS_AT), (590, "as_bd_hi", 6, 2, KIT_AIR_PRESS_AT),
+    (591, "as_bd_lw", 6, 3, KIT_AIR_PRESS_AT),
+];
+fn air_special(scenario: u32) -> Option<(&'static str, u8, u8, u32)> {
+    KIT_AIR_SPECIALS.iter().find(|t| t.0 == scenario).map(|t| (t.1, t.2, t.3, t.4))
+}
 const SP_RUN_ITEMS: [u32; 8] =
     [KIT_SP_R_N, KIT_SP_R_S, KIT_SP_R_HI, KIT_SP_R_LW, KIT_SP_BR_N, KIT_SP_BR_S, KIT_SP_BR_HI, KIT_SP_BR_LW];
 const SP_RUN_BACK: f32 = 35.0;
@@ -1709,6 +1742,41 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
                 (inputs(base, 0), None)
             })
         }
+        _ if air_special(scenario).is_some() && f >= KIT_SPECIAL_RUN_FRAMES => None,
+        _ if air_special(scenario).is_some() => {
+            let (_, kind, slot, press) = air_special(scenario).unwrap_or(("", 1, 0, KIT_AIR_PRESS_AT));
+            let (sx, sy) = match slot { 1 => (forward, 0), 2 => (0, STICK), 3 => (0, -STICK), _ => (0, 0) };
+            if kind == 4 {
+                // Out of a run: the stick forward from KIT_PRESS_AT, the jump on the run's last frame (forward held), the up special
+                // `press` frames after.
+                let jump_at = KIT_PRESS_AT + SP_RUN_PRESS;
+                return Some(if f >= KIT_PRESS_AT && f < jump_at {
+                    (inputs_xy(NEUTRAL, forward, 0), None)
+                } else if f == jump_at {
+                    (inputs_xy(JUMP, forward, 0), None)
+                } else if f == jump_at + press {
+                    (inputs_xy(SPECIAL, sx, sy), None)
+                } else {
+                    (inputs(NEUTRAL, 0), None)
+                });
+            }
+            let jump = if kind == 0 { f == 0 } else { f < jump_hold() };
+            let base = if jump { JUMP } else { NEUTRAL };
+            Some(if f == press && kind == 5 {
+                let x = if slot == 0 { back.signum() * AIR_TURN_PRESS_X } else { back };
+                (inputs_xy(SPECIAL, x, 0), None)
+            } else if f == press {
+                (inputs_xy(SPECIAL, sx, sy), None)
+            } else if (kind == 2 || kind == 6) && f >= KIT_DRIFT_FROM && f < press {
+                (inputs_xy(base, forward, 0), None)
+            } else if (kind == 3 || kind == 6) && f > press && f <= press + SP_REV_FRAMES {
+                (inputs_xy(base, back, 0), None)
+            } else if kind == 5 && f > press && f <= press + SP_REV_FRAMES {
+                (inputs_xy(base, forward, 0), None)
+            } else {
+                (inputs(base, 0), None)
+            })
+        }
         _ if KIT_REVERSE_SPECIAL_ITEMS.contains(&scenario) && f >= KIT_SPECIAL_RUN_FRAMES => None,
         _ if KIT_REVERSE_SPECIAL_ITEMS.contains(&scenario) => {
             let i = KIT_REVERSE_SPECIAL_ITEMS.iter().position(|&s| s == scenario).unwrap_or(0) as u32;
@@ -2406,6 +2474,10 @@ struct ListRep {
     /// either way, as before), and the facing `grab_toward` or `grab_away` sets.
     grab_test: u8,
     grab_facing: Option<PartnerGrabFacing>,
+    /// `air=1` (TAIGA-1-US-31): the special asked goes to its air version at once (`returns::TEST_AIR`).
+    air: bool,
+    /// `jc=1` (TAIGA-1-US-31): the up special only jump-canceled out of a run (`plan::ONLY_JC`).
+    jc: bool,
 }
 
 static REP_LIST: Mutex<Vec<ListRep>> = Mutex::new(Vec::new());
@@ -2422,7 +2494,7 @@ fn parse_rep(line: &str) -> Option<ListRep> {
     }
     let mut rep =
         ListRep { start: 0, phase: 0, moves: PartnerMove::AUTO, percent: None, smash: false, up: false, react: Delay::D15, di: Direction::empty(), di_name: "none",
-                  grab_test: 0, grab_facing: None };
+                  grab_test: 0, grab_facing: None, air: false, jc: false };
     for kv in line.split_whitespace() {
         let (k, v) = kv.split_once('=')?;
         match k {
@@ -2480,6 +2552,8 @@ fn parse_rep(line: &str) -> Option<ListRep> {
                     _ => return None,
                 }
             }
+            "air" => rep.air = v == "1",
+            "jc" => rep.jc = v == "1",
             "p1" => {
                 rep.smash = v == "smash";
                 rep.up = v == "utilt";
@@ -2770,6 +2844,8 @@ fn apply_list_rep(index: u32) {
     P1_SMASH.store(rep.map_or(false, |r| r.smash), Relaxed);
     P1_UP.store(rep.map_or(false, |r| r.up), Relaxed);
     super::returns::TEST_GRAB.store(rep.map_or(0, |r| r.grab_test), Relaxed);
+    super::returns::TEST_AIR.store(rep.map_or(false, |r| r.air), Relaxed);
+    training_mod_partner::plan::ONLY_JC.store(rep.map_or(false, |r| r.jc), Relaxed);
     if let Some(rep) = rep {
         let mut profiles = lock_write(&training_mod_consts::PROFILES);
         for p in profiles.iter_mut() {
@@ -3561,6 +3637,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
                             KIT_SP_BR_S => "sp_br_s",
                             KIT_SP_BR_HI => "sp_br_hi",
                             KIT_SP_BR_LW => "sp_br_lw",
+                            _ if air_special(next).is_some() => air_special(next).map(|t| t.0).unwrap_or(""),
                             KIT_JAB => "jab",
                             KIT_FTILT => "ftilt",
                             KIT_UTILT => "utilt",
@@ -3862,7 +3939,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     }
     // The run items start SP_RUN_BACK units further from the target (sp5): pressed 22 frames into the run, the fast runners
     // (Falcon, Fox, Little Mac, Sonic, ZSS, Sheik) were still within ~8 of it, and long specials (Ganondorf's, Ridley's) reached it.
-    if f == 0 && SP_RUN_ITEMS.contains(&scenario) {
+    if f == 0 && (SP_RUN_ITEMS.contains(&scenario) || matches!(air_special(scenario), Some((_, 4, ..)))) {
         let pos = *PostureModule::pos(module_accessor);
         let x = pos.x - SP_RUN_BACK * RUN_LR.load(Relaxed) as f32;
         PostureModule::set_pos(module_accessor, &Vector3f { x, y: pos.y, z: pos.z });

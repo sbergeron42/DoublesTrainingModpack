@@ -416,7 +416,115 @@ pub struct Move<'a> {
     /// Its boxes' depth facing left goes the other way from the fighter's (`Kit::depth_turns`): the moves a fighter's rule doesn't
     /// hold for (the kit's move line `depth_flip`: King K. Rool's neutral air turns, his ground moves don't; Peach's down smash).
     pub depth_flips: bool,
+    /// An air special's own physics (TAIGA-1-US-31): its path is simulated from the partner's speed on the frame before it shows
+    /// (`AirPhys::path`), its root added, in place of the jump's. None for an aerial.
+    pub phys: Option<AirPhys>,
+    /// An air special's B-reverse (`[0]`) and wavebounce (`[1]`) (TAIGA-1-US-31), each empty if the kit has none: the special's frame
+    /// its momentum turns on, then the drift (along the facing it started with) the stick puts on from there, by frame (`AirPhys::
+    /// path_flipped`). B-reversed it faces the other way from that frame; wavebounced it faces as it started.
+    pub flips: [&'a [f32]; 2],
 }
+
+/// An air special's motion, fitted to the air specials capture (sp11: pressed rising in a short and a full hop, falling, and
+/// drifting; SSBU Reversing Agent .lab/dtm/US-31/air_fit.py). From the speed it comes in at (along its facing `vx`, up `vy`): on
+/// its frame 1 its vertical speed is max(m vy, lo), then each frame `g` less, falling no faster than `cap`; its speed along is mx vx,
+/// `brake` less each frame (not below 0). Its root (`Move::root_up`, `root_along`, the special's frame k at index k - 1) is added
+/// on. From frame `from` on (0: never) it moves by its own motion: frame k is where frame `from` - 1 was, plus the root at k.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AirPhys {
+    pub m: f32,
+    pub lo: f32,
+    pub g: f32,
+    pub cap: f32,
+    pub mx: f32,
+    pub brake: f32,
+    pub from: u32,
+    /// It leaves the partner helpless (the capture saw FALL_SPECIAL, status 0x10): the planner takes it only where its path ends
+    /// over the stage (`STAGE_X`), not off stage (TAIGA-1-US-31).
+    pub helpless: bool,
+}
+
+/// The stage's floor either side of the partner, `[left, right]` as f32 bits, set by the mod at each takeoff (`set_stage_x`):
+/// a helpless air special (`AirPhys::helpless`) whose path ends outside it isn't planned. Unbounded until set.
+static STAGE_X: [core::sync::atomic::AtomicU32; 2] =
+    [core::sync::atomic::AtomicU32::new(0xff80_0000), core::sync::atomic::AtomicU32::new(0x7f80_0000)];
+
+pub fn set_stage_x(left: f32, right: f32) {
+    STAGE_X[0].store(left.to_bits(), core::sync::atomic::Ordering::Relaxed);
+    STAGE_X[1].store(right.to_bits(), core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `x` is over the stage's floor (`STAGE_X`).
+pub fn over_stage(x: f32) -> bool {
+    let at = |i: usize| f32::from_bits(STAGE_X[i].load(core::sync::atomic::Ordering::Relaxed));
+    x >= at(0) && x <= at(1)
+}
+
+/// The most frames of an air special's path worked out (`AirPhys::path`).
+pub const AIR_PHYS_FRAMES: usize = 64;
+
+impl AirPhys {
+    /// Its offsets (along its facing, up) on frames 1..=AIR_PHYS_FRAMES from where it was on the frame before frame 1, coming in at
+    /// (vx, vy), with the move's root.
+    pub fn path(&self, vx: f32, vy: f32, up: &[f32], along: &[f32]) -> [(f32, f32); AIR_PHYS_FRAMES] {
+        self.path_flipped(vx, vy, up, along, 0, &[])
+    }
+
+    /// `path`, B-reversed (`flip` 1) or wavebounced (2) by `Move::flips` (`spec`: the frame it turns on, then the drift), the offsets
+    /// still along the facing it started with. B-reversed, from that frame its momentum and its own motion go the other way;
+    /// wavebounced, its momentum turns there and its own motion went the other way before it (the turnaround press). 0: as `path`.
+    pub fn path_flipped(&self, vx: f32, vy: f32, up: &[f32], along: &[f32], flip: u8, spec: &[f32]) -> [(f32, f32); AIR_PHYS_FRAMES] {
+        let root = |v: &[f32], k: usize| if v.is_empty() || k == 0 { 0.0 } else { v[(k - 1).min(v.len() - 1)] };
+        let turn = if flip > 0 { spec.first().map_or(0, |&t| t as usize) } else { 0 };
+        // The drift by frame from `turn` (`spec`: turn, vref, then the drift coming in at no speed across, then, if vref > 0, at
+        // vref): in between in proportion to `vx` over vref (the stick's drift depends on the speed it turns with: sp11/sp12).
+        let (vref, rest) = (spec.get(1).copied().unwrap_or(0.0), spec.get(2..).unwrap_or(&[]));
+        let n = if vref > 0.0 { rest.len() / 2 } else { rest.len() };
+        let drift = |k: usize| {
+            if turn == 0 || n == 0 || k < turn {
+                return 0.0;
+            }
+            let i = (k - turn).min(n - 1);
+            if vref > 0.0 {
+                rest[i] + (rest[n + i] - rest[i]) * vx / vref
+            } else {
+                rest[i]
+            }
+        };
+        let mut out = [(0.0f32, 0.0f32); AIR_PHYS_FRAMES];
+        let (mut x, mut y, mut sx, mut sy) = (0.0f32, 0.0f32, self.mx * vx, (self.m * vy).max(self.lo));
+        let from = self.from as usize;
+        for k in 1..=AIR_PHYS_FRAMES {
+            sy = (sy - self.g).max(-self.cap);
+            sx = sx.signum() * (sx.abs() - self.brake).max(0.0);
+            let turned = turn > 0 && k >= turn;
+            let own_sign = match flip {
+                1 if turned => -1.0,
+                2 if !turned => -1.0,
+                _ => 1.0,
+            };
+            let momentum_sign = if turned { -1.0 } else { 1.0 };
+            let (ix, iy) = if from > 0 && k >= from {
+                // Its own motion: from frame `from` - 1's place, the root (frame `from` on, relative to that frame).
+                let (pa, pu) = if k > from { (root(along, k - 1), root(up, k - 1)) } else { (0.0, 0.0) };
+                (own_sign * (root(along, k) - pa), root(up, k) - pu)
+            } else {
+                (momentum_sign * sx + own_sign * (root(along, k) - root(along, k - 1)), sy + root(up, k) - root(up, k - 1))
+            };
+            x += ix;
+            y += iy;
+            out[k - 1] = (x + drift(k), y);
+        }
+        out
+    }
+}
+
+/// Set for a test rep that asks for the up special jump-canceled out of a run (`jc=1`, TAIGA-1-US-31): `plan_ground` takes only
+/// jump-cancel plans. Off in play.
+pub static ONLY_JC: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Dealt over a box's damage in Training's doubles (the 1.05 the box reps read: Mario's air up special's 5% hold dealt 5.25).
+pub const HOLD_DEALT: f32 = 1.05;
 
 /// A box that holds the target (`Move::holds`), by its frame and id, with what its launch needs besides the box: its fixed
 /// knockback (0 for none), angle and send mode.
@@ -445,9 +553,17 @@ impl Move<'_> {
     }
 
     /// The damage a hold deals and isn't the hit: below the wanted range, from a move that has holds. The mod waits past it for
-    /// the last hit (`returns.rs`).
+    /// the last hit (`returns.rs`). Or above it, when it is one of the holds' own damage (TAIGA-1-US-31: Mario's air up special
+    /// opens with a 5% fixed-knockback hold before its 3% launch, 5.25 dealt in 14 of 14 box reps).
     pub fn holds_with(&self, dealt: f32) -> bool {
-        !self.holds.is_empty() && dealt < self.wanted_from
+        if self.holds.is_empty() {
+            return false;
+        }
+        dealt < self.wanted_from
+            || (dealt >= self.wanted_below
+                && self.holds.iter().any(|h| {
+                    self.boxes.iter().any(|b| b.frame == h.frame && b.id == h.id && b.damage > 0.0 && (dealt / b.damage - HOLD_DEALT).abs() < 0.2)
+                }))
     }
 
     /// How far along its facing and how much higher its root has moved the partner `k` frames after the aerial showed.
@@ -760,6 +876,8 @@ pub struct Plan {
     /// A slingshot (`Step::Sling`): the jump this many frames after the stick goes back (1 to `SLING_MAX_FLICK`), from a run of `run`
     /// frames the other way from her facing in the plan; 0 for none.
     pub sling: u32,
+    /// An air special B-reversed (1) or wavebounced (2) (`Move::flips`, TAIGA-1-US-31); 0 for none.
+    pub flip: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1486,6 +1604,10 @@ pub struct GroundMotion {
     /// into the run's turnaround starts its catch_turn motion on frame j + 1 (PC lane dd5, the four fighters: Mario's box on the
     /// grab's frame 10, 9, 8, 7 for j = 0 to 3, Donkey Kong's 12 to 9). 0 for the rest.
     pub skip: u32,
+    /// The up special jump-canceled out of a run (`gjc`, TAIGA-1-US-31): the jump on the run's frame, the up special on the next (its
+    /// jump squat's second frame). Its first frame moves `.0` times the speed the squat moved, then `.1` times that, `.2` less each
+    /// frame (as `carry`), on top of its root. None: not planned.
+    pub jc_carry: Option<(f32, f32, f32)>,
 }
 
 /// An up or down smash's start brakes this many times the ground brake (Mario's up smash out of a dash: 1.658, 1.454, 1.25, his
@@ -1829,6 +1951,10 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
     // Whether `best` is robust and deep yet (`best` itself is borrowed by `attack`).
     let good = core::cell::Cell::new(false);
     let mut attack = |p: GroundPlan, x1: f32, v1: f32, mm: &GroundMotion| {
+        // A test rep that asks for the jump-cancel (`jc=1`, TAIGA-1-US-31) takes only those plans.
+        if ONLY_JC.load(core::sync::atomic::Ordering::Relaxed) && !p.jc {
+            return;
+        }
         // Its motion's frame k shows on applied + k: a status that skips motion frames (`GroundMotion::skip`) is pressed later.
         let applied = p.start_on + p.press - mm.skip;
         if applied + first_box > horizon && earliest_window != u32::MAX {
@@ -2129,6 +2255,24 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
                 let v1 = r[3];
                 if inside(gx) {
                     attack(GroundPlan { hold, press: hold + JC_SQUAT + 1, lr: -way, turns: true, turn_run: true, jc: true, ..dashed }, gx, way * v1, m);
+                }
+            }
+        }
+        // The up special jump-canceled out of a run (`GroundMotion::jc_carry`, TAIGA-1-US-31): the run's stick on through the jump on
+        // frame `press` - 1 (the squat shows on `press` + 1, moving on at the run's speed), the up special on `press`. Its first frame
+        // moves `first` times the squat's speed, then the carried part (`carry`) on its root.
+        if let Some((first, mul, brake)) = m.jc_carry.filter(|_| along && lead.is_none() && stick == 127) {
+            let path = gp(u32::MAX / 2, GROUND_MAX_HOLD + 3);
+            for press in 3..=GROUND_MAX_HOLD {
+                let Some(&sq) = path.get(press as usize + 1) else { break };
+                if path[press as usize - 1].state != Ground::Run || sq.speed <= 0.0 {
+                    continue;
+                }
+                let v1 = first * sq.speed;
+                let x1 = sq.x + way * v1;
+                let jm = GroundMotion { carry: Some((mul, brake)), ..*m };
+                if inside(x1) {
+                    attack(GroundPlan { hold: press + 1, press, jc: true, ..dashed }, x1, way * v1, &jm);
                 }
             }
         }
@@ -2561,7 +2705,7 @@ fn air_vy_cuts(kit: &Kit, attack_on: u32) -> bool {
 /// One attack starting on airborne frame `attack_on`, with the partner on `path` (airborne frame `path_from` first, on
 /// offset `path_offset`).
 fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from: u32, path_offset: u32, attack_on: u32,
-              target: &Target, bounds: &[Option<Bound>], push: &[Push]) -> Trial {
+              target: &Target, bounds: &[Option<Bound>], push: &[Push], flip: u8) -> Trial {
     // The path has the uncut hop's heights: an early attack changes them.
     let hop = boxes.hop(kit, attack_on);
     let rise = aerial_rise(kit, attack_on);
@@ -2570,10 +2714,39 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
     // Most aerials have neither that nor a root that moves the partner (`Move::root_up`, `root_along`), and get the plain
     // position: the attack loop is most of a plan's time, and one position for both cost every plan 16% (Zelda against Falcon's
     // forward tilt, `test_returns`, 0.53 to 0.62 ms on the PC; box sweep di10, 2026-11-17).
-    if air_vy == 0.0 && kit.attack.root_up.is_empty() && kit.attack.root_along.is_empty() {
+    if kit.attack.phys.is_none() && air_vy == 0.0 && kit.attack.root_up.is_empty() && kit.attack.root_along.is_empty() {
         return attack_at(kit, boxes, lr, path_from, path_offset, attack_on, target, bounds, push, |n: u32| {
             let (x, y) = path[(n - path_from) as usize];
             (x, y - kit.hop[n as usize - 1] + hop[n as usize - 1] + rise)
+        });
+    }
+    // An air special (`Move::phys`): its own path from where the partner was on the frame before it showed, coming in at the jump's
+    // speed then. B-reversed (`flip` 1) its boxes face the other way (`Move::flips`).
+    if let Some(ph) = kit.attack.phys {
+        let plain = |n: u32| {
+            let (x, y) = path[(n - path_from) as usize];
+            (x, y - kit.hop[n as usize - 1] + hop[n as usize - 1] + rise)
+        };
+        let s = attack_on.max(path_from + 1) - 1;
+        let (x0, y0) = plain(s);
+        let (vx, vy) = if s > path_from {
+            let (xp, yp) = plain(s - 1);
+            (lr * (x0 - xp), y0 - yp)
+        } else if s >= 2 {
+            (0.0, hop[s as usize - 1] - hop[s as usize - 2])
+        } else {
+            (0.0, hop.first().copied().unwrap_or(0.0))
+        };
+        let spec = if flip > 0 { kit.attack.flips[flip as usize - 1] } else { &[] };
+        let way = ph.path_flipped(vx, vy, kit.attack.root_up, kit.attack.root_along, flip, spec);
+        // One that leaves it helpless is taken only where its path's end (`AIR_PHYS_FRAMES` frames on) is over the stage.
+        if ph.helpless && way.last().map_or(false, |&(along, _)| !over_stage(x0 + lr * along)) {
+            return Trial { hit: None, closest: f32::MAX, window_on: 0 };
+        }
+        let faces = if flip == 1 { -lr } else { lr };
+        return attack_at(kit, boxes, faces, path_from, path_offset, attack_on, target, bounds, push, |n: u32| {
+            let (along, up) = way[((n - s) as usize).clamp(1, AIR_PHYS_FRAMES) - 1];
+            (x0 + lr * along, y0 + up)
         });
     }
     attack_at(kit, boxes, lr, path_from, path_offset, attack_on, target, bounds, push, |n: u32| {
@@ -3334,17 +3507,27 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                     continue;
                 }
                 // The map has the hop's own heights, which an attack early in a full hop changes, and Kazuya's in his double jump.
-                let cuts = kit.cut_rise.iter().any(|&(a, _)| a == attack_on) || air_vy_cuts(kit, attack_on);
-                let shortcut = if exhaustive || cuts { None } else { out_of_reach(kit, &boxes, &reach, from, path_offset, attack_on) };
+                // An air special's own path (`Move::phys`) isn't the hop's either.
+                let cuts = kit.cut_rise.iter().any(|&(a, _)| a == attack_on) || air_vy_cuts(kit, attack_on) || kit.attack.phys.is_some();
+                let mut shortcut = if exhaustive || cuts { None } else { out_of_reach(kit, &boxes, &reach, from, path_offset, attack_on) };
                 if shortcut.is_some() {
                     cost.skipped[pi] += 1;
                 } else {
                     cost.trials[pi] += 1;
                 }
-                let t = shortcut.unwrap_or_else(|| try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, target, &bounds, &push));
+                // An air special also B-reversed and wavebounced, where the kit has them (`Move::flips`).
+                for flip in 0..=2u8 {
+                if flip > 0 && kit.attack.flips[flip as usize - 1].is_empty() {
+                    continue;
+                }
+                // The shortcut (`out_of_reach`) is the plain special's: flip 0 comes first and takes it.
+                let t = match shortcut.take().filter(|_| flip == 0) {
+                    Some(s) => s,
+                    None => try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, target, &bounds, &push, flip),
+                };
                 let candidate = |hit_on, hit_frame, margin| Plan {
                     jump_on, run, short, double_on, fast_fall_on, stick, attack_on, hit_on, hit_frame, margin, robust: false, deep: false,
-                    sling,
+                    sling, flip,
                 };
                 if t.window_on < earliest_window {
                     earliest_window = t.window_on;
@@ -3362,7 +3545,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                             Some((b, _)) => rank(q).partial_cmp(&rank(&b)) == Some(core::cmp::Ordering::Less),
                         };
                         let good_with = |hurt: Hurt, grow: f32| {
-                            let t = try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, &Target { hurt, grow, ..*target }, &bounds, &push);
+                            let t = try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, &Target { hurt, grow, ..*target }, &bounds, &push, flip);
                             matches!(t.hit, Some((_, _, _, Hit::Good)))
                         };
                         let p = candidate(hit_on, hit_frame, margin);
@@ -3387,6 +3570,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                             closest = Some((candidate(t.window_on, 0, -t.closest), t.closest));
                         }
                     }
+                }
                 }
             }
             }
@@ -3456,9 +3640,24 @@ pub fn trace(kit: &Kit, partner: Partner, lr: f32, target: &Target, p: &Plan) ->
     let boxes = Boxes::new(kit);
     let hop = boxes.hop(kit, p.attack_on);
     let rise = aerial_rise(kit, p.attack_on);
-    let at = |n: u32| {
+    let plain = |n: u32| {
         let (x, y) = path[(n - 1) as usize];
         if n >= p.attack_on { (x, y - kit.hop[n as usize - 1] + hop[n as usize - 1] + rise) } else { (x, y) }
+    };
+    // An air special (`Move::phys`): its own path from the frame before it showed.
+    let s = p.attack_on.max(2) - 1;
+    let way = kit.attack.phys.map(|ph| {
+        let ((x0, y0), (xp, yp)) = (plain(s), plain(s.max(2) - 1));
+        let spec = if p.flip > 0 { kit.attack.flips[p.flip as usize - 1] } else { &[] };
+        ph.path_flipped(lr * (x0 - xp), y0 - yp, kit.attack.root_up, kit.attack.root_along, p.flip, spec)
+    });
+    let at = |n: u32| match &way {
+        Some(w) if n >= p.attack_on => {
+            let (x0, y0) = plain(s);
+            let (along, up) = w[((n - s) as usize).clamp(1, AIR_PHYS_FRAMES) - 1];
+            (x0 + lr * along, y0 + up)
+        }
+        _ => plain(n),
     };
     let mut out = Vec::new();
     let mut under = push.get((p.attack_on.max(1) - 1) as usize).copied();
@@ -4300,7 +4499,7 @@ mod tests {
     ];
 
     fn around(sends: Sends) -> Kit<'static> {
-        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, depth_flips: false };
+        let attack = Move { boxes: &AROUND, wanted_from: 0.0, wanted_below: f32::MAX, sends, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, phys: None, flips: [&[], &[]], depth_flips: false };
         Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) }
     }
 
@@ -4338,7 +4537,7 @@ mod tests {
             Hitbox { frame: 6, id: 1, forward: 0.0, up: 8.0, radius: 30.0, damage: 2.5, kbg: 10.0, bkb: 30.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             Hitbox { frame: 9, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
-        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, depth_flips: false };
+        let attack = Move { boxes: &BOXES, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, phys: None, flips: [&[], &[]], depth_flips: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, ..with(attack) };
         let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let t = Target { you_x: -100.0, ..at(&target, None) };
@@ -4355,7 +4554,7 @@ mod tests {
             Hitbox { frame: last, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ]));
         const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 0.0, angle: 367, lr: Lr::Position }];
-        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through: false, then_clear: false, depth_flips: false };
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through: false, then_clear: false, phys: None, flips: [&[], &[]], depth_flips: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let target: &'static [(f32, f32)] = Box::leak(vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80].into_boxed_slice());
         let stun: &'static [f32] = Box::leak(vec![stun; 80].into_boxed_slice());
@@ -4391,7 +4590,7 @@ mod tests {
             Hitbox { frame: 9, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ]));
         const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 0.0, angle: 367, lr: Lr::Position }];
-        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through, then_clear: false, depth_flips: false };
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through, then_clear: false, phys: None, flips: [&[], &[]], depth_flips: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let target: &'static [(f32, f32)] = Box::leak(vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80].into_boxed_slice());
         let t = Target { you_x: -100.0, ..at(target, None) };
@@ -4407,7 +4606,7 @@ mod tests {
             let bs = [first, Hitbox { frame: 2, ..first }, Hitbox { frame: 7, forward: later_x, radius: 20.0, damage: 6.0, ..first }];
             let hs = [h];
             let attack = Move { boxes: &bs, wanted_from: 0.0, wanted_below: 5.0, sends: Sends::Up,
-                root_up: &[], root_along: &[], holds: &hs, chosen: &[], through: false, then_clear: clear, depth_flips: false };
+                root_up: &[], root_along: &[], holds: &hs, chosen: &[], through: false, then_clear: clear, phys: None, flips: [&[], &[]], depth_flips: false };
             let kit = Kit { attack, ..kit() };
             let path = [(0.0, 0.0); 40];
             let t = at(&path, None);
@@ -4487,7 +4686,7 @@ mod tests {
                 Hitbox { frame: 12, id: 0, forward: 0.0, up: 8.0, radius: 7.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             ]));
             let holds: &'static [Hold] = Box::leak(Box::new([Hold { frame: 6, id: 1, fkb, angle, lr: Lr::Position }]));
-            let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds, chosen: &[], through: false, then_clear: false, depth_flips: false };
+            let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds, chosen: &[], through: false, then_clear: false, phys: None, flips: [&[], &[]], depth_flips: false };
             let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
             let target = vec![(-4.0, ZELDA_FULL_HOP[12] - 6.0); 80];
             plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&target, None), 1).unwrap()
@@ -4507,7 +4706,7 @@ mod tests {
             Hitbox { frame: 9, id: 0, forward: 10.0, up: 8.0, radius: 3.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ]));
         const HOLDS: [Hold; 1] = [Hold { frame: 6, id: 1, fkb: 30.0, angle: 367, lr: Lr::Forward }];
-        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through: false, then_clear: false, depth_flips: false };
+        let attack = Move { boxes, wanted_from: 4.0, wanted_below: 10.0, sends: Sends::Up, root_up: &[], root_along: &[], holds: &HOLDS, chosen: &[], through: false, then_clear: false, phys: None, flips: [&[], &[]], depth_flips: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let target = vec![(-6.0, ZELDA_FULL_HOP[12] - 6.0); 80];
         let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&target, None), 1).unwrap();
@@ -4539,7 +4738,7 @@ mod tests {
             Hitbox { frame: 6, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
             Hitbox { frame: 7, id: 0, forward: 0.0, up: -10.0, radius: 1.0, damage: 5.0, kbg: 130.0, bkb: 35.0, to: (0.0, 0.0), depth: (0.0, 0.0) },
         ];
-        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, depth_flips: false };
+        let attack = Move { boxes: &BELOW, wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Down, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, phys: None, flips: [&[], &[]], depth_flips: false };
         let still = Kit { drift: Drift { accel: 0.0, max: 0.0, brake: 0.0 }, allow: Jumps::Full, ..with(attack) };
         let low = vec![(0.0, -22.5); 120];
         let p = plan(&still, Partner::Standing { x: 0.0, y: 0.0 }, 1.0, &at(&low, None), 1).unwrap();
