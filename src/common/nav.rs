@@ -15,7 +15,7 @@
 //! One long-lived thread serves it (Smash aborts at about the 60th thread created in a boot). The draw hook never blocks
 //! on it: it takes a pending request only with try_lock, and answers it the next time that layout draws.
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex};
@@ -116,22 +116,33 @@ fn serve() {
     }
 }
 
-/// Reads and writes through `&TcpStream` (no try_clone: the Switch's sockets have no dup).
+/// Plain read() and write() on the stream. Not BufReader or try_clone: on the Switch, BufReader's read_buf path panics
+/// in Skyline's std ("assertion failed: filled <= self.buf.init", core/src/io/borrowed_buf.rs, 2026-11-28), and the
+/// sockets have no dup.
 fn client(stream: &TcpStream) -> std::io::Result<()> {
     let _ = stream.set_nodelay(true);
-    let mut reader = BufReader::new(stream);
+    let mut reader = stream;
     let mut out = stream;
-    let mut line = String::new();
+    let mut pending: Vec<u8> = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 512];
     loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
+        while let Some(end) = pending.iter().position(|&b| b == b'
+') {
+            let line: Vec<u8> = pending.drain(..=end).collect();
+            let text = String::from_utf8_lossy(&line);
+            let answer = handle(text.trim());
+            out.write_all(answer.as_bytes())?;
+            out.write_all(b"
+")?;
+        }
+        if pending.len() > 4096 {
+            pending.clear(); // no line that long is valid
+        }
+        let n = reader.read(&mut chunk)?;
+        if n == 0 || n > chunk.len() {
             return Ok(());
         }
-        let answer = handle(line.trim());
-        out.write_all(answer.as_bytes())?;
-        out.write_all(b"
-")?;
-        out.flush()?;
+        pending.extend_from_slice(&chunk[..n]);
     }
 }
 
