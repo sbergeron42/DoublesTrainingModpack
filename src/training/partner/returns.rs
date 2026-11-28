@@ -3527,7 +3527,11 @@ unsafe fn ah_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
     r.ah_key = Some(key);
     r.ah_you = e.you_x;
     r.ah_rooms = [e.room[0], e.room[1], e.room_wait[0], e.room_wait[1]];
-    let sent = super::plan_worker::submit(Box::new(move || {
+    // On the helpers (a background batch of one task, whose search the other helpers help with), not the plan worker: there the
+    // two-calculation return's job, sent on the same frame, replaced it before it began (Switch 1: 6 of 12).
+    let state = Mutex::new(Some((snap, e)));
+    let sent = super::plan_pool::spawn(1, Box::new(move |_| {
+        let Some((snap, e)) = state.lock().ok().and_then(|mut s| s.take()) else { return };
         HS_RUNNING.store(id, Relaxed);
         if let Ok(mut b) = HS_BEGUN.lock() {
             *b = Some((id, Instant::now()));
@@ -3545,7 +3549,8 @@ unsafe fn ah_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
             *s = Some(part);
         }
         HS_RUNNING.store(0, Relaxed);
-    }));
+    }))
+    .is_some();
     if sent {
         r.ah_job = Some(id);
     }
