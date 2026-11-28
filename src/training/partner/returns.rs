@@ -665,6 +665,8 @@ struct Rep {
     ah_key: Option<String>,
     ah_you: f32,
     ah_rooms: [f32; 4],
+    /// The hitlag check made a frame ahead (`pc_send`), for the frame it's for.
+    pc: Option<std::sync::Arc<PcAhead>>,
 }
 
 /// The flight predicted during the target's hitlag (the two-calculation return, `tc_predict`): `path[i]` on `lf` + 1 + i, as
@@ -873,6 +875,7 @@ impl Rep {
             ah_key: None,
             ah_you: 0.0,
             ah_rooms: [0.0; 4],
+            pc: None,
         }
     }
 
@@ -6314,13 +6317,32 @@ fn check_going_now(r: &mut Rep, now: u32, from: Partner, lr: f32, hit: Hit) -> O
     r.set_hit(hit);
     r.fan_checks += 1;
     r.fan_last = [b'-'; 9];
+    // TAIGA-1-US-42: this frame's plans made on the helpers during the last frame, where they hold (`pc_take`).
+    let ahead = r.pc.take().filter(|p| p.now == now).and_then(|p| pc_take(r, &p, now, from, lr, hit));
+    let shadow = *HS_MODE == HS_SHADOW;
+    let (mut used, mut diffs) = (0u32, 0u32);
     let mut cost = NO_COST;
     let mut first: Option<Plan> = None;
     let mut all = true;
     for k in 0..r.fan.len() {
-        let planned = {
-            let kit = r.kit();
-            plan_on(&kit, from, lr, &r.fan_target(k, now), 1, &mut cost)
+        let made = ahead.as_ref().and_then(|a| a.get(k).copied().flatten());
+        let planned = match made {
+            Some((p, c)) if !shadow => {
+                cost.add(&c);
+                used += 1;
+                p
+            }
+            _ => {
+                let kit = r.kit();
+                let p = plan_on(&kit, from, lr, &r.fan_target(k, now), 1, &mut cost);
+                if let Some((ap, _)) = made {
+                    used += 1;
+                    if format!("{ap:?}") != format!("{p:?}") {
+                        diffs += 1;
+                    }
+                }
+                p
+            }
         };
         let got = reaches(planned);
         let same = match (first, got) {
@@ -6339,12 +6361,122 @@ fn check_going_now(r: &mut Rep, now: u32, from: Partner, lr: f32, hit: Hit) -> O
         first = first.or(got);
     }
     r.fan_plan_us = r.fan_plan_us.max(us_since(start));
+    if ahead.is_some() {
+        hs_log(now, format!("PC used={used} diffs={diffs} all={} us={}", all as u8, us_since(start)));
+    }
     if !all {
         return None;
     }
     r.fan_decided = true;
     r.early = Some(now + 1);
     first
+}
+
+/// TAIGA-1-US-42, the hitlag check a frame ahead: `check_going_now` runs each frame from the gate until the DI shows (up to 16
+/// frames in the Fsmash reps, 16-23 ms each on Switch 1). Its inputs hardly change from one frame to the next: the partner is held,
+/// the fan is fixed. So once a frame's check doesn't decide, the next frame's plans (one a DI, `plan_on`) go to the helpers on a
+/// copy of the rep (`pc_send`), and the next frame takes them (`pc_take`) if the hit, where the partner is and its facing are the
+/// same, the rest of what the plans read is the same text (`going_key`), and your position and the run room fall on the same side
+/// of everything the plans compared (`Track`).
+struct PcAhead {
+    now: u32,
+    hit: Hit,
+    from: Partner,
+    lr: f32,
+    key: String,
+    room: f32,
+    track: std::sync::Arc<Track>,
+    job: super::plan_pool::Job,
+    slots: std::sync::Arc<Vec<Mutex<Option<Made1>>>>,
+}
+
+/// Everything of the rep the check's plans read besides your position (`Target::you_x`, held by the `Track`), as text: the kit's
+/// fields (`kit_as`, `kit_plain`, `jostle_kit`) and the move `set_hit` sets, and the fan (`fan_target`). The fan is written only
+/// at a hit (cleared, `contact`) and once after it (built, `fan_hit`, with the target's percent, weight and gravity), so those
+/// frames stand for it.
+fn going_key(r: &Rep) -> String {
+    format!(
+        "{:?}",
+        (
+            (r.jumps, r.attack, r.ff_menu, r.fast_fall_use, r.push_now, r.chosen, &r.choice),
+            (r.short, r.double_on, r.double_back, r.from_air, r.air_jostle, r.air_jostle_frame, r.fast_fall_on, r.drop),
+            (&r.hop_table, &r.air_hop, &r.floors, &r.floors_drop, &r.hop_ext, &r.short_ext, &r.drop_hop),
+            (r.contact, r.fan_hit, r.fan.len(), r.target_percent, r.target_weight, r.target_gravity),
+        )
+    )
+}
+
+/// After a check that didn't decide (`watch_before_di`): frame `now`'s check's plans to the helpers, on a copy of the rep.
+fn pc_send(r: &mut Rep, now: u32, from: Partner, lr: f32, hit: Hit) {
+    if *HS_MODE == HS_OFF {
+        return;
+    }
+    let Partner::Moving { run_room, .. } = from else { return };
+    let mut snap = r.clone();
+    snap.pc = None;
+    snap.track = None;
+    let key = going_key(&snap);
+    let track = std::sync::Arc::new(Track::default());
+    snap.track = Some(track.clone());
+    let snap = std::sync::Arc::new(snap);
+    let n = snap.fan.len();
+    let slots: std::sync::Arc<Vec<Mutex<Option<Made1>>>> = std::sync::Arc::new((0..n).map(|_| Mutex::new(None)).collect());
+    let stop = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(usize::MAX));
+    let (snap2, slots2) = (snap.clone(), slots.clone());
+    let task = Box::new(move |k: usize| {
+        // The check stops at the first DI that fails: later ones are skipped once one surely does (`pc_take` plans any it needs).
+        if stop.load(core::sync::atomic::Ordering::SeqCst) < k {
+            return;
+        }
+        let mut c = NO_COST;
+        let planned = {
+            let kit = snap2.kit();
+            plan_on(&kit, from, lr, &snap2.fan_target(k, now), 1, &mut c)
+        };
+        if reaches(planned).map_or(true, |p| p.margin < WANTED_MARGIN) {
+            stop.fetch_min(k, core::sync::atomic::Ordering::SeqCst);
+        }
+        if let Ok(mut slot) = slots2[k].lock() {
+            *slot = Some((planned, c));
+        }
+    });
+    let Some(job) = super::plan_pool::spawn(n, task) else {
+        hs_log(now, "PC busy".to_string());
+        return;
+    };
+    r.pc = Some(std::sync::Arc::new(PcAhead { now, hit, from, lr, key, room: run_room, track, job, slots }));
+}
+
+/// On the frame it was made for: the check's plans made ahead, by DI (None: skipped there), if they hold for this frame (live), or
+/// whenever the rest matched (shadow, which plans each DI again and counts differences).
+fn pc_take(r: &mut Rep, p: &PcAhead, now: u32, from: Partner, lr: f32, hit: Hit) -> Option<Vec<Option<Made1>>> {
+    let t0 = Instant::now();
+    let same_from = match (p.from, from) {
+        (Partner::Moving { x, y, vx, turning, .. }, Partner::Moving { x: x2, y: y2, vx: vx2, turning: t2, .. }) => {
+            x.to_bits() == x2.to_bits() && y.to_bits() == y2.to_bits() && vx.to_bits() == vx2.to_bits() && turning == t2
+        }
+        _ => false,
+    };
+    let room_now = match from {
+        Partner::Moving { run_room, .. } => run_room,
+        _ => f32::NAN,
+    };
+    let same = same_from && p.lr.to_bits() == lr.to_bits() && format!("{:?}", p.hit) == format!("{hit:?}") && going_key(r) == p.key;
+    if !same {
+        hs_log(now, format!("PC f={now} same=0 from={} key={}", same_from as u8, (going_key(r) == p.key) as u8));
+        return None;
+    }
+    let waited = Instant::now();
+    let was_done = p.job.done();
+    p.job.finish();
+    let wait_us = us_since(waited);
+    let holds = p.track.holds(r.p1_x, &[(p.room, room_now)]);
+    hs_log(now, format!("PC f={now} same=1 holds={} done_before={} wait_us={wait_us} check_us={} room={}->{} track={:?}", holds as u8,
+                        was_done as u8, us_since(t0), p.room, room_now, p.track.size()));
+    if !holds && *HS_MODE != HS_SHADOW {
+        return None;
+    }
+    Some(p.slots.iter().map(|m| m.lock().ok().and_then(|m| *m)).collect())
 }
 
 /// Whole Drill, before the target's DI shows: goes now if `check_going_now` says so. The plan is made again once the DI shows, in the
@@ -6398,7 +6530,12 @@ unsafe fn watch_before_di(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, no
     };
     let y = PostureModule::pos_y(boma);
     let from = Partner::Moving { x, y, vx, turning: false, run_room: run_room(r.partner, x, lr, status) };
-    let plan = check_going_now(r, now, from, lr, hit)?;
+    let plan = check_going_now(r, now, from, lr, hit);
+    // TAIGA-1-US-42: not decided, so the next frame checks again: its plans to the helpers now.
+    if plan.is_none() && !r.fan_decided {
+        pc_send(r, now + 1, from, lr, hit);
+    }
+    let plan = plan?;
     if cfg!(feature = "partner_shadow_early") {
         return None;
     }

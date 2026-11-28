@@ -79,8 +79,71 @@ fn helper(i: usize) {
             }
         }
         USERS.fetch_sub(1, SeqCst);
+        // No batch waited on: the one handed over to run in the background, if any.
+        if b.is_null() {
+            let job = ASYNC.try_lock().ok().and_then(|a| a.clone());
+            if let Some(job) = job {
+                job.work();
+            }
+        }
         std::thread::sleep(POLL);
     }
+}
+
+/// A batch handed over to run in the background (`spawn`): its tasks own what they read.
+struct AsyncBatch {
+    task: Box<dyn Fn(usize) + Send + Sync>,
+    n: usize,
+    next: AtomicUsize,
+    done: AtomicUsize,
+}
+
+impl AsyncBatch {
+    fn work(&self) {
+        loop {
+            let t = self.next.fetch_add(1, SeqCst);
+            if t >= self.n {
+                break;
+            }
+            (self.task)(t);
+            HELPED.fetch_add(1, SeqCst);
+            self.done.fetch_add(1, SeqCst);
+        }
+    }
+}
+
+static ASYNC: Mutex<Option<std::sync::Arc<AsyncBatch>>> = Mutex::new(None);
+
+/// A background batch's handle.
+#[derive(Clone)]
+pub struct Job(std::sync::Arc<AsyncBatch>);
+
+impl Job {
+    /// Whether every task has run.
+    pub fn done(&self) -> bool {
+        self.0.done.load(SeqCst) >= self.0.n
+    }
+
+    /// Runs the tasks no helper has begun on this thread, then waits for the rest: every task has run when it returns.
+    pub fn finish(&self) {
+        self.0.work();
+        while !self.done() {
+            std::thread::sleep(WAIT);
+        }
+    }
+}
+
+/// Hands `task(0..n)` to the helpers to run in the background, one background batch at a time: None while another hasn't finished
+/// (or the slot is busy this instant). `Job::finish` runs what's left and waits.
+pub fn spawn(n: usize, task: Box<dyn Fn(usize) + Send + Sync>) -> Option<Job> {
+    start();
+    let mut slot = ASYNC.try_lock().ok()?;
+    if slot.as_ref().map_or(false, |b| b.done.load(SeqCst) < b.n) {
+        return None;
+    }
+    let batch = std::sync::Arc::new(AsyncBatch { task, n, next: AtomicUsize::new(0), done: AtomicUsize::new(0) });
+    *slot = Some(batch.clone());
+    Some(Job(batch))
 }
 
 /// Runs `task(0..n)`, each once, on this thread and the helpers; returns when all are done. If another batch is running, all on
