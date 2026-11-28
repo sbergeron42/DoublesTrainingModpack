@@ -1,4 +1,4 @@
-//! Nav service (`nav_service` builds only): the game's own UI state for the PC's menu navigation, instead of reading the
+//! Nav service (every build but a tagged release; see `enabled`): the game's own UI state for the PC's menu navigation, instead of reading the
 //! screen from a capture card (SSBU Reversing Agent docs/NAV_SERVICE.md).
 //!
 //! The draw hook (ui/mod.rs) sees every UI layout every frame, by name. From it this module keeps:
@@ -70,6 +70,12 @@ static REQUEST: Mutex<Option<Request>> = Mutex::new(None);
 
 fn now_ms() -> u64 {
     START.elapsed().as_millis() as u64
+}
+
+/// On in every build but a tagged release (tools/release.py sets DTM_RELEASE_TAG), so the published plugin never opens
+/// a port; the `nav_service` feature turns it on in a tagged build too. Off, the draw hook returns at its first check.
+pub fn enabled() -> bool {
+    cfg!(feature = "nav_service") || crate::common::release::RELEASE_TAG.is_none()
 }
 
 /// Starts the server thread, once.

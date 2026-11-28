@@ -64,7 +64,6 @@ pub unsafe fn handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u64) 
         .to_str()
         .unwrap_or("");
     let root_pane = &mut *(*layout).root_pane;
-    #[cfg(feature = "nav_service")]
     crate::common::nav::on_draw(layout_name, root_pane as *const Pane);
     pane_cache::set_active(is_training_mode() && is_ready_go());
 
