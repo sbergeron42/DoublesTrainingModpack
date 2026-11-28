@@ -787,6 +787,9 @@ pub struct FighterKit {
     /// Each air special's own motion (`plan::Move::phys`): the move line's `phys_<name>=m,lo,g,cap,mx,brake,from` (TAIGA-1-US-31).
     /// None for the aerials, and an air special without one isn't planned.
     pub air_phys: [Option<AirPhys>; 9],
+    /// Each air special's B-reverse and wavebounce (`plan::Move::flips`): the move line's `brev_<name>=` and `wave_<name>=` (the frame
+    /// it turns on, then its drift by frame; TAIGA-1-US-31). Empty: none.
+    pub air_flip: [[Vec<f32>; 2]; 9],
     /// Its jostle box tables (`jostle` lines; the push between fighters, `plan::Jostle`), by name: `jump_f`, `jump_b`, `double_f`,
     /// `double_b`, `fall` and `fall_aerial` by motion frame from 0, and each aerial's (`Aerial::name`) by game frame of the attack from
     /// 1. Each entry is (back, front, low, high) from its position along its facing (SSBU Reversing Agent
@@ -813,6 +816,8 @@ pub struct FighterKit {
     pub ground_carry: [Option<(f32, f32)>; GROUND_MOVE_COUNT],
     /// `grev <move> turn= g= d=vin:... r=vin:...` (TAIGA-1-US-7): a special's reversed paths (`plan::RevSpecial`).
     pub ground_rev: [Option<RevSpecial>; GROUND_MOVE_COUNT],
+    /// The jump-canceled up special's carried speed (`gjc special_hi first= mul= brake=`, TAIGA-1-US-31; `GroundMotion::jc_carry`).
+    pub ground_jc: [Option<(f32, f32, f32)>; GROUND_MOVE_COUNT],
     /// How each move moves the partner (the `.gatk` lines, SSBU Reversing Agent `.lab/partner/hurtfiles/gm_attack.py`): whether its
     /// motion moves the fighter (`gmotion`, motion_list.bin's move flag), the rule's worst error on its ground captures (`gcheck`,
     /// none where it wasn't captured: an angled move takes its straight move's), and the up and down smashes' start in frames
@@ -1118,6 +1123,7 @@ impl FighterKit {
             depth_flip: Vec::new(),
             air_root: Default::default(),
             air_phys: [None; 9],
+            air_flip: Default::default(),
             jostle: Vec::new(),
             ground_boxes: Vec::new(),
             ground_air: Default::default(),
@@ -1130,6 +1136,7 @@ impl FighterKit {
             ground_first: [0.0; GROUND_MOVE_COUNT],
             ground_carry: [None; GROUND_MOVE_COUNT],
             ground_rev: [None; GROUND_MOVE_COUNT],
+            ground_jc: [None; GROUND_MOVE_COUNT],
             ground_moves: [None; GROUND_MOVE_COUNT],
             ground_check: [None; GROUND_MOVE_COUNT],
             ground_start: [0; GROUND_MOVE_COUNT],
@@ -1214,6 +1221,14 @@ impl FighterKit {
                     let kv = |k: &str| rest.iter().find_map(|w| w.strip_prefix(k)).and_then(|v| v.parse::<f32>().ok());
                     let (Some(mul), Some(brake)) = (kv("mul="), kv("brake=")) else { return Err(format!("line {}: gcarry needs mul= and brake=", n + 1)) };
                     kit.ground_carry[g.index()] = Some((mul, brake));
+                }
+                "gjc" => {
+                    let g = rest.first().and_then(|m| GroundMove::parse(m)).ok_or_else(|| format!("line {}: gjc needs a move", n + 1))?;
+                    let kv = |k: &str| rest.iter().find_map(|w| w.strip_prefix(k)).and_then(|v| v.parse::<f32>().ok());
+                    let (Some(first), Some(mul), Some(brake)) = (kv("first="), kv("mul="), kv("brake=")) else {
+                        return Err(format!("line {}: gjc needs first=, mul= and brake=", n + 1));
+                    };
+                    kit.ground_jc[g.index()] = Some((first, mul, brake));
                 }
                 "grev" => {
                     let g = rest.first().and_then(|m| GroundMove::parse(m)).ok_or_else(|| format!("line {}: grev needs a move", n + 1))?;
@@ -1308,6 +1323,7 @@ impl FighterKit {
                             kit.air_phys[a.index()] =
                                 Some(AirPhys { m: ph[0], lo: ph[1], g: ph[2], cap: ph[3], mx: ph[4], brake: ph[5], from: ph[6] as u32 });
                         }
+                        kit.air_flip[a.index()] = [list(&format!("brev_{}", a.name()))?, list(&format!("wave_{}", a.name()))?];
                     }
                 }
                 "jostle" => {
@@ -1382,6 +1398,12 @@ impl FighterKit {
         self.jostle.iter().find(|(n, _)| n == name).map_or(&[], |(_, t)| t.as_slice())
     }
 
+    /// An air special's B-reverse and wavebounce (`plan::Move::flips`).
+    fn flips_of(&self, a: Aerial) -> [&[f32]; 2] {
+        let [b, w] = &self.air_flip[a.index()];
+        [b.as_slice(), w.as_slice()]
+    }
+
     /// The planner's move for a hit.
     pub fn attack(&self, hit: &Hit) -> Move<'_> {
         let [up, along] = &self.air_root[hit.aerial.index()];
@@ -1396,7 +1418,7 @@ impl FighterKit {
                 holds: &s.holds,
                 chosen: &s.chosen,
                 through: true,
-                then_clear: false, phys: self.air_phys[hit.aerial.index()], depth_flips: self.flips(hit.aerial.name()),
+                then_clear: false, phys: self.air_phys[hit.aerial.index()], flips: self.flips_of(hit.aerial), depth_flips: self.flips(hit.aerial.name()),
             };
         }
         Move {
@@ -1408,7 +1430,7 @@ impl FighterKit {
             root_along: along,
             holds: &self.holds[hit.aerial.index()],
             chosen: if hit.split { self.chosen_of(hit.aerial, hit.sends) } else { &[] },
-            through: false, then_clear: false, phys: self.air_phys[hit.aerial.index()], depth_flips: self.flips(hit.aerial.name()),
+            through: false, then_clear: false, phys: self.air_phys[hit.aerial.index()], flips: self.flips_of(hit.aerial), depth_flips: self.flips(hit.aerial.name()),
         }
     }
 
@@ -1610,7 +1632,7 @@ impl FighterKit {
                 holds: &s.holds,
                 chosen: &s.chosen,
                 through: true,
-                then_clear: false, phys: None, depth_flips: self.flips(hit.mv.name()),
+                then_clear: false, phys: None, flips: [&[], &[]], depth_flips: self.flips(hit.mv.name()),
             };
         }
         if hit.late {
@@ -1627,7 +1649,7 @@ impl FighterKit {
                     // Hit 2 alone counts too: hit 1 is a hold it may come through (`plan::held`, with the game's rule for a hit on a
                     // target already flying, `knockback::compose`), or miss.
                     through: false,
-                    then_clear: false, phys: None, depth_flips: self.flips(hit.mv.name()),
+                    then_clear: false, phys: None, flips: [&[], &[]], depth_flips: self.flips(hit.mv.name()),
                 };
             }
         }
@@ -1644,7 +1666,7 @@ impl FighterKit {
             } else {
                 &[]
             },
-            through: false, then_clear: false, phys: None, depth_flips: self.flips(hit.mv.name()),
+            through: false, then_clear: false, phys: None, flips: [&[], &[]], depth_flips: self.flips(hit.mv.name()),
         }
     }
 
@@ -1657,7 +1679,7 @@ impl FighterKit {
             // `catch_dash_brake_mul` times the ground brake (common.prc 1.6), carried as a start that lasts the whole grab. A stand-in:
             // Falcon's measured slide ignores the speed it starts at (PC lane gr1, 2026-11-22: out of slow dashes this came up to
             // 2.7 units short).
-            return GroundMotion { kind: mv.kind(), moves: false, start: CATCH_DASH_SLIDE, start_brake: CATCH_DASH_BRAKE, lead: 0, reverses: false, first_step: 0.0, skip: 0, carry: None, rev: None, rev_on: None };
+            return GroundMotion { kind: mv.kind(), moves: false, start: CATCH_DASH_SLIDE, start_brake: CATCH_DASH_BRAKE, lead: 0, reverses: false, first_step: 0.0, skip: 0, carry: None, rev: None, rev_on: None, jc_carry: None };
         }
         GroundMotion {
             kind: mv.kind(),
@@ -1673,6 +1695,7 @@ impl FighterKit {
             carry: self.ground_carry[i],
             rev: self.ground_rev[i],
             rev_on: None,
+            jc_carry: self.ground_jc[i],
         }
     }
 

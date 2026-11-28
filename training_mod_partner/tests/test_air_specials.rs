@@ -1,5 +1,26 @@
 //! TAIGA-1-US-31: an air special's path (`plan::AirPhys`).
+use training_mod_partner::kit::{FighterKit, AIR_SPECIALS};
 use training_mod_partner::plan::AirPhys;
+
+/// The lane kits with the fitted air specials (SSBU Reversing Agent .lab/dtm/US-31/merge_kits.py) all parse, and say which air
+/// specials they plan: `AIR_KITS=<dir> cargo test --test test_air_specials -- --nocapture`. Skipped without it.
+#[test]
+fn air_kits_load() {
+    let Ok(dir) = std::env::var("AIR_KITS") else { return };
+    let (mut ok, mut specials) = (0, 0);
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let path = e.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let kit = FighterKit::parse(&text).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+        ok += 1;
+        let have: Vec<_> = AIR_SPECIALS.iter().filter(|a| kit.air_phys[a.index()].is_some()).map(|a| a.name()).collect();
+        specials += have.len();
+        if !have.is_empty() {
+            println!("{} {:?}", path.file_name().unwrap().to_string_lossy(), have);
+        }
+    }
+    println!("parsed {ok}, air specials with a path {specials}");
+}
 
 #[test]
 fn an_air_special_that_keeps_the_jump_moves_as_the_jump() {
@@ -10,6 +31,21 @@ fn an_air_special_that_keeps_the_jump_moves_as_the_jump() {
     assert!((p[9].1 - 5.515).abs() < 0.01, "{:?}", p[9]);
     let fall = fireball.path(0.5, -1.5, &[], &[]);
     assert!((fall[2].1 + 4.5).abs() < 1e-4 && (fall[2].0 - 1.5).abs() < 1e-4, "{:?}", fall[2]);
+}
+
+#[test]
+fn a_b_reverse_turns_its_momentum_and_own_motion_and_a_wavebounce_only_its_momentum() {
+    // Coming in at 1.0 along the facing, no gravity, no brake, a root of 2 a frame along: on frame 4 it turns.
+    let along: Vec<f32> = (1..=10).map(|k| 2.0 * k as f32).collect();
+    let ph = AirPhys { m: 1.0, lo: -9.0, g: 0.0, cap: 9.0, mx: 1.0, brake: 0.0, from: 0 };
+    let plain = ph.path(1.0, 0.0, &[], &along);
+    assert!((plain[5].0 - 18.0).abs() < 1e-4, "{:?}", plain[5]);
+    // B-reversed: frames 1-3 as plain (3 each: 9), then -3 each (frame 6: 9 - 9 = 0), plus the drift from frame 4 on.
+    let b = ph.path_flipped(1.0, 0.0, &[], &along, 1, &[4.0, -0.5, -1.0]);
+    assert!((b[2].0 - 9.0).abs() < 1e-4 && (b[3].0 - (6.0 - 0.5)).abs() < 1e-4 && (b[5].0 - (0.0 - 1.0)).abs() < 1e-4, "{:?}", &b[..6]);
+    // Wavebounced: frames 1-3 its own motion back (1 - 2 = -1 each: -3), then the momentum back and its motion forward (-1 + 2).
+    let w = ph.path_flipped(1.0, 0.0, &[], &along, 2, &[4.0]);
+    assert!((w[2].0 + 3.0).abs() < 1e-4 && (w[5].0 - 0.0).abs() < 1e-4, "{:?}", &w[..6]);
 }
 
 #[test]
