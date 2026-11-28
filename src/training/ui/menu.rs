@@ -274,6 +274,13 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
     let profile_tabs_clone = app.profile_tabs.clone();
     let app_checkboxes = app.checkboxes.clone();
     let tab = app.selected_tab();
+    // The Return Moves page's hits, Hit 1 to Hit 5: the move each is set to (TAIGA-1-US-24), and whether its Jump and Fast Fall
+    // have nothing to do (TAIGA-1-US-39). Empty on other pages.
+    let hit_moves: Vec<&str> = training_mod_tui::RETURN_STEP_ROWS
+        .iter()
+        .filter_map(|id| tab.submenus.iter().find(|s| s.id == *id))
+        .map(|s| s.toggles.iter().find(|t| t.value != 0).map_or("None", |t| t.title))
+        .collect();
     for row in 0..NX_SUBMENU_ROWS {
         let menu_button_row = root_pane
             .find_pane_by_name_recursive_expect(format!("TrModMenuButtonRow{row}").as_str());
@@ -294,13 +301,20 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
                     && row == tab.submenus.state.selected_row().unwrap()
                     && col == tab.submenus.state.selected_col().unwrap();
 
-                // Set Pane Visibility. A hit of the Return Moves page shows its move (TAIGA-1-US-24): "Hit 2: Back Air".
-                match training_mod_tui::return_step_of(submenu.id) {
-                    Some(_) => {
+                // Set Pane Visibility. A hit of the Return Moves page shows its move (TAIGA-1-US-24): "Hit 2: Back Air"; its Jump
+                // and Fast Fall show theirs (TAIGA-1-US-39): "Jump: Short Hop", dimmed where the hit's move has no jump.
+                let mut unused = false;
+                match (training_mod_tui::return_step_of(submenu.id), training_mod_tui::hit_movement_of(submenu.id)) {
+                    (Some(_), _) => {
                         let on = submenu.toggles.iter().find(|t| t.value != 0).map_or("None", |t| t.title);
                         title_text.set_text_string(&format!("{}: {}", submenu.title, on));
                     }
-                    None => title_text.set_text_string(submenu.title),
+                    (None, Some(hit)) => {
+                        let on = submenu.toggles.iter().find(|t| t.value != 0).map_or("Auto", |t| t.title);
+                        title_text.set_text_string(&format!("{}: {}", submenu.title, on));
+                        unused = hit_moves.get(hit as usize - 1).map_or(false, |m| training_mod_tui::move_has_no_jump(m));
+                    }
+                    (None, None) => title_text.set_text_string(submenu.title),
                 }
 
                 // In the actual 'layout.arc' file, every icon image is stacked
@@ -356,6 +370,10 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
                     title_text.text_shadow_enable(false);
                     title_text.text_outline_enable(false);
                     title_text.set_color(178, 199, 211, 255);
+                }
+                if unused {
+                    // Greyed: the hit is None or its move is from the ground (TAIGA-1-US-39). Still opens, as any button does.
+                    title_text.set_color(104, 116, 124, 255);
                 }
                 menu_button.set_visible(true);
                 // A checkbox setting (Grab on Reset) shows its box, ticked when on, as a toggle page's buttons do

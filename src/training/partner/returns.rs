@@ -456,6 +456,8 @@ struct Rep {
     // The jumps the Return Jump row allows. Once the jump is under way: whether it's a short hop, the airborne frame its double
     // jump shows on (0 for none yet) and the stick it had, and the heights it's following when they aren't the full hop's.
     jumps: Jumps,
+    // The hit's Fast Fall (TAIGA-1-US-39: each hit of the Return Moves page has its own; it was the Partner tab's Fast Fall).
+    fast_fall_use: PartnerFastFall,
     // The Return Move row, and the move this exchange plans with: the one it was taken for, or the last tried. `attack` is the
     // planner's move for it.
     moves: PartnerMove,
@@ -695,6 +697,7 @@ impl Rep {
             air_path: Vec::new(),
             special_air: false,
             jumps: Jumps::Auto,
+            fast_fall_use: PartnerFastFall::AUTO,
             moves: PartnerMove::AUTO,
             attack: NO_MOVE,
             chosen: NO_HIT,
@@ -862,7 +865,7 @@ impl Rep {
 
     fn kit_plain(&self) -> Kit<'_> {
         let (allow, attack, base) = (self.jumps, self.attack, base_kit());
-        let fast_fall = if read_with(&MENU, |m| m.partner_ff_use) == PartnerFastFall::NO { FastFall::Never } else { FastFall::Auto };
+        let fast_fall = if self.fast_fall_use == PartnerFastFall::NO { FastFall::Never } else { FastFall::Auto };
         let base = Kit { fast_fall, ..base };
         let jostle = self.jostle_kit();
         if self.short || self.double_on > 0 || self.fast_fall_on > 0 {
@@ -1831,14 +1834,16 @@ fn is_attack_status(status: i32) -> bool {
 pub fn begin() {
     let stimulus = read_with(&MENU, |m| m.partner_stimulus).get_random();
     let reaction = read_with(&MENU, |m| m.partner_reaction).get_random();
-    let jumps = match read_with(&MENU, |m| m.partner_jump) {
+    // The hit of the Return Moves page this return is on (TAIGA-1-US-24): Hit 1, the Return Move row, unless an exchange goes on.
+    // Its own Jump and Fast Fall since TAIGA-1-US-39.
+    let moves = super::sequence::current_move();
+    let (jump, fast_fall_use) = super::sequence::current_movement();
+    let jumps = match jump {
         PartnerJump::FULL_HOP => Jumps::Full,
         PartnerJump::SHORT_HOP => Jumps::Short,
         PartnerJump::DOUBLE_JUMP => Jumps::Double,
         _ => Jumps::Auto,
     };
-    // The hit of the Return Moves page this return is on (TAIGA-1-US-24): Hit 1, the Return Move row, unless an exchange goes on.
-    let moves = super::sequence::current_move();
     if let Ok(mut r) = REP.lock() {
         let (mut path, mut stun) = (core::mem::take(&mut r.path), core::mem::take(&mut r.stun));
         let (mut shapes, scratch) = (core::mem::take(&mut r.shapes), core::mem::take(&mut r.scratch));
@@ -1857,6 +1862,7 @@ pub fn begin() {
         r.air_hop = air_hop;
         r.hop_table = hop_table;
         r.jumps = jumps;
+        r.fast_fall_use = fast_fall_use;
         r.moves = moves;
         r.set_hit(fallback_hit());
         r.stimulus = if stimulus == PartnerStimulus::empty() { PartnerStimulus::MOVE_START } else { stimulus };
@@ -2501,6 +2507,11 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     let air_from = if start == Start::Air {
         fall_ahead(r, boma, x, y, vx, vy);
         r.from_air = true;
+        // Full Hop or Short Hop with the partner already in the air (a hit after an aerial one): it can't hop, so the hit plans as
+        // Auto, its double jump included (TAIGA-1-US-39, the user's choice 2026-11-28). Before, it only fell.
+        if r.jumps == Jumps::Full || r.jumps == Jumps::Short {
+            r.jumps = Jumps::Auto;
+        }
         r.air_jostle = partner_air_jostle(MotionModule::motion_kind(boma));
         r.air_jostle_frame = MotionModule::frame(boma);
         let double_from = r.double_from(boma);
@@ -2598,7 +2609,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     let mut extra_whole = false;
     // Fast Fall = Yes (the user, 2026-11-20, "add always fast fall as a style option"; its own row since 2026-11-21): a pass with
     // only fast falls first (with every jump Return Jump allows), then one without where none landed well. No: never (`Rep::kit`).
-    let ff_yes = read_with(&MENU, |m| m.partner_ff_use) == PartnerFastFall::YES;
+    let ff_yes = r.fast_fall_use == PartnerFastFall::YES;
     let passes: Vec<(&[Step], FastFall)> = if ff_yes {
         vec![(&PLAIN_STEPS[..], FastFall::Only), (&PLAIN_STEPS[..], FastFall::Never), (&EXTRA_STEPS[..], FastFall::Never)]
     } else {

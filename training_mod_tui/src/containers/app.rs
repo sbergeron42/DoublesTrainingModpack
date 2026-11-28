@@ -115,10 +115,33 @@ pub fn migrate_mode_row(menu: &mut serde_json::Map<String, serde_json::Value>) {
     menu.insert(RETURN_ROW.to_string(), ret.to_vec().into());
 }
 
+/// The Partner tab's Return Jump and Fast Fall rows before TAIGA-1-US-39: one setting for every return.
+pub const OLD_JUMP_ROW: &str = "partner_jump";
+pub const OLD_FAST_FALL_ROW: &str = "partner_ff_use";
+/// Each hit's Jump and Fast Fall on the Return Moves page since TAIGA-1-US-39, Hit 1 to Hit 5.
+pub const HIT_JUMP_ROWS: [&str; 5] =
+    ["partner_hit_1_jump", "partner_hit_2_jump", "partner_hit_3_jump", "partner_hit_4_jump", "partner_hit_5_jump"];
+pub const HIT_FAST_FALL_ROWS: [&str; 5] =
+    ["partner_hit_1_ff", "partner_hit_2_ff", "partner_hit_3_ff", "partner_hit_4_ff", "partner_hit_5_ff"];
+
+/// A saved menu from before TAIGA-1-US-39: its Return Jump and Fast Fall become every hit's Jump and Fast Fall, so the partner
+/// moves as it did. The old keys always go; a hit's row saved already is kept. The rows have the same choices (and length) as before.
+pub fn migrate_hit_movement(menu: &mut serde_json::Map<String, serde_json::Value>) {
+    for (old, rows) in [(OLD_JUMP_ROW, HIT_JUMP_ROWS), (OLD_FAST_FALL_ROW, HIT_FAST_FALL_ROWS)] {
+        let Some(value) = menu.remove(old) else { continue };
+        for row in rows {
+            if !menu.contains_key(row) {
+                menu.insert(row.to_string(), value.clone());
+            }
+        }
+    }
+}
+
 /// Every migration a saved menu ("menu" or "defaults_menu") needs, oldest first.
 pub fn migrate_menu(menu: &mut serde_json::Map<String, serde_json::Value>) {
     migrate_return_move_row(menu);
     migrate_mode_row(menu);
+    migrate_hit_movement(menu);
 }
 
 /// The Partner tab's Grab & Throw button: its own page of the grab settings (TAIGA-1-US-14). The rows keep their saved keys.
@@ -133,6 +156,44 @@ pub const RETURN_STEP_ROWS: [&str; 5] = [RETURN_MOVE_ROW, "partner_hit_2", "part
 /// Which hit (1 to 5) a Return Moves row is, if it is one.
 pub fn return_step_of(id: &str) -> Option<u8> {
     RETURN_STEP_ROWS.iter().position(|r| *r == id).map(|i| i as u8 + 1)
+}
+
+/// The Return Moves page's columns since TAIGA-1-US-39: each hit's move, Jump and Fast Fall on one line.
+pub const RETURN_MOVES_COLUMNS: usize = 3;
+
+/// Which hit (1 to 5) a Jump or Fast Fall row of the Return Moves page belongs to, if it is one (TAIGA-1-US-39).
+pub fn hit_movement_of(id: &str) -> Option<u8> {
+    HIT_JUMP_ROWS
+        .iter()
+        .position(|r| *r == id)
+        .or_else(|| HIT_FAST_FALL_ROWS.iter().position(|r| *r == id))
+        .map(|i| i as u8 + 1)
+}
+
+/// Whether a hit's move leaves its Jump and Fast Fall nothing to do: None (Hits 2 to 5), or a move from the ground (jab, dash
+/// attack, tilts, smashes, Grab, the plain specials). By the Return Move names, as the rows show them (TAIGA-1-US-39).
+pub fn move_has_no_jump(name: &str) -> bool {
+    matches!(
+        name,
+        "None"
+            | "Jab"
+            | "Dash Attack"
+            | "Forward Tilt"
+            | "Up Tilt"
+            | "Down Tilt"
+            | "Forward Smash"
+            | "Up Smash"
+            | "Down Smash"
+            | "Forward Tilt Up"
+            | "Forward Tilt Down"
+            | "Forward Smash Up"
+            | "Forward Smash Down"
+            | "Grab"
+            | "Neutral Special"
+            | "Side Special"
+            | "Up Special"
+            | "Down Special"
+    )
 }
 
 #[derive(PartialEq, Debug, Serialize, Clone, Copy)]
