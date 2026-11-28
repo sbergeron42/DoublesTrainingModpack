@@ -4982,6 +4982,11 @@ pub unsafe fn css_restore_loop_hook(ctx: &mut skyline::hooks::InlineCtx) {
             // Use secondary hash if saved, otherwise fall back to primary.
             let secondary = if saved_secondary != 0 { saved_secondary } else { saved_hash };
             core::ptr::write_volatile(main_bss.add(0x40) as *mut u64, secondary);
+            // Costume at +0x48 (u8; the panel's +0x210), with its fighter (TAIGA-1-US-48). The game keeps it only for
+            // entries 0/1, so without this P3/P4 came back in the default costume, the same as a human with that
+            // fighter's default (Switch 1, 2026-11-28: P3's saved costume 1, its slot's +0x48 0; P2's 2 and 2).
+            let saved_costume = SAVED_CSS_COSTUME[entry_idx].load(Ordering::Relaxed) as u8;
+            core::ptr::write_volatile(main_bss.add(0x48), saved_costume);
         }
 
         // Team color at +0x34.
