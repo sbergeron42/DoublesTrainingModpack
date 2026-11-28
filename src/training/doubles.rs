@@ -288,6 +288,19 @@ const DOUBLES_DEBUG_LOG: &str = "sd:/ultimate/TrainingModpack/doubles_debug.log"
 ///
 /// Gated behind the `doubles_debug_log` feature flag — no-op in release builds
 /// to avoid format! allocations and SD card I/O every frame.
+/// TAIGA-1-US-48 probe: a few lines per CSS visit to sd:/ultimate/TrainingModpack/css_costume_probe.log (appended).
+#[cfg(feature = "css_costume_probe")]
+pub fn costume_probe(msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("sd:/ultimate/TrainingModpack/css_costume_probe.log") {
+        let _ = writeln!(f, "{}", msg);
+    }
+}
+
+#[cfg(not(feature = "css_costume_probe"))]
+#[inline(always)]
+pub fn costume_probe(_msg: &str) {}
+
 #[cfg(feature = "doubles_debug_log")]
 pub fn debug_log(msg: &str) {
     use std::io::Write;
@@ -4924,6 +4937,14 @@ pub unsafe fn css_restore_loop_hook(ctx: &mut skyline::hooks::InlineCtx) {
         ));
     }
 
+    if cfg!(feature = "css_costume_probe") && main_bss_ptr != 0 {
+        let b = main_bss_ptr as *const u8;
+        let bytes: Vec<String> = (0..0xA0).map(|o| format!("{:02x}", core::ptr::read_volatile(b.add(o)))).collect();
+        costume_probe(&format!("restore entry={} saved_count={} saved_costume={} saved_hash={:#018x} bss[0..a0]={}",
+            entry_idx, saved_count, SAVED_CSS_COSTUME[entry_idx.min(3)].load(Ordering::Relaxed),
+            SAVED_CSS_HASH[entry_idx.min(3)].load(Ordering::Relaxed), bytes.join("")));
+    }
+
     if saved_count == 0 || entry_idx >= saved_count {
         return;
     }
@@ -5502,6 +5523,8 @@ pub unsafe fn clone_write_hook(config: *mut u8, entry_index: u32, byte_flag: u8,
             let panel_costume = read_css_panel_costume(entry_index);
             core::ptr::write_volatile(config.add(0x90) as *mut u8, panel_costume);
         }
+        costume_probe(&format!("clone entry={} config_costume_before={} panel_hash={:#018x} panel_costume={}",
+            entry_index, saved_costume, panel_hash, read_css_panel_costume(entry_index)));
 
         // Override CPU level so entries 2/3 get their CSS-selected level
         // instead of CPU1's. Two config fields matter:
@@ -5778,6 +5801,9 @@ unsafe fn save_css_state_for_reentry() {
         );
     }
     SAVED_CSS_SLOT_COUNT.store(count, Ordering::Relaxed);
+    costume_probe(&format!("save count={} costumes={:?} hashes={:#x?}", count,
+        (0..4).map(|i| SAVED_CSS_COSTUME[i].load(Ordering::Relaxed)).collect::<Vec<_>>(),
+        (0..4).map(|i| SAVED_CSS_HASH[i].load(Ordering::Relaxed)).collect::<Vec<_>>()));
     let shown = if TEAM_MODE.load(Ordering::Relaxed) { CSS_SHOWN_SLOTS.load(Ordering::Relaxed) } else { 0 };
     SAVED_CSS_SHOWN.store(shown, Ordering::Relaxed);
     debug_log(&format!("save_css_state: {} slots saved, {} shown", count, shown));
