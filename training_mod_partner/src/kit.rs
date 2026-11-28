@@ -791,6 +791,13 @@ pub struct FighterKit {
     pub ground_carry: [Option<(f32, f32)>; GROUND_MOVE_COUNT],
     /// `grev <move> turn= g= d=vin:... r=vin:...` (TAIGA-1-US-7): a special's reversed paths (`plan::RevSpecial`).
     pub ground_rev: [Option<RevSpecial>; GROUND_MOVE_COUNT],
+    /// `gturn <move> turn= g= d=vin:... r=vin:...` (TAIGA-1-US-27): a special pressed as a turnaround (`plan::TURN_PRESS_X`),
+    /// its paths as `grev`'s (along the facing it had before the press).
+    pub ground_turn: [Option<RevSpecial>; GROUND_MOVE_COUNT],
+    /// `gwave <move> turn= g= d=vin:... r=vin:...` (TAIGA-1-US-27): a wavebounce, the turnaround press then the stick back for
+    /// `plan::REV_HOLD` frames, so the special keeps the facing it had; `turn` the frame it faces that way again. Its paths are
+    /// along the facing against the final one (as `grev`'s against `lr`), so the planner reads them as a reversed special's.
+    pub ground_wave: [Option<RevSpecial>; GROUND_MOVE_COUNT],
     /// How each move moves the partner (the `.gatk` lines, SSBU Reversing Agent `.lab/partner/hurtfiles/gm_attack.py`): whether its
     /// motion moves the fighter (`gmotion`, motion_list.bin's move flag), the rule's worst error on its ground captures (`gcheck`,
     /// none where it wasn't captured: an angled move takes its straight move's), and the up and down smashes' start in frames
@@ -1103,6 +1110,8 @@ impl FighterKit {
             ground_first: [0.0; GROUND_MOVE_COUNT],
             ground_carry: [None; GROUND_MOVE_COUNT],
             ground_rev: [None; GROUND_MOVE_COUNT],
+            ground_turn: [None; GROUND_MOVE_COUNT],
+            ground_wave: [None; GROUND_MOVE_COUNT],
             ground_moves: [None; GROUND_MOVE_COUNT],
             ground_check: [None; GROUND_MOVE_COUNT],
             ground_start: [0; GROUND_MOVE_COUNT],
@@ -1188,10 +1197,11 @@ impl FighterKit {
                     let (Some(mul), Some(brake)) = (kv("mul="), kv("brake=")) else { return Err(format!("line {}: gcarry needs mul= and brake=", n + 1)) };
                     kit.ground_carry[g.index()] = Some((mul, brake));
                 }
-                "grev" => {
-                    let g = rest.first().and_then(|m| GroundMove::parse(m)).ok_or_else(|| format!("line {}: grev needs a move", n + 1))?;
+                "grev" | "gturn" | "gwave" => {
+                    let word = words[0];
+                    let g = rest.first().and_then(|m| GroundMove::parse(m)).ok_or_else(|| format!("line {}: {word} needs a move", n + 1))?;
                     let turn = rest.iter().find_map(|w| w.strip_prefix("turn=")).and_then(|v| v.parse::<u8>().ok())
-                        .ok_or_else(|| format!("line {}: grev needs turn=", n + 1))?;
+                        .ok_or_else(|| format!("line {}: {word} needs turn=", n + 1))?;
                     let path = |k: &str| -> Result<RevPath, String> {
                         let Some(v) = rest.iter().find_map(|w| w.strip_prefix(k)) else { return Ok(RevPath::NONE) };
                         let (vin, list) = match v.split_once(':') { Some((a, b)) => (a, b), None => ("0", v) };
@@ -1202,7 +1212,12 @@ impl FighterKit {
                         }
                         Ok(p)
                     };
-                    kit.ground_rev[g.index()] = Some(RevSpecial { turn, g: path("g=")?, d: path("d=")?, r: path("r=")? });
+                    let rs = Some(RevSpecial { turn, g: path("g=")?, d: path("d=")?, r: path("r=")? });
+                    match word {
+                        "gturn" => kit.ground_turn[g.index()] = rs,
+                        "gwave" => kit.ground_wave[g.index()] = rs,
+                        _ => kit.ground_rev[g.index()] = rs,
+                    }
                 }
                 "gcheck" => {
                     for (i, v) in per_move(rest, n)? {
@@ -1625,7 +1640,7 @@ impl FighterKit {
             // `catch_dash_brake_mul` times the ground brake (common.prc 1.6), carried as a start that lasts the whole grab. A stand-in:
             // Falcon's measured slide ignores the speed it starts at (PC lane gr1, 2026-11-22: out of slow dashes this came up to
             // 2.7 units short).
-            return GroundMotion { kind: mv.kind(), moves: false, start: CATCH_DASH_SLIDE, start_brake: CATCH_DASH_BRAKE, lead: 0, reverses: false, first_step: 0.0, skip: 0, carry: None, rev: None, rev_on: None };
+            return GroundMotion { kind: mv.kind(), moves: false, start: CATCH_DASH_SLIDE, start_brake: CATCH_DASH_BRAKE, lead: 0, reverses: false, first_step: 0.0, skip: 0, carry: None, rev: None, turn: None, wave: None, rev_on: None };
         }
         GroundMotion {
             kind: mv.kind(),
@@ -1640,6 +1655,8 @@ impl FighterKit {
             skip: 0,
             carry: self.ground_carry[i],
             rev: self.ground_rev[i],
+            turn: self.ground_turn[i],
+            wave: self.ground_wave[i],
             rev_on: None,
         }
     }

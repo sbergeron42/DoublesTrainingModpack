@@ -417,7 +417,9 @@ const KIT_GM_ITEMS: [u32; 21] = [
 ];
 // KIT_GROUND's cycle: the attacks, then the ground movement.
 // The walk first (each fighter's walk table, hurtfiles/gm_walk.py), then its attacks, so a short capture of the cast has them.
-const KIT_GROUND_CYCLE: [u32; 244] = [
+const KIT_GROUND_CYCLE: [u32; 250] = [
+    // The turnaround and wavebounce capture first (TAIGA-1-US-27, KIT_TURN_TRIAL).
+    549, 554, 558, 559, 561, 562,
     // The run items first (the run recapture, sp4: SP_RUN_PRESS 22).
     KIT_SP_BR_N, KIT_SP_BR_S, KIT_SP_BR_HI, KIT_SP_BR_LW, KIT_SP_R_N, KIT_SP_R_S, KIT_SP_R_HI, KIT_SP_R_LW,
     KIT_SP_BG_N, KIT_SP_BG_S, KIT_SP_BG_HI, KIT_SP_BG_LW, KIT_SP_BD_N, KIT_SP_BD_S, KIT_SP_BD_HI, KIT_SP_BD_LW,
@@ -791,6 +793,28 @@ const KIT_REVERSE_SPECIAL_ITEMS: [u32; 12] = [
     KIT_SP_BR_S, KIT_SP_BR_HI, KIT_SP_BR_LW,
 ];
 const SP_REV_FRAMES: u32 = 8;
+// Turnaround and wavebounce trial (TAIGA-1-US-27, 2026-11-27): which neutral special presses turn the fighter on 13.0.5. Each
+// item: (name, start, back, pre, after). start 0 standing (pressed on SP_TURN_AT), 1 on the dash's frame SP_DASH_PRESS, 2 after
+// SP_RUN_PRESS frames of running; the special pressed with the stick `back` (0..127) against the facing; `pre` frames of the
+// stick fully back before the press (the stick then neutral on the press, unless `back`); after the press, `after` -1 holds the
+// stick fully back SP_REV_FRAMES frames, 1 fully forward (a wavebounce: the turnaround, then a B-reverse back), 0 lets it go.
+// The first trial (sp8, Mario): standing, 40 and more turned the special on its frame 1, 32 and less didn't; 1-3 frames of the
+// stick back first made a dash back; on the dash's frame 4 no special came out; out of a run 32 didn't turn it. The second trial
+// (sp8b): where the side special starts, the wavebounce at 52, later dash frames (start 3: frame 8, 4: frame 12, 5: frame 16) and
+// the run at 40 to 76. 40 to 76 turned it (88 and more: the side special); out of a dash it came out from frame 8 (12, 16 too);
+// the wavebounce turned it on frames 1-3 and back on 4, its momentum turned back. The cast capture (sp9): the plan's presses, 52.
+const SP_TURN_AT: u32 = 6;
+const KIT_TURN_TRIAL: [(u32, &str, u8, i32, u32, i32); 6] = [
+    (549, "ta_n_52", 0, 52, 0, 0),
+    (554, "ta_n_52w", 0, 52, 0, 1),
+    (558, "td8_n_52", 3, 52, 0, 0),
+    (559, "td8_n_52w", 3, 52, 0, 1),
+    (561, "tr_n_52", 2, 52, 0, 0),
+    (562, "tr_n_52w", 2, 52, 0, 1),
+];
+fn turn_trial(scenario: u32) -> Option<(&'static str, u8, i32, u32, i32)> {
+    KIT_TURN_TRIAL.iter().find(|t| t.0 == scenario).map(|t| (t.1, t.2, t.3, t.4, t.5))
+}
 const SP_RUN_ITEMS: [u32; 8] =
     [KIT_SP_R_N, KIT_SP_R_S, KIT_SP_R_HI, KIT_SP_R_LW, KIT_SP_BR_N, KIT_SP_BR_S, KIT_SP_BR_HI, KIT_SP_BR_LW];
 const SP_RUN_BACK: f32 = 35.0;
@@ -1707,6 +1731,30 @@ fn script(scenario: u32, f: u32, lr: i32) -> Option<(MappedInputs, Option<i32>)>
                 (inputs_xy(base, sx, sy), None)
             } else {
                 (inputs(base, 0), None)
+            })
+        }
+        _ if turn_trial(scenario).is_some() && f >= KIT_SPECIAL_RUN_FRAMES => None,
+        _ if turn_trial(scenario).is_some() => {
+            let (_, start, bx, pre, after) = turn_trial(scenario).unwrap_or(("", 0, 0, 0, 0));
+            let at = match start {
+                0 => SP_TURN_AT,
+                1 => KIT_PRESS_AT + SP_DASH_PRESS - 1,
+                3 => KIT_PRESS_AT + 7,
+                4 => KIT_PRESS_AT + 11,
+                5 => KIT_PRESS_AT + 15,
+                _ => KIT_PRESS_AT + SP_RUN_PRESS,
+            };
+            let bx = bx * -lr;
+            Some(if start > 0 && f >= KIT_PRESS_AT && f + pre < at {
+                (inputs_xy(NEUTRAL, forward, 0), None)
+            } else if f < at && f + pre >= at {
+                (inputs_xy(NEUTRAL, back, 0), None)
+            } else if f == at {
+                (inputs_xy(SPECIAL, bx, 0), None)
+            } else if f > at && f <= at + SP_REV_FRAMES && after != 0 {
+                (inputs_xy(NEUTRAL, if after > 0 { forward } else { back }, 0), None)
+            } else {
+                (inputs(NEUTRAL, 0), None)
             })
         }
         _ if KIT_REVERSE_SPECIAL_ITEMS.contains(&scenario) && f >= KIT_SPECIAL_RUN_FRAMES => None,
@@ -3563,6 +3611,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
                             KIT_SP_BR_S => "sp_br_s",
                             KIT_SP_BR_HI => "sp_br_hi",
                             KIT_SP_BR_LW => "sp_br_lw",
+                            _ if turn_trial(next).is_some() => turn_trial(next).map(|t| t.0).unwrap_or(""),
                             KIT_JAB => "jab",
                             KIT_FTILT => "ftilt",
                             KIT_UTILT => "utilt",
@@ -3864,7 +3913,7 @@ pub unsafe fn on_fighter_hook(module_accessor: &mut BattleObjectModuleAccessor) 
     }
     // The run items start SP_RUN_BACK units further from the target (sp5): pressed 22 frames into the run, the fast runners
     // (Falcon, Fox, Little Mac, Sonic, ZSS, Sheik) were still within ~8 of it, and long specials (Ganondorf's, Ridley's) reached it.
-    if f == 0 && SP_RUN_ITEMS.contains(&scenario) {
+    if f == 0 && (SP_RUN_ITEMS.contains(&scenario) || matches!(turn_trial(scenario), Some((_, 2, ..)))) {
         let pos = *PostureModule::pos(module_accessor);
         let x = pos.x - SP_RUN_BACK * RUN_LR.load(Relaxed) as f32;
         PostureModule::set_pos(module_accessor, &Vector3f { x, y: pos.y, z: pos.z });
