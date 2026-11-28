@@ -415,6 +415,8 @@ fn replay_picked(pi: &str, fk: &'static FighterKit, f: &Flight, mut choice: Opti
     };
     let last_pass = passes.len() - 1;
     let mut cost = Cost::default();
+    // `ARC_SHARE=1`: each frame's plans share their arcs (`ArcShare`), to check they're the plans made without.
+    let _share = std::env::var("ARC_SHARE").is_ok().then(training_mod_partner::plan::ArcShare::begin);
     let mut so_far: Vec<Option<Planned>> = vec![None; options.len()];
     let mut so_far_made: Vec<Option<OptMade>> = (0..options.len()).map(|_| None).collect();
     let mut chosen: Option<(usize, Planned)> = None;
@@ -463,6 +465,7 @@ fn replay_picked(pi: &str, fk: &'static FighterKit, f: &Flight, mut choice: Opti
             break 'passes;
         }
     }
+    add_cost(&cost);
     // `DETAIL=<frame>`: each option's best plan on that planning frame.
     if std::env::var("DETAIL").ok().and_then(|d| d.parse::<u32>().ok()) == Some(now) {
         for (i, p) in so_far.iter().enumerate() {
@@ -520,6 +523,45 @@ fn replay_picked(pi: &str, fk: &'static FighterKit, f: &Flight, mut choice: Opti
 }
 
 /// The `PO` line this replay would write, to compare with the logged one (`arcs=` left out).
+/// Every replayed frame's cost, summed (TAIGA-1-US-21: where the planner's time goes, printed as `COST` at the end).
+static TOTAL_COST: std::sync::Mutex<Option<Cost>> = std::sync::Mutex::new(None);
+
+fn add_cost(c: &Cost) {
+    let mut t = TOTAL_COST.lock().unwrap();
+    let s = t.get_or_insert_with(Cost::default);
+    for i in 0..4 {
+        s.us[i] += c.us[i];
+        s.arcs[i] += c.arcs[i];
+        s.trials[i] += c.trials[i];
+        s.skipped[i] += c.skipped[i];
+        s.checks[i] += c.checks[i];
+        s.part_ticks[i] += c.part_ticks[i];
+    }
+    s.setup_us += c.setup_us;
+    s.calls += c.calls;
+}
+
+fn print_cost() {
+    let Some(c) = *TOTAL_COST.lock().unwrap() else { return };
+    let parts = c.part_us();
+    let passes: u32 = c.us.iter().sum();
+    println!(
+        "COST calls={} setup_us={} passes_us={} arc_us={} push_us={} reach_us={} attack_us={} rest_us={} arcs={} trials={} skipped={} checks={}",
+        c.calls,
+        c.setup_us,
+        passes,
+        parts[0],
+        parts[1],
+        parts[2],
+        parts[3],
+        passes.saturating_sub(parts.iter().sum()),
+        c.arcs.iter().sum::<u32>(),
+        c.trials.iter().sum::<u32>(),
+        c.skipped.iter().sum::<u32>(),
+        c.checks.iter().sum::<u32>()
+    );
+}
+
 fn po(now: u32, options: &str, r: &Option<(usize, u32, Option<Planned>)>) -> String {
     let opts: Vec<&str> = options.split(';').collect();
     match r {
@@ -619,6 +661,7 @@ fn replay_logged_planning_frames() {
         }
     }
     println!("{frames} planning frames replayed in {:.1} s: {same} the same as logged; skipped {skipped:?}", t.elapsed().as_secs_f64());
+    print_cost();
     if two_calc.is_some() {
         tc.report();
     }

@@ -966,6 +966,159 @@ fn arc(kit: &Kit, x: f32, vx: f32, from: u32, base_y: f32, before: i8, stick: i8
     at_double
 }
 
+/// Arcs shared across a search's plans (TAIGA-1-US-21): the searches before the hit plan the same partner, from the same place,
+/// against every DI's flight and for every move, and each plan built the same arcs again (17% of their time on Switch 1). An arc
+/// (`arc`, `add_double_along`, `land_on`) depends only on the partner's movement, never on the target or the move, so one built
+/// once is the same arc bit for bit. Kept while an `ArcShare` lasts; keyed by every input the three read: the kit's movement
+/// (`motion_bits`, compared in full, not hashed) and the arc's own numbers by their bits.
+#[derive(Default)]
+struct ArcCache {
+    /// The `ArcShare` it belongs to (`SHARE_LIVE`).
+    share: u32,
+    motions: Vec<Vec<u32>>,
+    arcs: std::collections::HashMap<ArcKey, (Vec<(f32, f32)>, Option<u32>)>,
+    hits: u32,
+    misses: u32,
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct ArcKey {
+    motion: u16,
+    short: bool,
+    double_on: u32,
+    double_back: bool,
+    fast_fall_on: u32,
+    x: u32,
+    vx: u32,
+    from: u32,
+    base_y: u32,
+    before: i8,
+    stick: i8,
+    stick_from: u32,
+    lr: u32,
+}
+
+/// The most arcs one share keeps (each is its path, about 50 frames): past it, arcs are built as before.
+const ARC_SHARE_MAX: usize = 4096;
+
+static ARC_SHARE: std::sync::Mutex<Option<ArcCache>> = std::sync::Mutex::new(None);
+/// The live `ArcShare`'s number (0: none), and the last one given.
+static SHARE_LIVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static SHARE_LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// While this lasts, plans share their arcs (`ArcCache`). Plans on another thread at the same time share them too or, when the
+/// cache is in use, build their own: either way the same arcs. A plan still holding the cache when the share ends drops it.
+pub struct ArcShare(());
+
+impl ArcShare {
+    pub fn begin() -> ArcShare {
+        use std::sync::atomic::Ordering::SeqCst;
+        // try_lock only (the game thread never waits on the plan worker): if the worker has the old cache, no share this time.
+        let n = SHARE_LAST.fetch_add(1, SeqCst).wrapping_add(1).max(1);
+        if let Ok(mut s) = ARC_SHARE.try_lock() {
+            *s = Some(ArcCache { share: n, ..ArcCache::default() });
+            SHARE_LIVE.store(n, SeqCst);
+        }
+        ArcShare(())
+    }
+
+    /// (arcs taken from the share, arcs built) so far.
+    pub fn stats(&self) -> (u32, u32) {
+        ARC_SHARE.try_lock().ok().and_then(|s| s.as_ref().map(|c| (c.hits, c.misses))).unwrap_or((0, 0))
+    }
+}
+
+impl Drop for ArcShare {
+    fn drop(&mut self) {
+        // A cache still out (another thread's plan) or left in place (the lock busy) is dropped by the next plan to take it.
+        SHARE_LIVE.store(0, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut s) = ARC_SHARE.try_lock() {
+            *s = None;
+        }
+    }
+}
+
+/// The share taken for one plan, put back when it ends (any return) if its `ArcShare` still lasts.
+struct TakenShare(Option<ArcCache>);
+
+impl Drop for TakenShare {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.take() {
+            if let Ok(mut s) = ARC_SHARE.try_lock() {
+                if s.is_none() && c.share == SHARE_LIVE.load(std::sync::atomic::Ordering::SeqCst) {
+                    *s = Some(c);
+                }
+            }
+        }
+    }
+}
+
+/// Every number of the kit that `arc`, `add_double_along`, `land_on` and the heights they're given (`with_double`,
+/// `with_fast_fall`) read, by its bits.
+fn motion_bits(kit: &Kit) -> Vec<u32> {
+    let mut v = Vec::with_capacity(kit.hop.len() + kit.short_hop.len() + 3 * kit.floors.len() + 64);
+    let mut list = |v: &mut Vec<u32>, l: &[f32]| {
+        v.push(l.len() as u32);
+        v.extend(l.iter().map(|f| f.to_bits()));
+    };
+    list(&mut v, kit.hop);
+    list(&mut v, kit.short_hop);
+    v.push(kit.floors.len() as u32);
+    for &(y, x0, x1) in kit.floors {
+        v.extend([y.to_bits(), x0.to_bits(), x1.to_bits()]);
+    }
+    for f in [kit.drift.accel, kit.drift.max, kit.drift.brake, kit.double_accel, kit.double_speed, kit.double_rise, kit.air_gravity,
+              kit.fall_cap, kit.dive_speed, kit.gravity, kit.double_anim.air_vy] {
+        v.push(f.to_bits());
+    }
+    for l in kit.double_anim.up.iter().chain(kit.double_anim.along.iter()).chain(kit.double_anim.root.iter()) {
+        list(&mut v, l);
+    }
+    v.extend([kit.double_anim.lift as u32, kit.double_shown, kit.double_back as u32]);
+    v
+}
+
+/// The share for one plan, and the kit's movement's place in it (None: this plan builds its own arcs).
+fn take_share(kit: &Kit) -> (TakenShare, Option<u16>) {
+    let Some(mut c) = ARC_SHARE.try_lock().ok().and_then(|mut s| s.take()) else { return (TakenShare(None), None) };
+    if c.share != SHARE_LIVE.load(std::sync::atomic::Ordering::SeqCst) {
+        return (TakenShare(None), None); // left over from a share that ended: dropped here
+    }
+    let bits = motion_bits(kit);
+    let motion = match c.motions.iter().position(|m| *m == bits) {
+        Some(i) => Some(i as u16),
+        None if c.motions.len() < 64 => {
+            c.motions.push(bits);
+            Some(c.motions.len() as u16 - 1)
+        }
+        None => None,
+    };
+    (TakenShare(Some(c)), motion)
+}
+
+/// `arc`, `add_double_along` and `land_on` for one try (the path into `path`, and where it lands), or the same taken from the share.
+fn built_arc(share: &mut TakenShare, key: Option<ArcKey>, kit: &Kit, x: f32, vx: f32, from: u32, base_y: f32, before: i8, stick: i8,
+             stick_from: u32, double_on: u32, lr: f32, path: &mut Vec<(f32, f32)>) -> Option<u32> {
+    if let (Some(k), Some(c)) = (key, share.0.as_mut()) {
+        if let Some((p, landing)) = c.arcs.get(&k) {
+            path.clear();
+            path.extend_from_slice(p);
+            c.hits += 1;
+            return *landing;
+        }
+    }
+    arc(kit, x, vx, from, base_y, before, stick, stick_from, double_on, path);
+    add_double_along(kit, lr, from, path);
+    let landing = land_on(kit, base_y, from, path);
+    if let (Some(k), Some(c)) = (key, share.0.as_mut()) {
+        c.misses += 1;
+        if c.arcs.len() < ARC_SHARE_MAX {
+            c.arcs.insert(k, (path.clone(), landing));
+        }
+    }
+    landing
+}
+
 /// A floor within this of the takeoff height is the takeoff floor: its height is the takeoff's (the ray and the fighter's
 /// position differ by a little).
 pub const SAME_FLOOR: f32 = 0.05;
@@ -2504,6 +2657,10 @@ fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path
                 let r = nearest_rise(sorted, |r| py + r - ty - cy);
                 far_gap(px, py + r, boxes.reach, target, ti, bounds)
             }
+            // Against the hurt capsule (no shapes: `far_gap`'s last arm) likewise: the height nearest the capsule's gives the least
+            // (`wide_least`). TAIGA-1-US-21: with Captain Falcon's 37 rises this arm was 38 gaps a frame, most of the reach map's
+            // time in the searches before the hit, which plan against flights without shapes.
+            (shape, _) if !matches!(shape, Some(Some(s)) if s.is_empty()) => wide_least(px, py, boxes.reach, target, ti, bounds, rises),
             _ => {
                 let far = far_gap(px, py, boxes.reach, target, ti, bounds);
                 rises.iter().fold(far, |g, &r| g.min(far_gap(px, py + r, boxes.reach, target, ti, bounds)))
@@ -2511,6 +2668,37 @@ fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path
         };
         out.push(far - root_reach);
     }
+}
+
+/// `far_gap`'s last arm (the target's hurt capsule, upright, widened to `HURT_ENVELOPE`) at the least gap over the partner at `py`
+/// and at `py` plus each rise: the same number as folding `far_gap` over all of them, bit for bit. The gap is the square root of
+/// dx² + dy² less a constant, with dx the same for every height and dy how far the height is outside the capsule's, and each step
+/// only grows with dy², so the height with the least dy² gives the least gap. Anything not a number falls back to the fold.
+fn wide_least(px: f32, py: f32, reach: f32, target: &Target, ti: usize, bounds: &[Option<Bound>], rises: &[f32]) -> f32 {
+    let ty = target.path[ti].1;
+    let hurt = &target.hurt;
+    // As `gap` takes the capsule's ends (`far_gap`'s widened hurt).
+    let (low, high) = (ty + hurt.low.min(HURT_ENVELOPE.low), ty + hurt.high.max(HURT_ENVELOPE.high));
+    let off = |hy: f32| {
+        let dy = hy - hy.clamp(low, high);
+        dy * dy
+    };
+    let (mut best, mut least) = (py, off(py));
+    for &r in rises {
+        let hy = py + r;
+        let d = off(hy);
+        if d < least {
+            (best, least) = (hy, d);
+        } else if d.is_nan() {
+            least = f32::NAN;
+            break;
+        }
+    }
+    if least.is_nan() {
+        let far = far_gap(px, py, reach, target, ti, bounds);
+        return rises.iter().fold(far, |g, &r| g.min(far_gap(px, py + r, reach, target, ti, bounds)));
+    }
+    far_gap(px, best, reach, target, ti, bounds)
 }
 
 /// `try_attack`'s answer for an attack whose wanted boxes are out of reach on every frame they're out, by `reach_map`, worked out
@@ -3116,6 +3304,7 @@ fn plan_with_at(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest:
                 only: Option<&[Step]>, cost: &mut Cost, jump_at: Option<u32>) -> Option<Planned> {
     let started = std::time::Instant::now();
     cost.calls += 1;
+    let (mut share, motion) = take_share(kit);
     let lands = target.lands;
     // Switch 2, 2026-11-10: 95% of exchanges' slowest plan took 2.2 ms with the short hop and double jump passes, most of it trying
     // attacks with every frame out of reach. The map works that out once a frame of the arc instead of once an attack.
@@ -3346,11 +3535,25 @@ fn plan_with_at(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest:
                 ..*kit
             };
             let kit = &vk;
-            arc(kit, arc_x, arc_vx, from, base_y, before, stick, stick_from, double_on, &mut path);
-            add_double_along(kit, lr, from, &mut path);
+            let key = motion.map(|m| ArcKey {
+                motion: m,
+                short,
+                double_on,
+                double_back,
+                fast_fall_on,
+                x: arc_x.to_bits(),
+                vx: arc_vx.to_bits(),
+                from,
+                base_y: base_y.to_bits(),
+                before,
+                stick,
+                stick_from,
+                lr: lr.to_bits(),
+            });
+            let landing = built_arc(&mut share, key, kit, arc_x, arc_vx, from, base_y, before, stick, stick_from, double_on, lr, &mut path);
             // On a stage with floors: it lands on the first it meets coming down, its arc and its attack's frames cut there.
             let landed;
-            let kit = match land_on(kit, base_y, from, &path) {
+            let kit = match landing {
                 Some(m) if m >= from && (m as usize) < kit.hop.len() => {
                     path.truncate((m + 1 - from) as usize);
                     landed = Kit { hop: &kit.hop[..m as usize], ..*kit };
@@ -3564,6 +3767,61 @@ mod tests {
         ZELDA_KIT
     }
 
+    /// `wide_least` gives the number the fold over every rise did, bit for bit (TAIGA-1-US-21): Captain Falcon's 37 rises (his
+    /// kit's aerial_rise, 13.0.5), Link's, and random tables, against hurt capsules and partners all around, with grown and
+    /// shrunk hurtboxes and reaches from none to Ganondorf's.
+    #[test]
+    fn the_nearest_height_gives_the_folds_least_gap() {
+        let falcon: &[f32] = &[
+            0.0, 2.328, 3.104, 3.104, 3.103, 3.101, 3.098, 3.093, 3.085, 3.075, 3.061, 3.038, 3.004, 2.958, 2.901, 2.833, 2.755, 2.667,
+            2.569, 2.463, 2.347, 2.224, 2.092, 1.953, 1.808, 1.655, 1.497, 1.324, 1.134, 0.936, 0.737, 0.547, 0.372, 0.222, 0.104, 0.027,
+            0.0,
+        ];
+        let link: &[f32] = &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.452, 1.196, 1.64, 1.828, 1.8, 1.628, 1.38, 1.086, 0.777, 0.483];
+        let mut s = 0x2545_f491u32;
+        let mut rnd = move |lo: f32, hi: f32| {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            lo + (hi - lo) * (s >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let (mut cases, mut nearer) = (0u32, 0u32);
+        for round in 0..200_000 {
+            let random: Vec<f32> = (0..(round % 12)).map(|_| rnd(-4.0, 6.0)).collect();
+            let rises: &[f32] = match round % 3 {
+                0 => falcon,
+                1 => link,
+                _ => &random,
+            };
+            let path = [(rnd(-60.0, 60.0), rnd(-10.0, 80.0))];
+            let hurt = Hurt { low: rnd(-3.0, 4.0), high: rnd(4.0, 20.0), radius: rnd(1.0, 9.0) };
+            let target = Target {
+                path: &path,
+                lands: None,
+                you_x: 0.0,
+                stun: &[],
+                percent: 0.0,
+                weight: 100.0,
+                gravity: 0.1,
+                shapes: &[],
+                hurt,
+                grow: if round % 4 == 0 { rnd(-0.5, 1.0) } else { 0.0 },
+                jostle: &[],
+            };
+            // Partners near the capsule's height most of the time, where the choice of rise matters.
+            let py = path[0].1 + rnd(-25.0, 30.0);
+            let px = path[0].0 + rnd(-30.0, 30.0);
+            let reach = rnd(0.0, 25.0);
+            let fold = rises.iter().fold(far_gap(px, py, reach, &target, 0, &[]), |g, &r| g.min(far_gap(px, py + r, reach, &target, 0, &[])));
+            let least = wide_least(px, py, reach, &target, 0, &[], rises);
+            assert_eq!(least.to_bits(), fold.to_bits(), "round {round}: {least} against the fold's {fold} (px {px} py {py} rises {rises:?})");
+            cases += 1;
+            nearer += (fold < far_gap(px, py, reach, &target, 0, &[])) as u32;
+        }
+        // The rises mattered in a good share of them: the test isn't only partners level with the capsule.
+        assert!(nearer > cases / 10, "{nearer} of {cases}");
+    }
+
     #[test]
     fn an_early_attack_cuts_the_rise_as_on_the_switch() {
         // Zelda on 13.0.5 with her forward air showing on airborne frame 2, then 3: heights on airborne frames 3 to 7.
@@ -3580,6 +3838,60 @@ mod tests {
 
     fn at(path: &[(f32, f32)], lands: Option<usize>) -> Target<'_> {
         Target { path, lands, you_x: -1000.0, stun: &[], percent: 40.0, weight: 98.0, gravity: 0.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0, jostle: &[] }
+    }
+
+    /// Plans made while an `ArcShare` lasts are the plans made without one, bit for bit (TAIGA-1-US-21): partners standing and
+    /// walking, facing either way, each against nine flights as a search plans every DI's, on the Training stage and on
+    /// Battlefield's floors (arcs landing on platforms), every move step. Most of the arcs come from the share.
+    #[test]
+    fn plans_sharing_arcs_are_the_plans_without() {
+        let floors: &[(f32, f32, f32)] = &[(0.0, -70.0, 70.0), (27.2, -46.4, -17.6), (27.2, 17.6, 46.4), (54.4, -14.4, 14.4)];
+        let kits = [kit(), Kit { floors, ..kit() }];
+        let mut cases = Vec::new();
+        for k in 0..kits.len() {
+            for start in 0..5 {
+                let x = -24.0 + 12.0 * start as f32;
+                for partner in [Partner::Standing { x, y: 0.0 }, Partner::Moving { x, y: 0.0, vx: 0.9, turning: false, run_room: 40.0 }] {
+                    for lr in [-1.0f32, 1.0] {
+                        for di in 0..9 {
+                            let (angle, speed) = ((40.0 + 5.0 * di as f32).to_radians(), 1.6 + 0.1 * (di % 4) as f32);
+                            let (x0, y0) = (x + 14.0 * lr, 12.0);
+                            let path: Vec<(f32, f32)> = (0..70)
+                                .map(|i| {
+                                    let t = i as f32;
+                                    (x0 + lr * speed * angle.cos() * t, y0 + speed * angle.sin() * t - 0.03 * t * t)
+                                })
+                                .collect();
+                            cases.push((k, partner, lr, path));
+                        }
+                    }
+                }
+            }
+        }
+        let run = |kits: &[Kit], share: bool| -> (Vec<String>, u32, u32) {
+            let (mut taken, mut built) = (0, 0);
+            let mut out = Vec::new();
+            // One share per partner start and facing, its nine flights in it: a search's.
+            for group in cases.chunks(9) {
+                let s = share.then(ArcShare::begin);
+                for (k, partner, lr, path) in group {
+                    out.push(format!("{:?}", plan_steps(&kits[*k], *partner, *lr, &at(path, None), 1, &PLAIN_STEPS, &mut Cost::default())));
+                }
+                if let Some(s) = s {
+                    let (t, b) = s.stats();
+                    (taken, built) = (taken + t, built + b);
+                }
+            }
+            (out, taken, built)
+        };
+        let (alone, _, _) = run(&kits, false);
+        let (shared, taken, built) = run(&kits, true);
+        println!("{taken} arcs taken from the share, {built} built");
+        for (i, (a, b)) in alone.iter().zip(&shared).enumerate() {
+            assert_eq!(a, b, "case {i}");
+        }
+        assert!(alone.iter().filter(|p| p.contains("miss: None")).count() > 20, "too few plans reach to tell");
+        assert!(taken > built, "{taken} arcs taken from the share, {built} built");
     }
 
     #[test]

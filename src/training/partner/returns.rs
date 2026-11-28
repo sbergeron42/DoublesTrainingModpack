@@ -46,7 +46,7 @@ use once_cell::sync::Lazy;
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
-use training_mod_partner::plan::{plan_run_at, MAX_RUN, FastFall, 
+use training_mod_partner::plan::{plan_run_at, ArcShare, MAX_RUN, FastFall, 
     extend_fall, fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, Hold, Step, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
@@ -1110,13 +1110,15 @@ fn us_since(start: Instant) -> u32 {
 /// A pre-hit search's cost for its drill-log note (TAIGA-1-US-21, where their time goes), in microseconds:
 /// `cost=` plans searched / their setup / the four parts of the passes' inner loop (building arcs, the jostle push, the reach map,
 /// the attacks tried) / the rest of the passes / the search's time outside the planner (flights, kits, floors); then `work=` arcs,
-/// attacks tried in full, attacks the reach map answered and robustness checks, summed over the passes.
-fn cost_note(c: &Cost, total_us: u32) -> String {
+/// attacks tried in full, attacks the reach map answered and robustness checks, summed over the passes; then `share=` the arcs taken
+/// from the search's `ArcShare` and the arcs built.
+fn cost_note(c: &Cost, total_us: u32, share: &ArcShare) -> String {
     let parts = c.part_us();
     let passes: u32 = c.us.iter().sum();
     let in_parts: u32 = parts.iter().sum();
+    let (taken, built) = share.stats();
     format!(
-        "cost={}/{}/{}/{}/{}/{}/{}/{}:work={}/{}/{}/{}",
+        "cost={}/{}/{}/{}/{}/{}/{}/{}:work={}/{}/{}/{}:share={taken}/{built}",
         c.calls,
         c.setup_us,
         parts[0],
@@ -1318,12 +1320,12 @@ unsafe fn prepos_pick(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, option
 
 /// Takes the chosen place if it beats waiting where it is (`PREPOS_GAIN`), and notes either way. `tag`: which decision.
 fn prepos_take(r: &mut Rep, now: u32, until: u32, stay: Option<f32>, chosen: Option<(PreCand, f32)>, n_cands: usize, took: u32, tag: &str, more: String,
-               cost: &Cost) {
+               cost: &Cost, share: &ArcShare) {
     let note = format!(
         "{tag}:f={now}:until={until}:{more}:stay={}:best={}:cands={n_cands}:us={took}:{}",
         stay.map_or("none".to_string(), |m| format!("{m:.2}")),
         chosen.map_or("none".to_string(), |(c, m)| format!("{}/{}/{}/{}/{:.2}", c.turn as u8, c.dash as u8, c.hold, c.facing, m)),
-        cost_note(cost, took),
+        cost_note(cost, took, share),
     );
     r.pp_note = if r.pp_note.is_empty() { note } else { format!("{}|{note}", r.pp_note) };
     let Some((c, m)) = chosen else { return };
@@ -1418,6 +1420,7 @@ unsafe fn preposition(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u
         hitlag_keep: hitlag_keep(fighters),
     };
     let timer = Instant::now();
+    let share = ArcShare::begin();
     let Some(h) = predict_hit(&p1_kit.ground_boxes, mv, &scene) else {
         r.pp_note = format!("g:no_hit:{mv:?}:dx={:.1}", o.x - p1_x);
         return;
@@ -1463,7 +1466,7 @@ unsafe fn preposition(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u
     let mut cost = NO_COST;
     let (stay, chosen) = prepos_pick(r, boma, &options, &cands, y, &target, platform, &mut cost);
     let more = format!("{mv:?}:frame={}:id={}:dmg={:.2}:lag={}:tx={:.2}", h.frame, h.id, h.damage, h.hitlag, o.x);
-    prepos_take(r, now, until, stay, chosen, cands.len(), us_since(timer), "g", more, &cost);
+    prepos_take(r, now, until, stay, chosen, cands.len(), us_since(timer), "g", more, &cost, &share);
 }
 
 /// Pre-positioning decided again at the hit (`preposition`), on the launch the game holds during the hitlag (`r.fan`, read on the
@@ -1507,6 +1510,7 @@ unsafe fn prepos_at_hit(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now:
         jostle: &jostle,
     };
     let timer = Instant::now();
+    let share = ArcShare::begin();
     let y = PostureModule::pos_y(boma);
     set_floors(r, boma, x, y);
     let platform = on_platform(r, boma, x, y);
@@ -1520,7 +1524,7 @@ unsafe fn prepos_at_hit(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now:
     }
     let mut cost = NO_COST;
     let (stay, chosen) = prepos_pick(r, boma, &options, &cands, y, &target, platform, &mut cost);
-    prepos_take(r, now, until, stay, chosen, cands.len(), us_since(timer), "h", format!("tx={:.2}", path.first().map_or(0.0, |p| p.0)), &cost);
+    prepos_take(r, now, until, stay, chosen, cands.len(), us_since(timer), "h", format!("tx={:.2}", path.first().map_or(0.0, |p| p.0)), &cost, &share);
 }
 
 /// Each DI's flight from now on as the planner takes it (`Target`'s path, hitstun, landing index, hurtboxes, jostle boxes), for the
@@ -1621,6 +1625,7 @@ unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     let options = prepos_options(r, x, lr)?;
     let start = can_start(boma, status, 0.0, 0.0).filter(|s| *s != Start::Air)?;
     let timer = Instant::now();
+    let share = ArcShare::begin();
     let Some((flights, percent, what)) = early_flights(r, boma, now) else {
         r.pp_note = format!("{}{}{tag}:no_flight", r.pp_note, if r.pp_note.is_empty() { "" } else { "|" });
         return None;
@@ -1837,7 +1842,7 @@ unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         "{tag}:{what}:f={now}:{}{}:{marks}:us={took}:{}",
         if move_only { "move:" } else { "" },
         best.map_or("none".to_string(), |b| format!("turn={}:jump={}:run={}:short={}:drop={}:least={:.2}", b.1 as u8, b.4.jump_on, b.4.run, b.4.short as u8, best_drop as u8, b.5)),
-        cost_note(&cost, took)
+        cost_note(&cost, took, &share)
     );
     r.pp_note = if r.pp_note.is_empty() { note } else { format!("{}|{note}", r.pp_note) };
     let (hit, _, turn_here, facing, plan, _) = best?;
