@@ -584,6 +584,8 @@ struct Rep {
     // A ground attack's or air special's motion frame on the frame before (`ground_frame`; an air special's in `on_partner_frame`): a frame it didn't
     // move on is hitlag.
     ground_last_mf: f32,
+    // Its Return Move special was handed to its air version (`hand_to_air`): `sync_forced_special` leaves it so.
+    handed_air: bool,
     // A grab return (`GroundMove::Grab`, `DashGrab`): the frame the partner first held the target, and the way the throw sent it in
     // world x (+1 / -1, from the throw's motion and the partner's facing; 0 before a throw).
     grabbed: Option<u32>,
@@ -823,6 +825,7 @@ impl Rep {
             multi_hits: 0,
             attack_stopped: 0,
             ground_last_mf: -1.0,
+            handed_air: false,
             grabbed: None,
             target_held: None,
             throw_dir: 0,
@@ -2425,7 +2428,9 @@ fn forced_special(moves: PartnerMove) -> Option<Special> {
 /// Once the partner's fighter is known (`on_partner_frame`, before anything is planned): Zelda's Specials are her specials, and
 /// another fighter's plain ground moves, whichever fighter `begin` saw last.
 fn sync_forced_special(r: &mut Rep) {
-    if r.taken.is_some() || r.special_plan.is_some() || r.ground_plan.is_some() {
+    // A special handed to its air version (`hand_to_air`) stays an air move: put back each frame, it went back to the ground
+    // watcher, which handed it on again, and no air plan was ever made (every air row `paused` in box lane us44h, TAIGA-1-US-44).
+    if r.taken.is_some() || r.special_plan.is_some() || r.ground_plan.is_some() || r.handed_air {
         return;
     }
     let forced = forced_special(r.moves);
@@ -6444,6 +6449,7 @@ fn hand_to_air(r: &mut Rep, mv: GroundMove) -> bool {
         return false;
     }
     r.ground_move = None;
+    r.handed_air = true;
     #[cfg(feature = "partner_test")]
     rep::note(format!("AIRSP handed {} to {}", mv.name(), air.name()));
     true
