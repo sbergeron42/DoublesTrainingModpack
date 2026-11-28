@@ -22,6 +22,8 @@ pub mod hook_stub;
 pub mod input;
 pub mod io_worker;
 pub mod menu;
+#[cfg(feature = "nav_service")]
+pub mod nav;
 pub mod offsets;
 pub mod raygun_printer;
 pub mod release;

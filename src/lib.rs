@@ -76,6 +76,8 @@ pub fn main() {
     hitbox_visualizer::hitbox_visualization();
     hazard_manager::hazard_manager();
     training::training_mods();
+    #[cfg(feature = "nav_service")]
+    common::nav::install();
     nro::add_hook(nro_main).expect("Did not find nro_hook plugin!");
 
     fs::create_dir_all(TRAINING_MODPACK_ROOT)

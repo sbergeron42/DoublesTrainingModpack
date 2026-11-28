@@ -92,3 +92,5 @@ partner_log = []
 doubles_ui_diagnostics = ["doubles_debug_log"]
 # DTM-2 research: dumps player 2's character select panel panes (any mode) to sd:/ultimate/TrainingModpack/dtm2_panes.log.
 dtm2_pane_dump = []
+# Nav service: the UI's layouts and pane positions over TCP 6973, for the PC's menu navigation (docs/NAV_SERVICE.md).
+nav_service = []

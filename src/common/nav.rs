@@ -1,0 +1,295 @@
+//! Nav service (`nav_service` builds only): the game's own UI state for the PC's menu navigation, instead of reading the
+//! screen from a capture card (SSBU Reversing Agent docs/NAV_SERVICE.md).
+//!
+//! The draw hook (ui/mod.rs) sees every UI layout every frame, by name. From it this module keeps:
+//! - which layouts drew recently (the screen: `chara_select_base` is a character select, `stage_select` the stage select);
+//! - on request, the named panes of one layout: where each is on screen (its global matrix), its size and visibility, and
+//!   for a text pane its text. Fighter tiles (`set_parts_chr_s_NN`), stage tiles (`set_parts_n_stage_NN`) and the hands
+//!   (`set_hand_NN`) are panes, so the PC steers a hand onto a tile from exact positions and checks each step.
+//!
+//! The PC asks over TCP (port NAV_PORT), one line per request, one JSON line per answer:
+//!   ping                               {"ok":true,"stamp":...}
+//!   layouts [max_age_ms]               the layouts drawn in the last max_age_ms (default 250)
+//!   panes <layout> <prefix>[,<prefix>] every pane of that layout whose name starts with a prefix ("*" = all)
+//!   text <layout> <pane>               a text pane's string (the caller knows from the layout file it is a txt1 pane)
+//! One long-lived thread serves it (Smash aborts at about the 60th thread created in a boot). The draw hook never blocks
+//! on it: it takes a pending request only with try_lock, and answers it the next time that layout draws.
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use skyline::nn::ui2d::{Pane, PaneNode};
+
+pub const NAV_PORT: u16 = 6973;
+/// How long a request waits for its layout to draw.
+const REPLY_WAIT: Duration = Duration::from_millis(600);
+const MAX_PANES: usize = 4000;
+const MAX_DEPTH: u32 = 24;
+
+static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+static DRAWN: LazyLock<Mutex<HashMap<String, (u64, u64)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static DRAWS: AtomicU64 = AtomicU64::new(0);
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Serialize, Clone)]
+pub struct PaneInfo {
+    /// Name, and the path of parent names from the layout's root.
+    n: String,
+    path: String,
+    /// Visible flag (bit 0) and the alpha the pane is drawn with.
+    v: bool,
+    a: u8,
+    /// Screen position of the pane's origin: the translation of its global matrix (layout units, 1920x1080, origin in
+    /// the centre, y up).
+    x: f32,
+    y: f32,
+    /// Size times the global matrix's scale.
+    w: f32,
+    h: f32,
+    /// Local translation, as the layout file stores it.
+    lx: f32,
+    ly: f32,
+}
+
+enum Ask {
+    Panes(Vec<String>),
+    Text(String),
+}
+
+struct Request {
+    layout: String,
+    ask: Ask,
+    reply: Option<Result<String, String>>,
+}
+
+static REQUEST: Mutex<Option<Request>> = Mutex::new(None);
+static REPLIED: Condvar = Condvar::new();
+
+fn now_ms() -> u64 {
+    START.elapsed().as_millis() as u64
+}
+
+/// Starts the server thread, once.
+pub fn install() {
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    LazyLock::force(&START);
+    let spawned = std::thread::Builder::new()
+        .name("dtm_nav".to_string())
+        .stack_size(0x10000)
+        .spawn(serve);
+    if let Err(e) = spawned {
+        crate::logging::info!("nav: no server thread: {e}");
+    }
+}
+
+fn serve() {
+    let listener = loop {
+        match TcpListener::bind(("0.0.0.0", NAV_PORT)) {
+            Ok(l) => break l,
+            Err(_) => std::thread::sleep(Duration::from_secs(2)), // sockets come up with the game
+        }
+    };
+    crate::logging::info!("nav: listening on {NAV_PORT}");
+    for stream in listener.incoming() {
+        if let Ok(stream) = stream {
+            let _ = client(stream); // one client at a time; a dropped connection just ends here
+        }
+    }
+}
+
+fn client(stream: TcpStream) -> std::io::Result<()> {
+    stream.set_nodelay(true)?;
+    let mut out = stream.try_clone()?;
+    let reader = BufReader::new(stream);
+    for line in reader.lines() {
+        let line = line?;
+        let answer = handle(line.trim());
+        out.write_all(answer.as_bytes())?;
+        out.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
+fn err(msg: &str) -> String {
+    serde_json::json!({"ok": false, "error": msg}).to_string()
+}
+
+fn handle(line: &str) -> String {
+    let mut words = line.split_whitespace();
+    match words.next() {
+        Some("ping") => serde_json::json!({
+            "ok": true, "stamp": crate::common::build_stamp::DTM_BUILD_STAMP, "ms": now_ms(),
+            "draws": DRAWS.load(Ordering::Relaxed)
+        })
+        .to_string(),
+        Some("layouts") => {
+            let max_age = words.next().and_then(|w| w.parse().ok()).unwrap_or(250u64);
+            let now = now_ms();
+            let drawn = DRAWN.lock().unwrap();
+            let mut list: Vec<_> = drawn
+                .iter()
+                .filter(|(_, (t, _))| now.saturating_sub(*t) <= max_age)
+                .map(|(n, (t, c))| serde_json::json!({"name": n, "age_ms": now - t, "draws": c}))
+                .collect();
+            list.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+            serde_json::json!({"ok": true, "ms": now, "layouts": list}).to_string()
+        }
+        Some("panes") => match (words.next(), words.next()) {
+            (Some(layout), Some(prefixes)) => {
+                let p = prefixes.split(',').map(|s| s.to_string()).collect();
+                ask(layout, Ask::Panes(p))
+            }
+            _ => err("usage: panes <layout> <prefix>[,<prefix>]"),
+        },
+        Some("text") => match (words.next(), words.next()) {
+            (Some(layout), Some(pane)) => ask(layout, Ask::Text(pane.to_string())),
+            _ => err("usage: text <layout> <pane>"),
+        },
+        _ => err("unknown request"),
+    }
+}
+
+fn ask(layout: &str, what: Ask) -> String {
+    let mut slot = REQUEST.lock().unwrap();
+    *slot = Some(Request { layout: layout.to_string(), ask: what, reply: None });
+    let deadline = Instant::now() + REPLY_WAIT;
+    loop {
+        if let Some(reply) = slot.as_mut().and_then(|r| r.reply.take()) {
+            *slot = None;
+            return match reply {
+                Ok(s) => s,
+                Err(e) => err(&e),
+            };
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            *slot = None;
+            return err("layout not drawn");
+        }
+        slot = REPLIED.wait_timeout(slot, left).unwrap().0;
+    }
+}
+
+/// From the draw hook, for every layout every frame.
+pub unsafe fn on_draw(layout_name: &str, root: *const Pane) {
+    if !STARTED.load(Ordering::Relaxed) || root.is_null() {
+        return;
+    }
+    DRAWS.fetch_add(1, Ordering::Relaxed);
+    let t = now_ms();
+    if let Ok(mut drawn) = DRAWN.try_lock() {
+        match drawn.get_mut(layout_name) {
+            Some(e) => {
+                e.0 = t;
+                e.1 += 1;
+            }
+            None => {
+                drawn.insert(layout_name.to_string(), (t, 1));
+            }
+        }
+    }
+    let Ok(mut slot) = REQUEST.try_lock() else { return };
+    let Some(req) = slot.as_mut() else { return };
+    if req.reply.is_some() || req.layout != layout_name {
+        return;
+    }
+    req.reply = Some(match &req.ask {
+        Ask::Panes(prefixes) => {
+            let mut found = Vec::new();
+            walk(root, "", 0, prefixes, &mut found);
+            Ok(serde_json::json!({"ok": true, "layout": layout_name, "ms": t, "panes": found}).to_string())
+        }
+        Ask::Text(name) => match find(root, name, 0) {
+            Some(p) => {
+                let tb = &*(p as *const skyline::nn::ui2d::TextBox);
+                let len = (tb.text_len as usize).min(256);
+                let buf = tb.text_buf as *const u16;
+                if buf.is_null() {
+                    Err("no text buffer".to_string())
+                } else {
+                    let s = String::from_utf16_lossy(core::slice::from_raw_parts(buf, len));
+                    Ok(serde_json::json!({"ok": true, "pane": name, "text": s}).to_string())
+                }
+            }
+            None => Err(format!("no pane {name}")),
+        },
+    });
+    drop(slot);
+    REPLIED.notify_all();
+}
+
+unsafe fn name_of(p: *const Pane) -> &'static str {
+    let bytes = &(*p).name;
+    let len = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
+    core::str::from_utf8(core::slice::from_raw_parts(bytes.as_ptr() as *const u8, len)).unwrap_or("")
+}
+
+unsafe fn children(p: *const Pane) -> impl Iterator<Item = *const Pane> {
+    let sentinel = &(*p).children_list as *const PaneNode as *mut PaneNode;
+    let mut current = (*p).children_list.next;
+    let mut count = 0u32;
+    core::iter::from_fn(move || {
+        if current.is_null() || current == sentinel || count >= 512 {
+            return None;
+        }
+        let child = (current as *const u8).sub(0x08) as *const Pane;
+        current = (*current).next;
+        count += 1;
+        Some(child)
+    })
+}
+
+unsafe fn info(p: *const Pane, path: &str) -> PaneInfo {
+    let pane = &*p;
+    // nn::ui2d's global matrix is a 3x4 row-major matrix: translation in the last column.
+    let m: [f32; 12] = core::mem::transmute(pane.global_matrix);
+    let gx = (m[0] * m[0] + m[4] * m[4]).sqrt();
+    let gy = (m[1] * m[1] + m[5] * m[5]).sqrt();
+    PaneInfo {
+        n: name_of(p).to_string(),
+        path: path.to_string(),
+        v: pane.flags & 1 != 0,
+        a: pane.global_alpha,
+        x: m[3],
+        y: m[7],
+        w: pane.size_x * gx,
+        h: pane.size_y * gy,
+        lx: pane.pos_x,
+        ly: pane.pos_y,
+    }
+}
+
+unsafe fn walk(p: *const Pane, path: &str, depth: u32, prefixes: &[String], out: &mut Vec<PaneInfo>) {
+    if p.is_null() || depth > MAX_DEPTH || out.len() >= MAX_PANES {
+        return;
+    }
+    let name = name_of(p);
+    if prefixes.iter().any(|x| x == "*" || name.starts_with(x.as_str())) {
+        out.push(info(p, path));
+    }
+    let here = if path.is_empty() { name.to_string() } else { format!("{path}/{name}") };
+    for c in children(p) {
+        walk(c, &here, depth + 1, prefixes, out);
+    }
+}
+
+unsafe fn find(p: *const Pane, name: &str, depth: u32) -> Option<*const Pane> {
+    if p.is_null() || depth > MAX_DEPTH {
+        return None;
+    }
+    if name_of(p) == name {
+        return Some(p);
+    }
+    for c in children(p) {
+        if let Some(f) = find(c, name, depth + 1) {
+            return Some(f);
+        }
+    }
+    None
+}

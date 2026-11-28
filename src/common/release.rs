@@ -73,6 +73,7 @@ const TEST_BUILD: bool = cfg!(any(
     feature = "doubles_debug_log",
     feature = "doubles_ui_diagnostics",
     feature = "dtm2_pane_dump",
+    feature = "nav_service",
     feature = "outside_training_mode",
     feature = "layout_arc_from_file",
 ));
