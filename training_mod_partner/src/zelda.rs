@@ -334,4 +334,5 @@ pub const ZELDA_KIT: Kit<'static> = Kit {
     double_back: false,
     // Mirrored facing left, as the depth rule was measured on her (`Kit::depth_turns`).
     depth_turns: false,
+    track: None,
 };

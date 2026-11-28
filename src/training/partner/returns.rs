@@ -46,7 +46,7 @@ use once_cell::sync::Lazy;
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
-use training_mod_partner::plan::{plan_run_at, ArcShare, MAX_RUN, FastFall, 
+use training_mod_partner::plan::{plan_run_at, ArcShare, MAX_RUN, FastFall, Track, 
     extend_fall, fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, Hold, Step, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
@@ -655,6 +655,16 @@ struct Rep {
     hs_sent: bool,
     hs_key_pre: Option<String>,
     hs_key_g: Option<String>,
+    /// TAIGA-1-US-42: where this rep's plans note what they compared your position and the run room against (`Track`, on a copy
+    /// for the head start at the hit); None: nowhere.
+    track: Option<std::sync::Arc<Track>>,
+    /// The head start at the hit (`ah_send`): whether tried this rep, its job, E_hit's inputs as text without your position and the
+    /// run rooms (`early_key_masked`), and those as gathered (your position; room, room back, room standing, room standing back).
+    ah_sent: bool,
+    ah_job: Option<u64>,
+    ah_key: Option<String>,
+    ah_you: f32,
+    ah_rooms: [f32; 4],
 }
 
 /// The flight predicted during the target's hitlag (the two-calculation return, `tc_predict`): `path[i]` on `lf` + 1 + i, as
@@ -857,6 +867,12 @@ impl Rep {
             hs_sent: false,
             hs_key_pre: None,
             hs_key_g: None,
+            track: None,
+            ah_sent: false,
+            ah_job: None,
+            ah_key: None,
+            ah_you: 0.0,
+            ah_rooms: [0.0; 4],
         }
     }
 
@@ -882,8 +898,13 @@ impl Rep {
         self.kit_as(self.drop)
     }
 
-    /// `kit`, as a drop through the platform (`drop`) or not, whatever `self.drop` says.
+    /// `kit`, as a drop through the platform (`drop`) or not, whatever `self.drop` says; noting what its plans compare where the
+    /// rep's `track` says.
     fn kit_as(&self, drop: bool) -> Kit<'_> {
+        Kit { track: self.track.as_deref(), ..self.kit_as_untracked(drop) }
+    }
+
+    fn kit_as_untracked(&self, drop: bool) -> Kit<'_> {
         let kit = self.kit_plain();
         let kit = if self.floors.is_empty() {
             kit
@@ -2004,7 +2025,7 @@ unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
             return None;
         }
     };
-    let ahead = if at_hit { None } else { hs_pre_take(r, now, &e) };
+    let ahead = if at_hit { ah_take(r, now, &e) } else { hs_pre_take(r, now, &e) };
     if let Some(part) = ahead.as_ref().filter(|_| *HS_MODE == HS_LIVE) {
         let out = part.out.clone();
         early_leave(r, &e, &out);
@@ -2013,9 +2034,7 @@ unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     let share = ArcShare::begin();
     let out = early_compute(r, &e);
     let stats = share.stats();
-    if !at_hit {
-        hs_pre_check(r, now, ahead, &out);
-    }
+    hs_pre_check(r, now, ahead, &out);
     early_finish(r, now, vx, status, tag, &e, out, us_since(timer), stats, "")
 }
 
@@ -3247,6 +3266,8 @@ struct HsPart<T> {
     share: [u32; 4],
     us: u32,
     done: Instant,
+    /// What its plans compared your position and the run rooms against (the head start at the hit).
+    track: Option<std::sync::Arc<Track>>,
 }
 
 static HS_PRE: Mutex<Option<HsPart<EarlyOut>>> = Mutex::new(None);
@@ -3328,7 +3349,7 @@ unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
             let out = early_compute(&mut snap, &e);
             let stats = share.stats();
             drop(share);
-            let part = HsPart { id, out, share: stats, us: us_since(t), done: Instant::now() };
+            let part = HsPart { id, out, share: stats, us: us_since(t), done: Instant::now(), track: None };
             if let Ok(mut s) = HS_PRE.lock() {
                 *s = Some(part);
             }
@@ -3340,7 +3361,7 @@ unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
             let out = pre_compute(&mut snap, &p, &mut cost);
             let stats = share.stats();
             drop(share);
-            let part = HsPart { id, out: (out, cost), share: stats, us: us_since(t), done: Instant::now() };
+            let part = HsPart { id, out: (out, cost), share: stats, us: us_since(t), done: Instant::now(), track: None };
             if let Ok(mut s) = HS_G.lock() {
                 *s = Some(part);
             }
@@ -3353,6 +3374,118 @@ unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
     let (was, prio) = super::plan_worker::priorities();
     hs_log(now, format!("sent job={id} for_f={for_f} pre={} g={} gather_us={gather_us} keys={keys} ok={} mode={} prio={was}->{prio}",
                         has_pre as u8, has_g as u8, sent as u8, *HS_MODE));
+}
+
+/// TAIGA-1-US-42, the head start at the hit: when your hit comes before the gate (the fast moves: contact 8 frames before it on
+/// Switch 1), E_hit's search runs on the gate's frame. Its inputs exist from the hit: the fan is fixed, the partner is held. Two
+/// drift in the hitlag: your position (you creep by the jostle push) and the run room (the target slides out of your body). So from
+/// the hit, E_hit's inputs as they will be on its frame (`for_f`) are gathered on a copy of the rep and its search handed to the
+/// plan worker, noting what its plans compare those two against (`Track`). On E_hit's frame it's taken (`ah_take`) if the other
+/// inputs are the same text and your position and each room now fall on the same side of everything compared. Once a rep.
+#[allow(clippy::too_many_arguments)]
+unsafe fn ah_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, status: i32) {
+    if *HS_MODE == HS_OFF || r.ah_sent || r.ground_move.is_some() || r.early_hit_tried || r.fan.is_empty() || r.launch_final.is_some() {
+        return;
+    }
+    let Some(gate) = r.gate() else { return };
+    if now + 1 >= gate {
+        return;
+    }
+    r.ah_sent = true;
+    let for_f = gate - 1;
+    let started = Instant::now();
+    let mut snap = Box::new(r.clone());
+    let e = match early_gather(&mut snap, boma, for_f, x, vx, lr, status) {
+        Ok(e) => e,
+        Err(_) => {
+            hs_log(now, format!("AH none for_f={for_f}"));
+            return;
+        }
+    };
+    let key = early_key_masked(&mut snap, &e);
+    let gather_us = us_since(started);
+    let id = HS_NEXT.fetch_add(1, Relaxed);
+    let keylen = key.len();
+    r.ah_key = Some(key);
+    r.ah_you = e.you_x;
+    r.ah_rooms = [e.room[0], e.room[1], e.room_wait[0], e.room_wait[1]];
+    let sent = super::plan_worker::submit(Box::new(move || {
+        HS_RUNNING.store(id, Relaxed);
+        if let Ok(mut b) = HS_BEGUN.lock() {
+            *b = Some((id, Instant::now()));
+        }
+        let mut snap = snap;
+        let track = std::sync::Arc::new(Track::default());
+        snap.track = Some(track.clone());
+        let t = Instant::now();
+        let share = ArcShare::begin();
+        let out = early_compute(&mut snap, &e);
+        let stats = share.stats();
+        drop(share);
+        let part = HsPart { id, out, share: stats, us: us_since(t), done: Instant::now(), track: Some(track) };
+        if let Ok(mut s) = HS_PRE.lock() {
+            *s = Some(part);
+        }
+        HS_RUNNING.store(0, Relaxed);
+    }));
+    if sent {
+        r.ah_job = Some(id);
+    }
+    hs_log(now, format!("AH sent job={id} for_f={for_f} gather_us={gather_us} keylen={keylen} ok={} you={} rooms={:?}", sent as u8, r.ah_you,
+                        r.ah_rooms));
+}
+
+/// E_hit's inputs as text (`early_key`) with your position and the run rooms left out: the head start at the hit checks those by
+/// what its plans compared them against (`Track`).
+fn early_key_masked(rr: &mut Rep, e: &EarlyIn) -> String {
+    let mut m = e.clone();
+    m.you_x = 0.0;
+    m.room = [0.0; 2];
+    m.room_wait = [0.0; 2];
+    early_key(rr, &m)
+}
+
+/// On E_hit's frame: the head start's answer if its inputs were the same (`early_key_masked`) and its plans' comparisons hold for
+/// your position and the rooms now (`Track::holds`). Live: only then. Shadow: given back whenever the text was the same (`holds`
+/// logged), for `hs_pre_check` to hold against this frame's answer.
+fn ah_take(r: &mut Rep, now: u32, e: &EarlyIn) -> Option<HsPart<EarlyOut>> {
+    let job = r.ah_job.take()?;
+    let sent = r.ah_key.take()?;
+    let t0 = Instant::now();
+    let key = early_key_masked(r, e);
+    let key_us = us_since(t0);
+    if key != sent {
+        hs_log(now, format!("AH E_hit job={job} same=0 key_us={key_us} keylen={} {}", key.len(), text_diff(&key, &sent)));
+        return None;
+    }
+    let waited = Instant::now();
+    let part = hs_wait(&HS_PRE, job);
+    let wait_us = us_since(waited);
+    let rooms_now = [e.room[0], e.room[1], e.room_wait[0], e.room_wait[1]];
+    let pairs: Vec<(f32, f32)> = r.ah_rooms.iter().copied().zip(rooms_now).collect();
+    let t1 = Instant::now();
+    let track = part.as_ref().and_then(|p| p.track.clone());
+    let holds = track.as_ref().map_or(false, |t| t.holds(e.you_x, &pairs));
+    let holds_us = us_since(t1);
+    let began = HS_BEGUN.try_lock().ok().and_then(|b| (*b).filter(|b| b.0 == job)).map(|b| rel_us(b.1, waited));
+    hs_log(now, format!(
+        "AH E_hit job={job} same=1 holds={} key_us={key_us} holds_us={holds_us} wait_us={wait_us} began={} done={} us={} you={}->{} rooms={:?}->{:?} \
+         track={:?}",
+        holds as u8,
+        began.map_or("none".to_string(), |v| v.to_string()),
+        part.as_ref().map_or("none".to_string(), |p| rel_us(p.done, waited).to_string()),
+        part.as_ref().map_or(0, |p| p.us),
+        r.ah_you,
+        e.you_x,
+        r.ah_rooms,
+        rooms_now,
+        track.as_ref().map(|t| t.size()),
+    ));
+    if holds || *HS_MODE == HS_SHADOW {
+        part
+    } else {
+        None
+    }
 }
 
 /// The frame your ground attack is predicted to hit on (`prepos::predict_hit`, as `pre_gather` predicts it): its start plus the
@@ -3468,7 +3601,7 @@ fn hs_pre_check(_r: &mut Rep, now: u32, ahead: Option<HsPart<EarlyOut>>, out: &E
     let Some(part) = ahead.filter(|_| *HS_MODE == HS_SHADOW) else { return };
     let (worker, here) = (early_answer(&part.out), early_answer(out));
     let diff = if worker == here { String::new() } else { format!(" {}", text_diff(&here, &worker)) };
-    hs_log(now, format!("E_pre job={} answer={}{diff}", part.id, if diff.is_empty() { "same" } else { "DIFF" }));
+    hs_log(now, format!("E job={} answer={}{diff}", part.id, if diff.is_empty() { "same" } else { "DIFF" }));
 }
 
 /// On pre-positioning's frame: as `hs_pre_take`, for its search (`pre_key`).
@@ -3782,6 +3915,8 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
                 return w;
             }
         }
+        // TAIGA-1-US-42: E_hit's search on the plan worker from now, for the gate's frame.
+        ah_send(r, boma, now, x, vx, lr, status);
         // A hit that doesn't launch gives nothing to plan on.
         let waited = now.wrapping_sub(contact);
         if waited > NO_LAUNCH_FRAMES {
