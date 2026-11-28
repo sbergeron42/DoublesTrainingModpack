@@ -230,11 +230,11 @@ pub unsafe fn on_draw(layout_name: &str, root: *const Pane) {
     }
     req.reply = Some(match &req.ask {
         Ask::Panes(prefixes) => {
-            let mut found = Vec::new();
-            walk(root, "", 0, prefixes, &mut found);
+            let found: Vec<PaneInfo> =
+                matching(layout_name, root, prefixes).iter().map(|h| info(h.pane as *const Pane, &h.path)).collect();
             Ok(serde_json::json!({"ok": true, "layout": layout_name, "ms": t, "panes": found}).to_string())
         }
-        Ask::Text(name) => match find(root, name, 0) {
+        Ask::Text(name) => match find_cached(layout_name, root, name) {
             Some(p) => {
                 let tb = &*(p as *const skyline::nn::ui2d::TextBox);
                 let len = (tb.text_len as usize).min(256);
@@ -293,18 +293,73 @@ unsafe fn info(p: *const Pane, path: &str) -> PaneInfo {
     }
 }
 
-unsafe fn walk(p: *const Pane, path: &str, depth: u32, prefixes: &[String], out: &mut Vec<PaneInfo>) {
+/// A pane a request matched: its address, name and path, kept between requests.
+struct Hit {
+    pane: usize,
+    /// Owned: a copy of the name, so a pane freed since can't match itself.
+    name: String,
+    path: String,
+}
+
+/// Matches kept per (layout, request), with the layout root they were found under. The character select's
+/// chara_select_base has about 12,100 panes: walking them for every poll took about 95 ms of the draw thread (a
+/// 6-frame stall per request, 2026-11-28). A repeat request re-reads only the kept panes, after checking the root is
+/// the same and each kept pane still has its name; otherwise it walks again. Draw thread only.
+static CACHE: LazyLock<Mutex<HashMap<String, (usize, Vec<Hit>)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+const CACHE_MAX_HITS: usize = 512;
+
+unsafe fn still_valid(root: *const Pane, entry: &(usize, Vec<Hit>)) -> bool {
+    entry.0 == root as usize && !entry.1.is_empty() && entry.1.iter().all(|h| name_of(h.pane as *const Pane) == h.name.as_str())
+}
+
+unsafe fn matching(layout: &str, root: *const Pane, prefixes: &[String]) -> Vec<Hit> {
+    let key = format!("{layout}|P|{}", prefixes.join(","));
+    let mut cache = CACHE.lock().unwrap();
+    if let Some(entry) = cache.get(&key) {
+        if still_valid(root, entry) {
+            return entry.1.iter().map(|h| Hit { pane: h.pane, name: h.name.clone(), path: h.path.clone() }).collect();
+        }
+    }
+    let mut found = Vec::new();
+    let mut stack = Vec::new();
+    walk(root, &mut stack, 0, prefixes, &mut found);
+    if !found.is_empty() && found.len() <= CACHE_MAX_HITS && !prefixes.iter().any(|x| x == "*") {
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        let kept = found.iter().map(|h| Hit { pane: h.pane, name: h.name.clone(), path: h.path.clone() }).collect();
+        cache.insert(key, (root as usize, kept));
+    }
+    found
+}
+
+unsafe fn find_cached(layout: &str, root: *const Pane, spec: &str) -> Option<*const Pane> {
+    let key = format!("{layout}|T|{spec}");
+    let mut cache = CACHE.lock().unwrap();
+    if let Some(entry) = cache.get(&key) {
+        if still_valid(root, entry) {
+            return Some(entry.1[0].pane as *const Pane);
+        }
+    }
+    let p = find(root, spec, 0)?;
+    cache.insert(key, (root as usize, vec![Hit { pane: p as usize, name: name_of(p).to_string(), path: String::new() }]));
+    Some(p)
+}
+
+/// Every pane under `p` whose name starts with a prefix. The path string is built only for a match.
+unsafe fn walk(p: *const Pane, stack: &mut Vec<&'static str>, depth: u32, prefixes: &[String], out: &mut Vec<Hit>) {
     if p.is_null() || depth > MAX_DEPTH || out.len() >= MAX_PANES {
         return;
     }
     let name = name_of(p);
     if prefixes.iter().any(|x| x == "*" || name.starts_with(x.as_str())) {
-        out.push(info(p, path));
+        out.push(Hit { pane: p as usize, name: name.to_string(), path: stack.join("/") });
     }
-    let here = if path.is_empty() { name.to_string() } else { format!("{path}/{name}") };
+    stack.push(name);
     for c in children(p) {
-        walk(c, &here, depth + 1, prefixes, out);
+        walk(c, stack, depth + 1, prefixes, out);
     }
+    stack.pop();
 }
 
 /// The first pane matching `spec`: a name, or a path suffix "a/b/name" (each part an ancestor, in order, not
