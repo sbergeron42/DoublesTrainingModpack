@@ -3523,11 +3523,9 @@ unsafe fn ah_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
     let wait = *FIGHTER_STATUS_KIND_WAIT;
     e.room = [room_at(lr, status), room_at(-lr, status)];
     e.room_wait = [room_at(lr, wait), room_at(-lr, wait)];
-    let key = early_key_masked(&mut snap, &e);
     let gather_us = us_since(started);
     let id = HS_NEXT.fetch_add(1, Relaxed);
-    let keylen = key.len();
-    r.ah_key = Some(key);
+    let keylen = "worker";
     r.ah_you = e.you_x;
     r.ah_rooms = [e.room[0], e.room[1], e.room_wait[0], e.room_wait[1]];
     // On the helpers (a background batch of one task, whose search the other helpers help with), not the plan worker: there the
@@ -3540,6 +3538,11 @@ unsafe fn ah_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
             *b = Some((id, Instant::now()));
         }
         let mut snap = snap;
+        // The inputs' text here, not on the game's thread (as `hs_send`'s), before the search changes the copy.
+        let key = early_key_masked(&mut snap, &e);
+        if let Ok(mut k) = HS_KEYS.lock() {
+            *k = Some((id, Some(key), None));
+        }
         let track = std::sync::Arc::new(Track::default());
         snap.track = Some(track.clone());
         let t = Instant::now();
@@ -3588,7 +3591,7 @@ fn early_key_masked(rr: &mut Rep, e: &EarlyIn) -> String {
 /// logged), for `hs_pre_check` to hold against this frame's answer.
 fn ah_take(r: &mut Rep, now: u32, e: &EarlyIn) -> Option<HsPart<EarlyOut>> {
     let job = r.ah_job.take()?;
-    let sent = r.ah_key.take()?;
+    let sent = hs_sent_key(job, true)?;
     let t0 = Instant::now();
     let key = early_key_masked(r, e);
     let key_us = us_since(t0);
