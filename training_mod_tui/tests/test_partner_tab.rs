@@ -117,7 +117,7 @@ fn buttons_show_their_values() {
     assert_eq!(text(&app, DRILL_ROW), ("Drill: Return".to_string(), false));
     assert_eq!(text(&app, RETURN_MOVES_GROUP).0, "Return Moves: Forward Air");
     assert_eq!(text(&app, REACTION_GROUP).0, "Reaction: Human");
-    assert_eq!(text(&app, GRAB_THROW_GROUP).0, "Grab & Throw: Forward throw");
+    assert_eq!(text(&app, GRAB_THROW_GROUP).0, "Grab & Throw: Forward");
     assert_eq!(text(&app, REPS_GROUP).0, "Reps: Save State");
     assert_eq!(text(&app, "partner_takeover").0, "Style: Save State");
     // A second and third hit: the first and how many more.
@@ -134,7 +134,7 @@ fn buttons_show_their_values() {
     assert_eq!(text(&app, STIMULUS_ROW).0, "Reacts To: 2 picks");
     // Throws.
     set(&mut app, THROW_ROW, "Up");
-    assert_eq!(text(&app, GRAB_THROW_GROUP).0, "Grab & Throw: Up throw");
+    assert_eq!(text(&app, GRAB_THROW_GROUP).0, "Grab & Throw: Up");
     // Other tabs' buttons are left as they were.
     let misc = app.tabs.iter().find(|t| t.id == "misc").unwrap().submenus.get(0, 0).unwrap().clone();
     assert!(app.button_text(&misc).is_none());
@@ -288,4 +288,26 @@ fn old_partner_rows_convert() {
     // An old row of another length is dropped (it loads as its default); the file is still from before the Drill: Feed Only.
     let m = conv(serde_json::json!({ "partner": [0, 1, 0], OLD_POSITIONING_ROW: [1, 0] }));
     assert_eq!(m, serde_json::json!({ DRILL_ROW: [0, 0, 1] }));
+}
+
+/// A file from before the presets gets the one its Reacts To and After match, else Custom (Switch 1: After 0 read "Human").
+#[test]
+fn the_reaction_preset_comes_from_the_saved_rows() {
+    let frames = |n: usize| (0..31).map(|i| u8::from(i == n)).collect::<Vec<u8>>();
+    for (stim, after, preset) in [
+        ([1, 0, 0], frames(15), [0, 0, 1, 0]),
+        ([0, 0, 1], frames(0), [0, 1, 0, 0]),
+        ([1, 0, 0], frames(25), [0, 0, 0, 1]),
+        ([1, 0, 0], frames(0), [1, 0, 0, 0]),
+        ([1, 1, 0], frames(15), [1, 0, 0, 0]),
+    ] {
+        let mut m = serde_json::json!({ STIMULUS_ROW: stim, FRAMES_ROW: after });
+        migrate_menu(m.as_object_mut().unwrap());
+        assert_eq!(m[PRESET_ROW], serde_json::json!(preset), "{stim:?}");
+        assert_eq!(m[STIMULUS_ROW], serde_json::json!(stim));
+    }
+    // A preset saved already is kept.
+    let mut m = serde_json::json!({ STIMULUS_ROW: [1, 0, 0], FRAMES_ROW: frames(0), PRESET_ROW: [0, 0, 0, 1] });
+    migrate_menu(m.as_object_mut().unwrap());
+    assert_eq!(m[PRESET_ROW], serde_json::json!([0, 0, 0, 1]));
 }

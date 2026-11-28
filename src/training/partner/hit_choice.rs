@@ -211,7 +211,10 @@ fn partner_slots(app: &mut App<'static>) {
     let teammates = super::feeder::cpu_teammates();
     for slot in 0..3 {
         let entry = slot as i32 + 1;
-        let (text, ok) = if kind_of(entry).is_none() || !app.cpu_is_active[slot] && !crate::training::doubles::is_human_entry(entry) {
+        // An entry with no fighter in the match still has a module accessor (Switch 1, 2026-11-28: P4 read as an opponent with
+        // three fighters), so presence is the save states' frame-by-frame sighting.
+        let present = crate::training::save_states::entry_is_active(entry) && kind_of(entry).is_some();
+        let (text, ok) = if !present {
             ("empty".to_string(), false)
         } else if crate::training::doubles::is_human_entry(entry) {
             ("human".to_string(), false)

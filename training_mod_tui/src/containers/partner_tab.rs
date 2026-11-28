@@ -57,6 +57,23 @@ pub fn migrate_partner_rows(menu: &mut serde_json::Map<String, serde_json::Value
     } else if partner_off && !menu.contains_key(PARTNER_ROW) {
         menu.insert(PARTNER_ROW.to_string(), vec![1u8, 0, 0, 0, 0].into());
     }
+    // The Reaction preset, new: the preset that Reacts To and After match, else Custom (Switch 1, 2026-11-28: a file with After 0
+    // showed "Preset: Human"). Rows [Custom, Instant, Human, Slow]; Reacts To [Move Start, First Hitbox, Contact]; After 0 to 30.
+    if !menu.contains_key(PRESET_ROW) && (menu.contains_key(STIMULUS_ROW) || menu.contains_key(FRAMES_ROW)) {
+        let stim = row(menu.get(STIMULUS_ROW).cloned()).unwrap_or_else(|| vec![1, 0, 0]);
+        let frames = row(menu.get(FRAMES_ROW).cloned()).unwrap_or_else(|| (0..31).map(|i| u8::from(i == 15)).collect());
+        let one = |r: &[u8], i: usize| r.iter().enumerate().all(|(j, &v)| (v != 0) == (j == i));
+        let preset = if one(&stim, 2) && one(&frames, 0) {
+            1
+        } else if one(&stim, 0) && one(&frames, 15) {
+            2
+        } else if one(&stim, 0) && one(&frames, 25) {
+            3
+        } else {
+            0
+        };
+        menu.insert(PRESET_ROW.to_string(), (0..4).map(|i| u8::from(i == preset)).collect::<Vec<u8>>().into());
+    }
     // Saved, Throw Side, Free Random to Line Up (As Saved, Throw Toward You) and Start Position (As Saved, Random).
     if let Some(old) = row(menu.remove(OLD_POSITIONING_ROW)) {
         if old.len() == 3 {
@@ -156,9 +173,10 @@ impl<'a> App<'a> {
             }
             GRAB_THROW_GROUP => {
                 let throws = self.setting(THROW_ROW).map(chosen).unwrap_or_default();
+                // Short: the button's text shrinks to fit (Switch 1: "Grab & Throw: Forward throw" was barely readable).
                 let text = match throws.as_slice() {
-                    [] | ["Forward"] => "Forward throw".to_string(),
-                    [one] => format!("{} throw", one),
+                    [] => "Forward".to_string(),
+                    [one] => one.to_string(),
                     many => format!("{} throws", many.len()),
                 };
                 (text, off || !(self.feeds() || self.grab_returns()))
