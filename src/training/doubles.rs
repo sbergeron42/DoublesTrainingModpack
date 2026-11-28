@@ -4727,7 +4727,8 @@ fn training_css_live() -> bool {
 /// Drop what Training's character select left behind (TAIGA-1-US-47). Its saved panels for the return to it
 /// (`SAVED_CSS_*`) and the Team/Solo choice stay: they only act on Training's own select.
 fn forget_training_css() {
-    let had = CSS_TRAINING_SCENE_PTR.swap(0, Ordering::Relaxed) != 0 | TRAINING_CSS.swap(false, Ordering::Relaxed);
+    let had_scene = CSS_TRAINING_SCENE_PTR.swap(0, Ordering::Relaxed) != 0;
+    let had = TRAINING_CSS.swap(false, Ordering::Relaxed) || had_scene;
     TEAM_BATTLE_SCENE.store(0, Ordering::Relaxed);
     FLAG_CACHE_SCENE.store(0, Ordering::Relaxed);
     DEFERRED_P2_TOGGLE.store(false, Ordering::Relaxed);
@@ -4741,6 +4742,39 @@ fn forget_training_css() {
     if had {
         debug_log("US-47: left Training; its character select state is dropped");
     }
+}
+
+/// The game's battle setting (13.0.5 0x71052c5180): mode byte at +0x30 (`smashball::is_training_mode` reads it), team
+/// attack at +0x44 and team battle at +0x68 (`TEAM_ATTACK_FLAG_BSS`, `TEAM_BATTLE_FLAG_BSS`), then one 0x260 entry per
+/// player, which match setup (`clone_write`'s callers, online's included) reads.
+static BATTLE_SETTING_BSS: LazyLock<usize> = LazyLock::new(|| by_version(0x52c4180, 0x52c5180));
+
+/// For the nav service's `dtm` request (TAIGA-1-US-47): what Training's character select left set, the game's own
+/// mode, the team bytes the mod writes, and every fighter hash (ui_chara, top byte 0xC1) in the battle setting with its
+/// offset. Read only.
+pub fn us47_state() -> serde_json::Value {
+    let text = unsafe { skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) } as usize;
+    let base = text + *BATTLE_SETTING_BSS;
+    let byte = |off: usize| unsafe { core::ptr::read_volatile((base + off) as *const u8) };
+    let mut hashes = Vec::new();
+    for off in (0..0x1000).step_by(8) {
+        let v = unsafe { core::ptr::read_volatile((base + off) as *const u64) };
+        if v >> 56 == 0xC1 && v != 0xc1ffff0000000000 {
+            hashes.push(serde_json::json!([format!("{:#x}", off), format!("{:#018x}", v)]));
+        }
+    }
+    serde_json::json!({
+        "ok": true,
+        "training_scene": CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed) != 0,
+        "training_css": TRAINING_CSS.load(Ordering::Relaxed),
+        "team_mode": is_team_mode(),
+        "is_training_now": crate::common::is_training_mode_now(),
+        "mode": byte(0x30),
+        "team_attack": byte(0x44),
+        "team_battle": byte(0x68),
+        "clone_write_kinds": CLONE_WRITE_KINDS.iter().map(|k| k.load(Ordering::Relaxed)).collect::<Vec<_>>(),
+        "hashes": hashes,
+    })
 }
 
 /// Cached panel object pointers, read from scene+0x250 vector during CSS setup.
