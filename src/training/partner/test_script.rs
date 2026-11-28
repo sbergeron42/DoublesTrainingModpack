@@ -2857,7 +2857,7 @@ fn watch_sweep() {
                 menu.partner_reaction = reaction;
                 menu.save_state_slot = slot;
                 if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) {
-                    menu.partner_return_move_list = list_rep(step).map_or(PartnerMove::AUTO, |r| r.moves);
+                    menu.partner_return_move_menu = list_rep(step).map_or(PartnerMove::AUTO, |r| r.moves);
                     if let Some(f) = list_rep(step).and_then(|r| r.grab_facing) {
                         menu.partner_grab_facing = f;
                     }
@@ -3077,7 +3077,7 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         keep_line(format!("K f={} jump={}", frame, menu.partner_jump));
     } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == MOVE_ROW {
         let mut menu = lock_write(&MENU);
-        menu.partner_return_move_list = match menu.partner_return_move_list {
+        menu.partner_return_move_menu = match menu.partner_return_move_menu {
             PartnerMove::AUTO => PartnerMove::FORWARD_AIR,
             PartnerMove::FORWARD_AIR => PartnerMove::BACK_AIR,
             PartnerMove::BACK_AIR => PartnerMove::FAIR_SWEET_SPOT,
@@ -3086,13 +3086,15 @@ fn handle_dpad(p1: &Controller, frame: u32) {
             PartnerMove::NEUTRAL_AIR => PartnerMove::UP_AIR,
             PartnerMove::UP_AIR => PartnerMove::DOWN_AIR,
             PartnerMove::DOWN_AIR => PartnerMove::DAIR_METEOR,
-            PartnerMove::DAIR_METEOR => PartnerMove::DINS_FIRE,
-            PartnerMove::DINS_FIRE => PartnerMove::PHANTOM_SLASH,
-            PartnerMove::PHANTOM_SLASH => PartnerMove::FARORES_WIND,
-            PartnerMove::FARORES_WIND => PartnerMove::NAYRUS_LOVE,
+            // Zelda's specials are her four Specials since TAIGA-1-US-41: Side (Din's Fire), Down (Phantom Slash), Up (Farore's
+            // Wind), Neutral (Nayru's Love), in the order the four entries had.
+            PartnerMove::DAIR_METEOR => PartnerMove::SIDE_SPECIAL,
+            PartnerMove::SIDE_SPECIAL => PartnerMove::DOWN_SPECIAL,
+            PartnerMove::DOWN_SPECIAL => PartnerMove::UP_SPECIAL,
+            PartnerMove::UP_SPECIAL => PartnerMove::NEUTRAL_SPECIAL,
             _ => PartnerMove::AUTO,
         };
-        keep_line(format!("K f={} move={}", frame, menu.partner_return_move_list));
+        keep_line(format!("K f={} move={}", frame, menu.partner_return_move_menu));
     } else if p1.just_down.dpad_right() && [RETURN_SWEEP, TWO_OPPONENT_SWEEP, SPECIAL_SWEEP].contains(&SCENARIO.load(Relaxed)) {
         SWEEP_TABLE.store(
             match SCENARIO.load(Relaxed) {

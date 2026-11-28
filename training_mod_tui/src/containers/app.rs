@@ -32,6 +32,11 @@ pub fn return_hit_id(title: &str) -> Option<&'static str> {
         "Forward Smash" => "hit_fsmash",
         "Up Smash" => "hit_usmash",
         "Down Smash" => "hit_dsmash",
+        // Zelda's are her own specials, with their hits (TAIGA-1-US-41); another fighter's from its hits files, as a tilt's.
+        "Neutral Special" => "hit_special_n",
+        "Side Special" => "hit_special_s",
+        "Up Special" => "hit_special_hi",
+        "Down Special" => "hit_special_lw",
         // Not a hit choice: the way the partner faces as its grab takes the target (TAIGA-1-US-9).
         "Grab" => GRAB_FACING_ID,
         _ => return None,
@@ -41,10 +46,18 @@ pub fn return_hit_id(title: &str) -> Option<&'static str> {
 /// Grab's own page (X on Grab in the Return Move row): Facing Toward or Facing Away, one of them (TAIGA-1-US-9).
 pub const GRAB_FACING_ID: &str = "grab_facing";
 
-/// The Return Move row's saved key since Playtest Build 2 (TAIGA-1-US-13): one Grab by facing (TAIGA-1-US-9) and the four plain
-/// ground specials (TAIGA-1-US-6), 30 entries.
-pub const RETURN_MOVE_ROW: &str = "partner_return_move_list";
-/// Grab's index in every Return Move row: the 26th entry.
+/// The Return Move row's saved key since TAIGA-1-US-41: Zelda's four entries (Din's Fire to Nayru's Love) gone, her specials being
+/// the four Specials, 26 entries.
+pub const RETURN_MOVE_ROW: &str = "partner_return_move_menu";
+pub const RETURN_MOVE_LEN: usize = 26;
+/// The row from Playtest Build 2 (TAIGA-1-US-13) to TAIGA-1-US-41: one Grab by facing (TAIGA-1-US-9), Zelda's four entries after
+/// Dair Meteor and the four plain ground specials last (TAIGA-1-US-6), 30 entries.
+pub const LIST_RETURN_MOVE_ROW: &str = "partner_return_move_list";
+pub const LIST_RETURN_MOVE_LEN: usize = 30;
+/// Where Zelda's four entries were in every row before TAIGA-1-US-41 (Din's Fire, Phantom Slash, Farore's Wind, Nayru's Love): the
+/// 10th to 13th entries of a Return Move row. Hits 2 to 5 have None first, so one later.
+pub const ZELDA_ENTRIES_AT: usize = 9;
+/// Grab's index in every Return Move row before TAIGA-1-US-41: the 26th entry.
 pub const RETURN_MOVE_GRAB: usize = 25;
 /// The row before TAIGA-1-US-9 and TAIGA-1-US-6: Grab, then Dash Grab and Pivot Grab (28 entries).
 pub const OLD_RETURN_MOVE_ROW: &str = "partner_return_moves";
@@ -60,12 +73,54 @@ pub const SPECIALS_RETURN_MOVE_LEN: usize = 32;
 /// three older keys becomes the current row with the same choices. Dash Grab or Pivot Grab becomes Grab (its facing defaults to
 /// Toward), and specials saved by TAIGA-1-US-6's builds are kept. The old keys always go: a row of an unexpected length is dropped,
 /// to load as Auto, never failing the whole settings file (a row's saved length must match). The newest saved row wins.
+///
+/// Then (TAIGA-1-US-41) the row of 30 and Hits 2 to 5's rows of 31 lose Zelda's four entries (`drop_zelda_entries`) under their new
+/// keys: one of them chosen becomes the Special it is for her.
 pub fn migrate_return_move_row(menu: &mut serde_json::Map<String, serde_json::Value>) {
+    migrate_to_list_row(menu);
+    migrate_zelda_entries(menu, LIST_RETURN_MOVE_ROW, LIST_RETURN_MOVE_LEN, RETURN_MOVE_ROW, ZELDA_ENTRIES_AT);
+    for (old, new) in OLD_STEP_ROWS.iter().zip(&RETURN_STEP_ROWS[1..]) {
+        migrate_zelda_entries(menu, old, LIST_RETURN_MOVE_LEN + 1, new, ZELDA_ENTRIES_AT + 1);
+    }
+}
+
+/// Hits 2 to 5's saved keys before TAIGA-1-US-41 (rows of 31: None, then the row of 30).
+pub const OLD_STEP_ROWS: [&str; 4] = ["partner_hit_2", "partner_hit_3", "partner_hit_4", "partner_hit_5"];
+
+/// A row with Zelda's four entries at `at` (Din's Fire, Phantom Slash, Farore's Wind, Nayru's Love), the four Specials last
+/// (Neutral, Side, Up, Down), without them: one of them chosen is chosen as her Special (Nayru's Love is her Neutral Special, Din's
+/// Fire her Side, Farore's Wind her Up, Phantom Slash her Down).
+pub fn drop_zelda_entries(old: &[u8], at: usize) -> Vec<u8> {
+    let mut row = old[..at].to_vec();
+    row.extend_from_slice(&old[at + 4..]);
+    let specials = row.len() - 4;
+    for (zelda, special) in [(3, 0), (0, 1), (2, 2), (1, 3)] {
+        row[specials + special] |= old[at + zelda];
+    }
+    row
+}
+
+/// `old` (a row of `len`) becomes `new` without Zelda's entries. The old key always goes; a row saved already under `new` wins, and
+/// a row of another length is dropped (it loads as its default).
+fn migrate_zelda_entries(menu: &mut serde_json::Map<String, serde_json::Value>, old: &str, len: usize, new: &str, at: usize) {
+    let Some(row) = menu.remove(old) else { return };
+    if menu.contains_key(new) {
+        return;
+    }
+    if let Ok(row) = serde_json::from_value::<Vec<u8>>(row) {
+        if row.len() == len {
+            menu.insert(new.to_string(), drop_zelda_entries(&row, at).into());
+        }
+    }
+}
+
+/// The three rows before Playtest Build 2 to its row of 30 (`LIST_RETURN_MOVE_ROW`), as `migrate_return_move_row` says.
+fn migrate_to_list_row(menu: &mut serde_json::Map<String, serde_json::Value>) {
     let olds: Vec<(&str, Option<serde_json::Value>)> = [SPECIALS_RETURN_MOVE_ROW, FACING_RETURN_MOVE_ROW, OLD_RETURN_MOVE_ROW]
         .into_iter()
         .map(|k| (k, menu.remove(k)))
         .collect();
-    if menu.contains_key(RETURN_MOVE_ROW) {
+    if menu.contains_key(LIST_RETURN_MOVE_ROW) || menu.contains_key(RETURN_MOVE_ROW) {
         return;
     }
     let g = RETURN_MOVE_GRAB;
@@ -87,7 +142,7 @@ pub fn migrate_return_move_row(menu: &mut serde_json::Map<String, serde_json::Va
             }
             _ => continue,
         };
-        menu.insert(RETURN_MOVE_ROW.to_string(), row.into());
+        menu.insert(LIST_RETURN_MOVE_ROW.to_string(), row.into());
         return;
     }
 }
@@ -128,7 +183,8 @@ pub const GRAB_THROW_GROUP: &str = "partner_grab_throw";
 /// row, under its saved key.
 pub const RETURN_MOVES_GROUP: &str = "partner_return_moves_group";
 /// The Return Moves page's hit rows, in order: Hit 1 (the Return Move row) to Hit 5.
-pub const RETURN_STEP_ROWS: [&str; 5] = [RETURN_MOVE_ROW, "partner_hit_2", "partner_hit_3", "partner_hit_4", "partner_hit_5"];
+pub const RETURN_STEP_ROWS: [&str; 5] =
+    [RETURN_MOVE_ROW, "partner_hit_2_move", "partner_hit_3_move", "partner_hit_4_move", "partner_hit_5_move"];
 
 /// Which hit (1 to 5) a Return Moves row is, if it is one.
 pub fn return_step_of(id: &str) -> Option<u8> {

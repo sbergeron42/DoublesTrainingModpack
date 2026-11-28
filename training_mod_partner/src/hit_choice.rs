@@ -157,7 +157,7 @@ pub struct HitMenuMove {
     pub title: &'static str,
 }
 
-pub const HIT_MENU_MOVES: [HitMenuMove; 13] = [
+pub const HIT_MENU_MOVES: [HitMenuMove; 17] = [
     HitMenuMove {
         mv: HitMove::Air(Uair),
         id: "hit_uair",
@@ -222,6 +222,28 @@ pub const HIT_MENU_MOVES: [HitMenuMove; 13] = [
         mv: HitMove::Ground(Dsmash),
         id: "hit_dsmash",
         title: "Down smash",
+    },
+    // The four Specials (TAIGA-1-US-41): Zelda's list her special's hits (`specials::hit_names`), another fighter's come from its
+    // hits files as a tilt's do.
+    HitMenuMove {
+        mv: HitMove::Ground(SpecialN),
+        id: "hit_special_n",
+        title: "Neutral special",
+    },
+    HitMenuMove {
+        mv: HitMove::Ground(SpecialS),
+        id: "hit_special_s",
+        title: "Side special",
+    },
+    HitMenuMove {
+        mv: HitMove::Ground(SpecialHi),
+        id: "hit_special_hi",
+        title: "Up special",
+    },
+    HitMenuMove {
+        mv: HitMove::Ground(SpecialLw),
+        id: "hit_special_lw",
+        title: "Down special",
     },
 ];
 

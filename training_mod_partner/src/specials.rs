@@ -11,6 +11,7 @@
 //! Offsets count from the frame the plan is made on, as in `plan`: an input applied on offset t was published on t - 1.
 
 use crate::plan::{hitstun, Hitbox, Miss, Plan, Target, HURT_CORE, HURT_ENVELOPE, LAND_MARGIN, SHAPE_SLACK, STUN_MARGIN, WANTED_MARGIN};
+use crate::kit::GroundMove;
 use crate::zelda_specials_data::*;
 
 /// The special a plan uses.
@@ -65,6 +66,80 @@ pub struct SpecialPlanned {
 
 /// How many frames past the earliest one the press may wait.
 pub const SPECIAL_MAX_WAIT: u32 = 45;
+
+impl Special {
+    /// Zelda's special in one of the four Specials of the Return Moves page (TAIGA-1-US-41): Nayru's Love is her Neutral Special,
+    /// Din's Fire her Side, Farore's Wind her Up, Phantom Slash her Down.
+    pub fn of_slot(slot: GroundMove) -> Option<Special> {
+        match slot {
+            GroundMove::SpecialN => Some(Special::NayrusLove),
+            GroundMove::SpecialS => Some(Special::DinsFire),
+            GroundMove::SpecialHi => Some(Special::FaroresWind),
+            GroundMove::SpecialLw => Some(Special::Phantom),
+            _ => None,
+        }
+    }
+
+    /// The Special it is (`of_slot`'s other way).
+    pub fn slot(self) -> GroundMove {
+        match self {
+            Special::NayrusLove => GroundMove::SpecialN,
+            Special::DinsFire => GroundMove::SpecialS,
+            Special::FaroresWind => GroundMove::SpecialHi,
+            Special::Phantom => GroundMove::SpecialLw,
+        }
+    }
+}
+
+/// A special's hits that the Return Moves page can choose (TAIGA-1-US-41, the user: "allow it to specify between sweet/soft hit"),
+/// in the page's order, as `hit_index` numbers them: Din's Fire's blast's sweet (id 0) and sour (id 1) spot, the Phantom's five
+/// attacks (`PHANTOM_FORMS`), Farore's Wind's reappear and Nayru's Love's last hit, each by its centre (id 0) and edge (id 1).
+pub fn hit_names(special: Special) -> &'static [&'static str] {
+    match special {
+        Special::DinsFire => &["Sweet Spot", "Sour Spot"],
+        Special::Phantom => &["Kick", "Punch", "Slash", "Heavy Slash", "Full Slash"],
+        Special::FaroresWind | Special::NayrusLove => &["Center", "Edge"],
+    }
+}
+
+/// A `hit_names` hit's damage before the 1.05 for a fresh move; None for Din's Fire's, which grows with the fireball's age.
+pub fn hit_damage(special: Special, i: usize) -> Option<f32> {
+    match special {
+        Special::DinsFire => None,
+        Special::Phantom => PHANTOM_FORMS.get(i).and_then(|f| f.first()).map(|b| b.damage),
+        Special::FaroresWind => FW_REAPPEAR_BOXES.get(i).map(|b| b.damage),
+        Special::NayrusLove => NAYRU_FINISH.get(i).map(|b| b.damage),
+    }
+}
+
+/// Which of `hit_names` a plan's hit is: by its box for Din's Fire, Farore's Wind and Nayru's Love, by the Phantom's attack.
+pub fn hit_index(p: &SpecialPlan) -> usize {
+    match p.special {
+        Special::Phantom => phantom_form(phantom_attacks_at(p)).1,
+        _ => (p.id as usize).min(1),
+    }
+}
+
+/// The hits a plan may land with, a bit per `hit_index` (0: any), while `with_wanted` runs. One for the process, not a thread local
+/// (the mod has none, and the plugin's target may not keep them): a rep plans one forced special at a time, and Auto plans none
+/// under a mask.
+static WANTED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Runs a search keeping to the hits in `mask` (a bit per `hit_index`; 0 for any, as Auto): a plan landing another hit counts as a
+/// miss by the wrong box. The menu's choice for a Special (TAIGA-1-US-41).
+pub fn with_wanted<R>(mask: u32, search: impl FnOnce() -> R) -> R {
+    use core::sync::atomic::Ordering::Relaxed;
+    WANTED.store(mask, Relaxed);
+    let out = search();
+    WANTED.store(0, Relaxed);
+    out
+}
+
+/// Whether a good plan's hit is one `with_wanted` keeps to.
+fn wanted(p: &SpecialPlan) -> bool {
+    let mask = WANTED.load(core::sync::atomic::Ordering::Relaxed);
+    mask == 0 || mask & (1 << hit_index(p)) != 0
+}
 
 // Din's Fire (measured, Switch 1): the fireball shows 13 frames after the press is applied, this far ahead of and above her on the
 // ground; a let-go applied on R ends it on R + 1; the blast's boxes are up from 13 frames after its last frame, for 6.
@@ -326,6 +401,17 @@ fn judge(special: Special, press_on: u32, second_on: u32, steer: i8, age_or_char
 /// that could still beat it, as the aerials' are.
 fn judge_with(special: Special, press_on: u32, second_on: u32, steer: i8, stick: (i8, i8), age_or_charge: u32, boxes: &[Placed], lr: f32,
               target: &Target, best: Option<&SpecialPlanned>) -> SpecialPlanned {
+    let p = judge_any(special, press_on, second_on, steer, stick, age_or_charge, boxes, lr, target, best);
+    // A hit the menu didn't choose (`with_wanted`, TAIGA-1-US-41): the wrong box, ranked as a wrong-way hit is.
+    if p.miss.is_none() && !wanted(&p.plan) {
+        return SpecialPlanned { miss: Some(Miss::WrongHitbox), ..p };
+    }
+    p
+}
+
+/// `judge_with`, any hit.
+fn judge_any(special: Special, press_on: u32, second_on: u32, steer: i8, stick: (i8, i8), age_or_charge: u32, boxes: &[Placed], lr: f32,
+             target: &Target, best: Option<&SpecialPlanned>) -> SpecialPlanned {
     let plan = |hit_on, id, damage, margin, robust, deep| {
         SpecialPlan { special, press_on, second_on, steer, stick, age_or_charge, hit_on, id, damage, margin, robust, deep }
     };
