@@ -246,6 +246,8 @@ fn old_partner_rows_convert() {
     let m = conv(serde_json::json!({ "partner": [0, 0, 1, 0] }));
     assert_eq!(m[PARTNER_ROW], serde_json::json!([0, 0, 0, 1, 0]));
     assert!(m.get("partner").is_none());
+    // With neither Grab on Reset nor Return saved, theirs were the defaults (Grab on, Return off): Feed Only (Switch 1's file).
+    assert_eq!(m[DRILL_ROW], serde_json::json!([0, 0, 1]));
     // Grab on Reset and Return ([on, off]) to the Drill; a missing one takes its default (Grab on, Return off).
     for (grab, ret, drill) in [
         (Some([1, 0]), Some([1, 0]), [0, 1, 0]),

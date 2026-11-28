@@ -28,10 +28,13 @@ pub const PRESETS: [(&str, &str, &str); 3] = [("Instant", "Contact", "0"), ("Hum
 pub fn migrate_partner_rows(menu: &mut serde_json::Map<String, serde_json::Value>) {
     let row = |v: Option<serde_json::Value>| v.and_then(|v| serde_json::from_value::<Vec<u8>>(v).ok());
     let mut partner_off = false;
-    // Grab on Reset and Return ([on, off] each; defaults: Grab on, Return off) to Return / Feed, then Return / Feed Only.
+    // Grab on Reset and Return ([on, off] each; defaults: Grab on, Return off) to Return / Feed, then Return / Feed Only. A file
+    // from before the Drill with neither row saved (an old Partner row only) had their defaults: Feed Only, not the Drill's
+    // new default (Return). Switch 1's settings were such a file (2026-11-28).
     let grab = row(menu.remove(crate::GRAB_ON_RESET_ROW));
     let ret = row(menu.remove(crate::RETURN_ROW));
-    if (grab.is_some() || ret.is_some()) && !menu.contains_key(DRILL_ROW) {
+    let before_drill = grab.is_some() || ret.is_some() || menu.contains_key(OLD_PARTNER_ROW);
+    if before_drill && !menu.contains_key(DRILL_ROW) {
         let on = |r: &Option<Vec<u8>>, default: bool| r.as_deref().map_or(default, |r| r.first() == Some(&1));
         let drill = match (on(&ret, false), on(&grab, true)) {
             (true, true) => [0, 1, 0],
