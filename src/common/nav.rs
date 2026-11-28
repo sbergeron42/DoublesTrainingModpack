@@ -93,13 +93,42 @@ pub fn install() {
     }
 }
 
+extern "C" {
+    // The SDK's C socket API. Both are safe before nn::socket::Initialize: GetLastErrno then gives 22 and SetLastErrno
+    // does nothing; after it, both use the C library's errno ([sdk 0x36fa60 / 0x36fac0], as the recomp's
+    // runtime/nnnet_c4a.inc records and checks).
+    fn nnsocketGetLastErrno() -> i32;
+    fn nnsocketSetLastErrno(errno: i32);
+}
+
+/// Whether the game has initialized sockets: errno set to 0 reads back as 0 only once nn::socket is up. A socket call
+/// before that is an SDK abort, which stopped every recomp lane a few seconds into boot (TAIGA-1-US-51); the console
+/// returned an error instead, so the old bind-and-retry loop only worked there.
+fn sockets_up() -> bool {
+    unsafe {
+        nnsocketSetLastErrno(0);
+        nnsocketGetLastErrno() == 0
+    }
+}
+
 fn serve() {
+    // No socket call of ours until the game has made sockets work (TAIGA-1-US-51). Never, in a run that doesn't: the
+    // service then just stays off.
+    let mut waited = 0u32;
+    while !sockets_up() {
+        if waited == 0 {
+            crate::logging::info!("nav: waiting for the game to initialize sockets");
+        }
+        waited += 1;
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    crate::logging::info!("nav: sockets up after {} ms", waited * 500);
     let listener = loop {
         match TcpListener::bind(("0.0.0.0", NAV_PORT)) {
             Ok(l) => break l,
             Err(e) => {
                 crate::logging::info!("nav: bind {NAV_PORT}: {e}; retrying");
-                std::thread::sleep(Duration::from_secs(2)); // sockets come up with the game
+                std::thread::sleep(Duration::from_secs(2));
             }
         }
     };
