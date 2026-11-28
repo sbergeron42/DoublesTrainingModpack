@@ -6538,9 +6538,24 @@ fn going_key(r: &Rep) -> String {
     )
 }
 
+/// Whether the hitlag check is made a frame ahead: off unless `partner/pipelined.txt` says on (test builds). On Switch 1 it gave
+/// the same answers (68 of 68 frames, 0 differences) but no time: in 63 of 68 frames the helpers hadn't finished by the next frame
+/// (the hitlag leaves 1.1-1.6 cores idle, two-calc's job takes some, and a check is about 13 ms of work a frame), so the game's
+/// thread did the rest, and copying the rep and writing the key each frame made hitlag frames longer (median 24 -> 30 ms).
+static PC_ON: Lazy<bool> = Lazy::new(|| {
+    #[cfg(feature = "partner_test")]
+    {
+        std::fs::read_to_string("sd:/ultimate/TrainingModpack/partner/pipelined.txt").map_or(false, |t| t.trim() == "on")
+    }
+    #[cfg(not(feature = "partner_test"))]
+    {
+        false
+    }
+});
+
 /// After a check that didn't decide (`watch_before_di`): frame `now`'s check's plans to the helpers, on a copy of the rep.
 fn pc_send(r: &mut Rep, now: u32, from: Partner, lr: f32, hit: Hit) {
-    if *HS_MODE == HS_OFF {
+    if *HS_MODE == HS_OFF || !*PC_ON {
         return;
     }
     let Partner::Moving { run_room, .. } = from else { return };
