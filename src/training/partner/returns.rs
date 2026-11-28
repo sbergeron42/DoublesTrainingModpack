@@ -6318,7 +6318,7 @@ fn ground_no_move(mv: GroundMove) -> String {
     let name = ground_move_title(mv);
     if mv == GroundMove::Jab {
         return if read_with(&MENU, |m| m.partner_follow_through) != PartnerFollowThrough::ON {
-            "No return: jab needs Follow-through On".to_string()
+            "No return: jab needs Strings On (Reps)".to_string()
         } else if kit.jab_string.is_none() {
             "No return: this jab has no string".to_string()
         } else {

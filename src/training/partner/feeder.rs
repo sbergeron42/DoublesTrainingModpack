@@ -123,14 +123,28 @@ static FEEDING: AtomicBool = AtomicBool::new(false);
 // Whether `returns` is running in this rep: from its start without Grab on Reset, from the throw with it.
 static RETURN_LIVE: AtomicBool = AtomicBool::new(false);
 
-/// The Grab on Reset row (TAIGA-1-US-11): each rep starts with the partner's grab, pummels and throw.
+/// Each rep starts with the partner's grab, pummels and throw: the Drill's Feed (TAIGA-1-US-50; the Grab on Reset row before,
+/// TAIGA-1-US-11).
 fn grab_on_reset() -> bool {
-    read_with(&MENU, |m| m.partner_grab_on_reset) == OnOff::ON
+    read_with(&MENU, |m| m.partner_drill).feeds()
 }
 
-/// The Return row (TAIGA-1-US-11): the partner returns what you hit.
+/// The partner returns what you hit: the Drill's Return (TAIGA-1-US-50; the Return row before, TAIGA-1-US-11).
 fn return_on() -> bool {
-    read_with(&MENU, |m| m.partner_return) == OnOff::ON
+    read_with(&MENU, |m| m.partner_drill).returns()
+}
+
+/// Where each rep starts, as the Positioning row said before TAIGA-1-US-50: Start Position's Random is Free Random, else Line Up's
+/// Throw Toward You is Throw Side, else Saved.
+fn positioning() -> PartnerPositioning {
+    let (line_up, start) = read_with(&MENU, |m| (m.partner_line_up, m.partner_start_position));
+    if start == PartnerStartPosition::RANDOM {
+        PartnerPositioning::FREE_RANDOM
+    } else if line_up == PartnerLineUp::TOWARD_YOU {
+        PartnerPositioning::THROW_SIDE
+    } else {
+        PartnerPositioning::SAVED
+    }
 }
 
 /// How many reps have ended.
@@ -211,15 +225,23 @@ fn usable_partner(entry: i32) -> bool {
     save_states::entry_is_active(entry) && !doubles::is_human_entry(entry) && doubles::are_teammates(0, entry)
 }
 
+/// The CPUs on your team now (entries 1 to 3), for Auto (TAIGA-1-US-50).
+pub fn cpu_teammates() -> Vec<i32> {
+    (1..4).filter(|&e| usable_partner(e)).collect()
+}
+
+/// The CPU Auto plays: the one CPU on your team. None with none, or with two or more (then a slot has to be picked).
+pub fn auto_entry() -> Option<i32> {
+    match cpu_teammates().as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    }
+}
+
 /// The CPU the menu row asks for, once it can be played.
 unsafe fn wanted_partner() -> i32 {
-    let row = read_with(&MENU, |m| m.partner);
-    let Some(entry) = row.into_entry() else {
-        UNUSABLE_FRAMES.store(0, Relaxed);
-        return NONE;
-    };
-    // Neither Grab on Reset nor Return: nothing for the partner to do, so it stays a CPU.
-    if !grab_on_reset() && !return_on() {
+    let row = read_with(&MENU, |m| m.partner_slot);
+    if row == PartnerFighter::OFF {
         UNUSABLE_FRAMES.store(0, Relaxed);
         return NONE;
     }
@@ -227,6 +249,28 @@ unsafe fn wanted_partner() -> i32 {
         UNUSABLE_FRAMES.store(0, Relaxed);
         return NONE;
     }
+    // Auto: the one CPU on your team (TAIGA-1-US-50). A partner already playing stays while it's still the only one.
+    let entry = match row.into_entry() {
+        Some(entry) => entry,
+        None => match auto_entry() {
+            Some(entry) => entry,
+            None => {
+                let playing = PARTNER.load(Relaxed);
+                if playing != NONE && cpu_teammates().contains(&playing) {
+                    return playing;
+                }
+                if UNUSABLE_FRAMES.fetch_add(1, Relaxed) == UNUSABLE_NOTICE_AFTER_FRAMES {
+                    let message = if cpu_teammates().is_empty() {
+                        "Auto: no CPU on your team"
+                    } else {
+                        "Auto: two CPUs on your team, pick P2 to P4"
+                    };
+                    notice(message, NOTICE_FRAMES * 2);
+                }
+                return NONE;
+            }
+        },
+    };
     let states_on = read_with(&MENU, |m| m.save_state_enable) == OnOff::ON || at_the_hit();
     // A partner that's already playing only stops if it's left the match: No. of CPUs was lowered, say.
     if states_on && PARTNER.load(Relaxed) == entry {
@@ -404,7 +448,7 @@ unsafe fn pair_spot(boma: *mut BattleObjectModuleAccessor, from: f32, y: f32, si
 unsafe fn place(boma: *mut BattleObjectModuleAccessor) {
     let (partner_entry, target) = (PARTNER.load(Relaxed), TARGET.load(Relaxed));
     let (me, them, you) = (save_states::saved_spot(partner_entry), save_states::saved_spot(target), save_states::saved_spot(0));
-    let positioning = read_with(&MENU, |m| m.partner_positioning);
+    let positioning = positioning();
     // A rep that starts with a grab is placed for the grab, whether a return follows or not.
     if RETURNING.load(Relaxed) && !FEEDING.load(Relaxed) {
         // The partner faces you, to send the opponent back your way. Free Random moves it a little, if there's ground.
@@ -453,7 +497,7 @@ fn log_detail() {
             "partner={} target={} pos={} {}",
             PARTNER.load(Relaxed),
             returns::target_entry(),
-            match read_with(&MENU, |m| m.partner_positioning) {
+            match positioning() {
                 PartnerPositioning::FREE_RANDOM => "free",
                 PartnerPositioning::THROW_SIDE => "side",
                 _ => "saved",

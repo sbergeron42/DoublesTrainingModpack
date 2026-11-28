@@ -59,13 +59,20 @@ Each CPU uses one of eight profiles (Mash, Override and Defensive tabs).
 
 - **Arrange Fighters (`ZL` + D-pad Left, in the Button tab):** place every fighter with one controller. `L` / `R` pick a fighter,
   the left stick moves it, `Y` turns it around and `A` drops everyone and leaves. Save the layout with Save State.
-- **Partner tab:** a CPU on your team grabs the opponent, pummels and throws, so you can practise the followup. The scene then
-  resets to your save state and it goes again. With Team Attack on, stay out of the partner's grab range: it can catch you. With it off it shouldn't, but for now it still does.
-  - **Partner** picks the CPU. **Throw Direction** and **Pummels:** with several chosen, each rep uses one at random. **Smart** throws forward or
-    back, whichever goes toward you at that moment. Throw Direction is also the throw of a Grab in the Return Moves.
-  - **Positioning:** Saved, **Throw Side** (forward and back throws leave toward you) or **Free Random**.
-  - **Throw Escape:** Never, or Use Profile (the opponent's own Clatter Strength and CPU Behavior).
-  - **Auto Reset:** Off waits for your Load State.
+- **Partner tab:** a CPU on your team that the mod plays. Each button shows its setting; greyed buttons do nothing in the
+  current setup. With Team Attack on, stay out of the partner's grab range: it can catch you. With it off it shouldn't, but for
+  now it still does.
+  - **Partner:** Auto (the one CPU on your team), a slot (P2 to P4), or Off.
+  - **Drill:** **Return** (hit the opponent to the partner and it hits it back, with the **Return Moves**), **Feed, then
+    Return** (each rep it grabs, pummels and throws to you, then returns your followup) or **Feed Only**.
+  - **Reaction:** when the partner may first move: a preset (Instant, Human, Slow), or what it reacts to and how many frames
+    after.
+  - **Grab & Throw:** **Throw Direction** (the feed's throw and a Grab return's; several: one at random; **Smart** throws
+    toward you), then the feed's **Pummels**, **Throw Escape** (Never, or the opponent's own profile) and **Line Up** (Throw
+    Toward You places the pair so a forward or back throw goes your way).
+  - **Reps:** **Style** (Save State: every rep from your save state; Live: the partner plays as a CPU until your hit),
+    **Auto Reset** (Off waits for your Load State), **Start Position** (Random moves the partner a little) and **Strings**
+    (jab and air strings whole; Jab needs it).
 
 # Installation
 

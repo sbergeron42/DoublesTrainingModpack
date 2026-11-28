@@ -34,7 +34,7 @@ use smash::lib::lua_const::*;
 use training_mod_sync::*;
 
 use crate::common::consts::{
-    Delay, Direction, PartnerFighter, PartnerGrabFacing, PartnerJump, PartnerMove, PartnerPositioning, PartnerPummels, PartnerStimulus, PartnerTakeover, PartnerThrow,
+    Delay, Direction, PartnerDrill, PartnerFighter, PartnerLineUp, PartnerStartPosition, PartnerGrabFacing, PartnerJump, PartnerMove, PartnerPositioning, PartnerPummels, PartnerStimulus, PartnerTakeover, PartnerThrow,
     SaveStateSlot,
 };
 use crate::common::input::{Buttons, Controller, MappedInputs};
@@ -2034,7 +2034,11 @@ fn return_sweep() {
     let mut menu = lock_write(&MENU);
     menu.partner_stimulus = stimulus;
     menu.partner_reaction = reaction;
-    menu.partner_positioning = positioning;
+    // Positioning is two rows since TAIGA-1-US-50: Throw Side is Line Up's Throw Toward You, Free Random is Start Position's Random.
+    menu.partner_line_up =
+        if positioning == PartnerPositioning::THROW_SIDE { PartnerLineUp::TOWARD_YOU } else { PartnerLineUp::AS_SAVED };
+    menu.partner_start_position =
+        if positioning == PartnerPositioning::FREE_RANDOM { PartnerStartPosition::RANDOM } else { PartnerStartPosition::AS_SAVED };
     menu.save_state_slot = slot;
 }
 
@@ -3018,11 +3022,13 @@ fn sweep() {
     }
     let mut menu = lock_write(&MENU);
     if step >= SWEEP_STEPS {
-        menu.partner = PartnerFighter::OFF;
+        menu.partner_slot = PartnerFighter::OFF;
         SWEEPING.store(false, Relaxed);
         return;
     }
-    menu.partner = PartnerFighter::P3;
+    menu.partner_slot = PartnerFighter::P3;
+    // The throw sweep feeds (Grab on Reset before TAIGA-1-US-50, on by default, with Return off by default).
+    menu.partner_drill = PartnerDrill::FEED_ONLY;
     menu.partner_throws =
         [PartnerThrow::FORWARD, PartnerThrow::BACK, PartnerThrow::UP, PartnerThrow::DOWN][(step / 5) as usize];
     menu.partner_pummels = [
@@ -3040,7 +3046,7 @@ pub fn on_input_frame(p1: &Controller) {
     if BATTLE_THREAD.load(Relaxed) == 0 {
         BATTLE_THREAD.store(unsafe { skyline::nn::os::GetCurrentThread() } as usize, Relaxed);
     }
-    if read_with(&MENU, |m| m.partner) != PartnerFighter::OFF && !rep::logging() && !QUIET.load(Relaxed) {
+    if read_with(&MENU, |m| m.partner_slot) != PartnerFighter::OFF && !rep::logging() && !QUIET.load(Relaxed) {
         rep::set_logging(true);
     }
     if SWEEPING.load(Relaxed) {

@@ -236,7 +236,7 @@ pub const RETURN_ROW: &str = "partner_return";
 /// already are kept.
 pub fn migrate_mode_row(menu: &mut serde_json::Map<String, serde_json::Value>) {
     let Some(old) = menu.remove(OLD_MODE_ROW) else { return };
-    if menu.contains_key(GRAB_ON_RESET_ROW) || menu.contains_key(RETURN_ROW) {
+    if menu.contains_key(GRAB_ON_RESET_ROW) || menu.contains_key(RETURN_ROW) || menu.contains_key(crate::DRILL_ROW) {
         return;
     }
     // On/Off rows are saved as [on, off].
@@ -277,6 +277,7 @@ pub fn migrate_menu(menu: &mut serde_json::Map<String, serde_json::Value>) -> Ve
     let picks = migrate_return_move_row(menu);
     migrate_mode_row(menu);
     migrate_hit_movement(menu);
+    crate::migrate_partner_rows(menu);
     picks
 }
 
@@ -400,6 +401,13 @@ pub struct App<'a> {
     pub loaded_profile: Option<usize>,
     /// Which profile each CPU slot uses (indices into profile pool)
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
+    /// The menu has opened once this boot: the first opening goes to the Partner tab with a partner on (TAIGA-1-US-50).
+    pub opened_once: bool,
+    /// Who is in P2 to P4, for the Partner page (TAIGA-1-US-50): a label ("Zelda, your team") and whether the slot can be the
+    /// partner (a CPU on your team). The plugin fills them when the menu opens; empty labels show the plain titles.
+    pub partner_slots: [(String, bool); MAX_CPU_SLOTS],
+    /// The CPU Auto plays now ("P3, Zelda"), if there's one.
+    pub partner_auto: Option<String>,
     /// The CPU slot being edited (0..MAX_CPU_SLOTS-1, maps to entry_id+1)
     pub edit_cpu: usize,
     /// Which entries 1-3 are CPUs (vs human/nonexistent)
@@ -461,6 +469,9 @@ impl<'a> App<'a> {
             editing_profile_idx: Some(0),
             loaded_profile: None,
             cpu_profile_assign: [0; MAX_CPU_SLOTS],
+            opened_once: false,
+            partner_slots: [(String::new(), true), (String::new(), true), (String::new(), true)],
+            partner_auto: None,
             edit_cpu: 0,
             cpu_is_active: [true; MAX_CPU_SLOTS],
             page: AppPage::SUBMENU,
@@ -778,6 +789,7 @@ impl<'a> App<'a> {
                 self.enter_root_tabs(0);
             }
         }
+        self.open_on_partner_tab();
         self.loaded_profile = None;
     }
 
@@ -876,6 +888,10 @@ impl<'a> InputControl for App<'a> {
                 if self.selected_submenu().toggles.len() > 0 {
                     self.selected_submenu().on_a();
                     self.clear_steps_after_none();
+                    if self.active_hit_child.is_none() {
+                        let id = self.selected_submenu().id;
+                        self.after_reaction_choice(id);
+                    }
                 }
             }
             AppPage::SLIDER => self.selected_submenu().on_a(),

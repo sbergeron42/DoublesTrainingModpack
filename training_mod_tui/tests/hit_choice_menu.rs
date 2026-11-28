@@ -274,32 +274,33 @@ fn the_facing_and_specials_rows_migrate() {
     }
 }
 
-/// TAIGA-1-US-11: the Mode row (Throw Feeder / Return) becomes Grab on Reset and Return, in both saved menus.
+/// TAIGA-1-US-11: the Mode row (Throw Feeder / Return) became Grab on Reset and Return, in both saved menus; since TAIGA-1-US-50
+/// those are the Drill (Return / Feed, then Return / Feed Only: rows of 3).
 #[test]
 fn the_old_mode_row_migrates() {
-    let rows = |old: serde_json::Value| {
+    let drill = |old: serde_json::Value| {
         let mut m = serde_json::json!({ OLD_MODE_ROW: old, "partner_takeover": [1, 0] });
         migrate_menu(m.as_object_mut().unwrap());
-        assert!(m.get(OLD_MODE_ROW).is_none());
+        assert!(m.get(OLD_MODE_ROW).is_none() && m.get(GRAB_ON_RESET_ROW).is_none() && m.get(RETURN_ROW).is_none());
         assert_eq!(m["partner_takeover"], serde_json::json!([1, 0]));
-        (m.get(GRAB_ON_RESET_ROW).cloned(), m.get(RETURN_ROW).cloned())
+        m.get(DRILL_ROW).cloned()
     };
-    // Throw Feeder: grab on, return off. Return: grab off, return on. On/Off rows are [on, off].
-    assert_eq!(rows(serde_json::json!([1, 0])), (Some(serde_json::json!([1, 0])), Some(serde_json::json!([0, 1]))));
-    assert_eq!(rows(serde_json::json!([0, 1])), (Some(serde_json::json!([0, 1])), Some(serde_json::json!([1, 0]))));
-    // Anything else: dropped, the rows' defaults load.
-    assert_eq!(rows(serde_json::json!([1, 1])), (None, None));
-    assert_eq!(rows(serde_json::json!("x")), (None, None));
-    // Rows saved already are kept.
+    // Throw Feeder: grab on, return off: Feed Only. Return: grab off, return on: Return.
+    assert_eq!(drill(serde_json::json!([1, 0])), Some(serde_json::json!([0, 0, 1])));
+    assert_eq!(drill(serde_json::json!([0, 1])), Some(serde_json::json!([1, 0, 0])));
+    // Anything else: dropped, the Drill's default loads.
+    assert_eq!(drill(serde_json::json!([1, 1])), None);
+    assert_eq!(drill(serde_json::json!("x")), None);
+    // Grab on Reset and Return saved already win over the Mode row: both on is Feed, then Return.
     let mut m = serde_json::json!({ OLD_MODE_ROW: [0, 1], GRAB_ON_RESET_ROW: [1, 0], RETURN_ROW: [1, 0] });
     migrate_menu(m.as_object_mut().unwrap());
-    assert_eq!((m[GRAB_ON_RESET_ROW].clone(), m[RETURN_ROW].clone()), (serde_json::json!([1, 0]), serde_json::json!([1, 0])));
+    assert_eq!(m[DRILL_ROW], serde_json::json!([0, 1, 0]));
     // Both migrations in one file (a settings file from before TAIGA-1-US-9).
     let mut old = vec![0u8; OLD_RETURN_MOVE_LEN];
     old[27] = 1;
     let mut m = serde_json::json!({ OLD_MODE_ROW: [0, 1], OLD_RETURN_MOVE_ROW: old });
     migrate_menu(m.as_object_mut().unwrap());
-    assert_eq!(m[RETURN_ROW], serde_json::json!([1, 0]));
+    assert_eq!(m[DRILL_ROW], serde_json::json!([1, 0, 0]));
     // Pivot Grab became Grab, the 22nd entry once Zelda's four went (TAIGA-1-US-41), the 19th once the Sweet Spot and Meteor
     // entries went (TAIGA-1-US-45).
     assert_eq!(m[RETURN_MOVE_ROW].as_array().unwrap()[RETURN_MOVE_GRAB - 7], serde_json::json!(1));
