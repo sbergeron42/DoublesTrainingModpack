@@ -2426,6 +2426,13 @@ const GRAB_MOTIONS: [GroundMove; 3] = [GroundMove::Grab, GroundMove::DashGrab, G
 /// 1 + the one grab of `GRAB_MOTIONS` (or 4 for all three) planned facing either way, as before TAIGA-1-US-9.
 pub static TEST_GRAB: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
+/// A test rep's `move=fair_sweet`, `bair_sweet` or `dair_meteor` (`test_script`): the menu entries those were until TAIGA-1-US-45,
+/// kept for the lab's rep lists. 0 none (the row's aerial as the menu plans it), `PICK_SWEET` its strongest hit, `PICK_METEOR` its
+/// strongest meteor. A test build's list rep sets it; nothing else does.
+pub static TEST_PICK: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+pub const PICK_SWEET: u8 = 1;
+pub const PICK_METEOR: u8 = 2;
+
 /// The grabs to plan and the facing they must have (+1 facing you, -1 away, 0 either) for a Grab return.
 fn grab_plan_set() -> (&'static [GroundMove], i8) {
     match TEST_GRAB.load(Relaxed) {
@@ -3466,14 +3473,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     if forced.is_none() && options.iter().all(Option::is_none) {
         let one_aerial = matches!(
             r.moves,
-            PartnerMove::FORWARD_AIR
-                | PartnerMove::FAIR_SWEET_SPOT
-                | PartnerMove::BACK_AIR
-                | PartnerMove::BAIR_SWEET_SPOT
-                | PartnerMove::NEUTRAL_AIR
-                | PartnerMove::UP_AIR
-                | PartnerMove::DOWN_AIR
-                | PartnerMove::DAIR_METEOR
+            PartnerMove::FORWARD_AIR | PartnerMove::BACK_AIR | PartnerMove::NEUTRAL_AIR | PartnerMove::UP_AIR | PartnerMove::DOWN_AIR
         );
         let message = if one_aerial { "No return: that move isn't in its kit" } else { "No return: no move in its kit sends your way" };
         return Watched::Over("no_move", message.to_string());
@@ -4767,26 +4767,48 @@ fn choices(moves: PartnerMove, away: bool) -> [Option<(Hit, bool)>; CHOICES] {
         out[1] = b;
         out
     };
-    // A partner other than Zelda asked for an aerial lands any of its hits (`any_of`): her rows keep the late hit, with the sweet
-    // spots their own rows.
-    let asked = |a: Aerial| match air_string_hit(a) {
-        Some(h) => two(with_turn(Some(h)), None),
-        None if partner_is_zelda() => two(with_turn(weakest(a)), None),
-        None => any_of(a, away),
+    // A partner other than Zelda asked for an aerial lands any of its hits (`any_of`): hers her late hit, or the hits chosen on its
+    // page (`zelda_asked`). A test rep's old Sweet Spot or Meteor entry (`TEST_PICK`) plans that hit as the entry did.
+    let asked = |a: Aerial| match (TEST_PICK.load(Relaxed), air_string_hit(a)) {
+        (PICK_SWEET, _) => two(with_turn(strongest(a)), None),
+        (PICK_METEOR, _) => two(with_turn(meteor(a)), None),
+        (_, Some(h)) => two(with_turn(Some(h)), None),
+        (_, None) if partner_is_zelda() => zelda_asked(a, away),
+        (_, None) => any_of(a, away),
     };
     match moves {
         PartnerMove::FORWARD_AIR => asked(Aerial::Fair),
-        PartnerMove::FAIR_SWEET_SPOT => two(with_turn(strongest(Aerial::Fair)), None),
         PartnerMove::BACK_AIR => asked(Aerial::Bair),
-        PartnerMove::BAIR_SWEET_SPOT => two(with_turn(strongest(Aerial::Bair)), None),
         PartnerMove::NEUTRAL_AIR => asked(Aerial::Nair),
         PartnerMove::UP_AIR => asked(Aerial::Uair),
         PartnerMove::DOWN_AIR => asked(Aerial::Dair),
-        PartnerMove::DAIR_METEOR => two(with_turn(meteor(Aerial::Dair)), None),
         _ if !partner_is_zelda() => auto_any(away),
         _ if away => two(with_turn(weakest(Aerial::Bair)), with_turn(weakest(Aerial::Fair))),
         _ => two(with_turn(weakest(Aerial::Fair)), None),
     }
+}
+
+/// Zelda asked for an aerial (TAIGA-1-US-45): her kit's moves of it that have a box chosen on its page (X), in the kit's order (the
+/// late hit, then the sweet spot or meteor), or with nothing chosen her late hit, as before. Her forward and back air's Lightning
+/// Kick is the sweet spot Fair / Bair Sweet Spot planned, and her down air's Clean the meteor Dair Meteor planned: those entries are
+/// these choices now. Before, her plain aerial planned the late hit whatever was chosen, and a chosen sweet spot had no plan.
+fn zelda_asked(aerial: Aerial, away: bool) -> [Option<(Hit, bool)>; CHOICES] {
+    let kit = partner_kit();
+    let mut out = [None; CHOICES];
+    if let Some((pairs, _)) = super::hit_choice::chosen_boxes(PARTNER_KIND.load(Relaxed), HitMove::Air(aerial)) {
+        let held = |h: &Hit| {
+            let attack = kit.attack(h);
+            attack.boxes.iter().any(|b| attack.wants(b) && pairs.binary_search(&(b.frame, b.id)).is_ok())
+        };
+        for (slot, hit) in out.iter_mut().zip(kit.hits_of(aerial).copied().filter(held)) {
+            *slot = Some((hit, turns(hit, away)));
+        }
+        if out[0].is_some() {
+            return out;
+        }
+    }
+    out[0] = weakest(aerial).map(|h| (h, turns(h, away)));
+    out
 }
 
 /// Auto for a partner other than Zelda, whose forward and back air may be slow or send down (Mario's forward air starts on frame 16
@@ -5012,7 +5034,7 @@ fn chosen_landed(choice: &[super::hit_choice::Chosen], dealt: f32, air: bool, k:
         .find(|c| {
             (c.full_early.is_empty() || holds_landed > 0)
                 && factors.iter().any(|f| dealt / f >= c.damage.0 - 0.03 && dealt / f <= c.damage.1 + 0.03)
-                && (c.windows.is_empty() || k.map_or(true, |k| c.windows.iter().any(|&(a, b)| k + 1 >= a && k <= b + 1)))
+                && (c.by_damage || c.windows.is_empty() || k.map_or(true, |k| c.windows.iter().any(|&(a, b)| k + 1 >= a && k <= b + 1)))
         })
         .map(|c| c.name.clone())
 }
@@ -6147,14 +6169,15 @@ pub fn detail() -> String {
         },
         if r.ground_hit.is_some() { wanted_range(r.attack.wanted_from, r.attack.wanted_below) } else { wanted(&r.chosen) },
         match r.moves {
+            // A test rep's old entry (`TEST_PICK`) by its old word, as the lab's logs have it.
+            PartnerMove::FORWARD_AIR if TEST_PICK.load(Relaxed) == PICK_SWEET => "fair_sweet",
+            PartnerMove::BACK_AIR if TEST_PICK.load(Relaxed) == PICK_SWEET => "bair_sweet",
+            PartnerMove::DOWN_AIR if TEST_PICK.load(Relaxed) == PICK_METEOR => "dair_meteor",
             PartnerMove::FORWARD_AIR => "fair",
             PartnerMove::BACK_AIR => "bair",
-            PartnerMove::FAIR_SWEET_SPOT => "fair_sweet",
-            PartnerMove::BAIR_SWEET_SPOT => "bair_sweet",
             PartnerMove::NEUTRAL_AIR => "nair",
             PartnerMove::UP_AIR => "uair",
             PartnerMove::DOWN_AIR => "dair",
-            PartnerMove::DAIR_METEOR => "dair_meteor",
             // Zelda's Specials by her special's name, as the four entries were logged before TAIGA-1-US-41.
             m if forced_special(m).is_some() => match forced_special(m) {
                 Some(Special::DinsFire) => "dins_fire",

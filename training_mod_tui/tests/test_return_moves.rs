@@ -53,8 +53,8 @@ fn app() -> App<'static> {
 #[test]
 fn hit_rows_are_steps_one_to_five() {
     assert_eq!(return_step_of(RETURN_MOVE_ROW), Some(1));
-    assert_eq!(return_step_of("partner_hit_2_move"), Some(2));
-    assert_eq!(return_step_of("partner_hit_5_move"), Some(5));
+    assert_eq!(return_step_of("partner_hit_2_attack"), Some(2));
+    assert_eq!(return_step_of("partner_hit_5_attack"), Some(5));
     assert_eq!(return_step_of("partner_after_last_hit"), None);
     assert_eq!(return_step_of(RETURN_MOVES_GROUP), None);
 }
@@ -95,7 +95,7 @@ fn x_on_a_move_in_hit_three_opens_its_page_for_hit_three() {
     assert_eq!(app.page, AppPage::SUBMENU);
     assert_eq!(app.open_return_step(), None);
     let json: serde_json::Value = serde_json::from_str(&app.current_settings_to_json()).unwrap();
-    assert_eq!(json["partner_hit_3_move"], serde_json::json!([0, 0, 1, 0]));
+    assert_eq!(json["partner_hit_3_attack"], serde_json::json!([0, 0, 1, 0]));
     assert!(json.get("hit_bair").is_none());
 }
 
@@ -113,17 +113,17 @@ fn none_clears_the_hits_after_it() {
         app.on_a();
         app.on_b();
     }
-    assert_eq!(json(&app)["partner_hit_4_move"], serde_json::json!([0, 0, 1, 0]));
+    assert_eq!(json(&app)["partner_hit_4_attack"], serde_json::json!([0, 0, 1, 0]));
     // Hit 3 back to None: Hit 4 goes too; Hit 2 stays.
     app.selected_tab().submenus.select(0, 2);
     app.on_a();
     app.selected_submenu().toggles.select(0, 0);
     app.on_a();
     let j = json(&app);
-    assert_eq!(j["partner_hit_2_move"], serde_json::json!([0, 0, 1, 0]));
-    assert_eq!(j["partner_hit_3_move"], serde_json::json!([1, 0, 0, 0]));
-    assert_eq!(j["partner_hit_4_move"], serde_json::json!([1, 0, 0, 0]));
-    assert_eq!(j["partner_hit_5_move"], serde_json::json!([1, 0, 0, 0]));
+    assert_eq!(j["partner_hit_2_attack"], serde_json::json!([0, 0, 1, 0]));
+    assert_eq!(j["partner_hit_3_attack"], serde_json::json!([1, 0, 0, 0]));
+    assert_eq!(j["partner_hit_4_attack"], serde_json::json!([1, 0, 0, 0]));
+    assert_eq!(j["partner_hit_5_attack"], serde_json::json!([1, 0, 0, 0]));
     // Hit 1's list has no None: picking a move there clears nothing.
     app.on_b();
     app.selected_tab().submenus.select(0, 1);
@@ -135,7 +135,7 @@ fn none_clears_the_hits_after_it() {
     app.on_a();
     app.selected_submenu().toggles.select(0, 0);
     app.on_a();
-    assert_eq!(json(&app)["partner_hit_2_move"], serde_json::json!([0, 0, 1, 0]));
+    assert_eq!(json(&app)["partner_hit_2_attack"], serde_json::json!([0, 0, 1, 0]));
 }
 
 #[test]
