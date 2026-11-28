@@ -598,6 +598,9 @@ struct Rep {
     floor: (f32, f32),
     // Auto: how long planning its specials took.
     special_us: u32,
+    // Zelda's specials' last search (Auto, or a Special she plays, TAIGA-1-US-41), for the log: why it gave no plan, or why it
+    // wasn't made. Empty: none was due.
+    special_search: String,
     // Auto took a special over an aerial that reached (`plan_best_over`): the aerial's plan is still `first`.
     over_air: bool,
     // The target's x on the frame a special's hit landed: which way it went, if its launch isn't read in time (Nayru's Love's last
@@ -784,6 +787,7 @@ impl Rep {
             string_taps: Vec::new(),
             floor: (0.0, 0.0),
             special_us: 0,
+            special_search: String::new(),
             over_air: false,
             hit_target_x: 0.0,
             hit_attackers: 0,
@@ -2819,11 +2823,14 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     // turn for one: Din's Fire and the Phantom only if she faces you, and in the air she can't turn anyway.
     let aloft = start == Start::Air && r.air_hop.len() < MAX_FALL_FRAMES;
     let walking = start == Start::Ground && vx.abs() <= SPECIAL_WALK_MAX && (vx.abs() < STANDING_SPEED || status != *FIGHTER_STATUS_KIND_TURN);
-    if (r.moves == PartnerMove::AUTO || forced.is_some())
-        && partner_is_zelda()
-        && (walking || aloft)
-        && WorkModule::is_enable_transition_term(boma, *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_SPECIAL_N)
-    {
+    let special_due = (r.moves == PartnerMove::AUTO || forced.is_some()) && partner_is_zelda();
+    let special_term =
+        special_due && WorkModule::is_enable_transition_term(boma, *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_SPECIAL_N);
+    if special_due && !(special_term && (walking || aloft)) {
+        // Why her specials weren't searched this time (TAIGA-1-US-41's log).
+        r.special_search = format!("skipped:walking={},aloft={},term={},start={:?}", walking as u8, aloft as u8, special_term as u8, start);
+    }
+    if special_due && special_term && (walking || aloft) {
         let facing_you = (r.p1_x - x) * lr > 0.0;
         let floor_y = if aloft {
             // Her fall ahead with the stick let go: across, her speed loses the air brake each frame.
@@ -2864,6 +2871,17 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             }
         };
         r.special_us = r.special_us.max(us_since(started));
+        r.special_search = match &special {
+            None => format!("none:facing_you={}", facing_you as u8),
+            Some(sp) => format!(
+                "{}:margin={:.2},hit_on={},id={},hit={}",
+                miss_word(sp.miss),
+                sp.plan.margin,
+                sp.plan.hit_on,
+                sp.plan.id,
+                training_mod_partner::specials::hit_index(&sp.plan)
+            ),
+        };
         if let Some(sp) = special.filter(|sp| sp.miss.is_none()) {
             // The aerial's answer stays in the log (`first`), as in Whole Drill.
             r.first = planned.as_ref().map(|p| (p.plan, p.miss));
@@ -2969,7 +2987,7 @@ fn let_go(r: &mut Rep, now: u32) {
     r.hold_over = true;
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Start {
     Ground,
     Air,
@@ -4386,6 +4404,17 @@ fn quad(a: [u32; 4]) -> String {
 }
 
 /// What this rep chose and did, for the drill log's header.
+/// A miss for the log: `too_late:<frames>`, `out_of_reach:<units>`, `wrong_hitbox`, `wrong_way`, or `none` for a hit.
+fn miss_word(miss: Option<Miss>) -> String {
+    match miss {
+        None => "none".to_string(),
+        Some(Miss::TooLate(f)) => format!("too_late:{}", f),
+        Some(Miss::OutOfReach(u)) => format!("out_of_reach:{:.2}", u),
+        Some(Miss::WrongHitbox) => "wrong_hitbox".to_string(),
+        Some(Miss::WrongWay) => "wrong_way".to_string(),
+    }
+}
+
 pub fn detail() -> String {
     let Ok(r) = REP.lock() else { return String::new() };
     let (plan, miss) = match r.first {
@@ -4417,7 +4446,7 @@ pub fn detail() -> String {
          attacker_color={} from_air={} start_vx={:.4} tries={} turn={} held_at={} let_go_at={} status_at_hit={} move={} wanted={} moves={} \
          fan_hit={} hitlag_read={} hitlag_end={} fan_checks={} fan_last={} early={} early_mode={} fan_us={} fan_plan_us={} fan_err20={:.3} fan_di={} \
          special={} press_on={} second_on={} steer={} age_charge={} special_hit_on={} special_id={} special_damage={:.2} \
-         special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} \
+         special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} special_search={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} \
          ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} ground_motion={} grabbed={} throw_dir={} throw_toward={} grab_facing={},{} string_taps={} choice={} after_hits={} result={}",
         r.planning as i32,
         r.start_x,
@@ -4583,6 +4612,7 @@ pub fn detail() -> String {
         r.floor.0,
         r.floor.1,
         r.special_us,
+        if r.special_search.is_empty() { "none" } else { r.special_search.as_str() },
         r.over_air as i32,
         r.special_air as i32,
         r.hit_target_x,
