@@ -4274,6 +4274,154 @@ mod tests {
         }
     }
 
+    /// No kit number gets past the share's keys (TAIGA-1-US-21): for each of `Kit`'s fields, a kit with only it changed plans
+    /// the same cases right after the unchanged kit in one `ArcShare` (so every arc and reach map it could take is there), and the
+    /// plans are the ones it makes alone. A field the arcs or maps read but the keys don't would give it the other kit's arcs.
+    /// The cases: standing, walking and turning, running, and in the air with a double jump to come, facing either way, on
+    /// Battlefield's platforms, against flights with and without shapes and jostle boxes, every move step (slingshot on).
+    #[test]
+    fn no_kit_field_gets_past_the_share() {
+        static FALCON_RISE: [f32; 8] = [0.0, 2.328, 3.104, 3.104, 3.1, 3.09, 3.06, 3.0];
+        static ALONG: [f32; 5] = [0.3, 0.8, 1.2, 1.4, 1.5];
+        static UP: [f32; 5] = [0.5, 1.4, 2.2, 2.6, 2.7];
+        static ROOT: [f32; 5] = [0.0, 0.4, 0.9, 1.1, 1.0];
+        static FLOORS: [(f32, f32, f32); 4] = [(0.0, -70.0, 70.0), (27.2, -46.4, -17.6), (27.2, 17.6, 46.4), (54.4, -14.4, 14.4)];
+        static JOSTLE_BOX: [[f32; 4]; 1] = [[-3.0, 3.0, 0.0, 12.0]];
+        let mut long_hop = Vec::new();
+        extend_fall(&ZELDA_FULL_HOP, ZELDA_KIT.gravity, ZELDA_KIT.fall_cap, 30.0, &mut long_hop);
+        let long_hop: &'static [f32] = Box::leak(long_hop.into_boxed_slice());
+        let other_hop: &'static [f32] = Box::leak(long_hop.iter().map(|h| h * 0.97 + 0.1).collect::<Vec<_>>().into_boxed_slice());
+        let other_short: &'static [f32] = Box::leak(ZELDA_SHORT_HOP.iter().map(|h| h * 1.03).collect::<Vec<_>>().into_boxed_slice());
+        let anim = DoubleAnim { up: [&UP, &UP[..3]], along: [&ALONG, &ALONG[..3]], lift: false, air_vy: 0.0, root: [&ROOT, &ROOT[..4]] };
+        let jostle = Jostle { jump: &JOSTLE_BOX, fall: &JOSTLE_BOX, double: &JOSTLE_BOX, attack: &JOSTLE_BOX, jump_from: 0.0, speed_now: 0.2, way_now: 1.0, double_on: 0 };
+        let base = Kit {
+            floors: &FLOORS,
+            hop: long_hop,
+            aerial_rise: &FALCON_RISE,
+            double_anim: anim,
+            jostle,
+            sling_room: 30.0,
+            sling_min_run: 3,
+            run_turn_brake: 0.2,
+            run_turn_speed: 0.8,
+            dive_speed: 2.8,
+            fast_fall: FastFall::Auto,
+            ..kit()
+        };
+        let f = |v: f32| v * 1.07 + 0.01;
+        let shift = |s: &'static [f32]| -> &'static [f32] { Box::leak(s.iter().map(|v| f(*v)).collect::<Vec<_>>().into_boxed_slice()) };
+        let variants: Vec<(&str, Kit)> = vec![
+            ("floors", Kit { floors: &FLOORS[..1], ..base }),
+            ("jump_squat", Kit { jump_squat: base.jump_squat + 1, ..base }),
+            ("hop", Kit { hop: other_hop, ..base }),
+            ("short_hop", Kit { short_hop: other_short, ..base }),
+            ("double_rise", Kit { double_rise: f(base.double_rise), ..base }),
+            ("air_gravity", Kit { air_gravity: f(base.air_gravity), ..base }),
+            ("double_speed", Kit { double_speed: f(base.double_speed), ..base }),
+            ("double_accel", Kit { double_accel: f(base.double_accel), ..base }),
+            ("double_after_full", Kit { double_after_full: base.double_after_full + 1, ..base }),
+            ("double_after_short", Kit { double_after_short: base.double_after_short + 1, ..base }),
+            ("allow", Kit { allow: Jumps::Short, ..base }),
+            ("attack", Kit { attack: BAIR_LATE, ..base }),
+            ("jostle", Kit { jostle: Jostle { speed_now: 0.0, way_now: -1.0, ..jostle }, ..base }),
+            ("drift.accel", Kit { drift: Drift { accel: f(base.drift.accel), ..base.drift }, ..base }),
+            ("drift.max", Kit { drift: Drift { max: f(base.drift.max), ..base.drift }, ..base }),
+            ("drift.brake", Kit { drift: Drift { brake: f(base.drift.brake), ..base.drift }, ..base }),
+            ("cut_rise", Kit { cut_rise: &[], ..base }),
+            ("gravity", Kit { gravity: f(base.gravity), ..base }),
+            ("fall_cap", Kit { fall_cap: f(base.fall_cap), ..base }),
+            ("sling_room", Kit { sling_room: 45.0, ..base }),
+            ("run_turn_brake", Kit { run_turn_brake: 0.35, ..base }),
+            ("run_turn_speed", Kit { run_turn_speed: 0.6, ..base }),
+            ("sling_min_run", Kit { sling_min_run: 5, ..base }),
+            ("first_attack", Kit { first_attack: base.first_attack + 2, ..base }),
+            ("short_first_attack", Kit { short_first_attack: base.short_first_attack + 2, ..base }),
+            ("ground_brake", Kit { ground_brake: f(base.ground_brake), ..base }),
+            ("jump_keeps", Kit { jump_keeps: f(base.jump_keeps) * 0.9, ..base }),
+            ("turn_brake", Kit { turn_brake: f(base.turn_brake), ..base }),
+            ("dash_speed", Kit { dash_speed: f(base.dash_speed), ..base }),
+            ("dash_holds", Kit { dash_holds: base.dash_holds + 2, ..base }),
+            ("run_speed", Kit { run_speed: f(base.run_speed), ..base }),
+            ("run_accel", Kit { run_accel: f(base.run_accel), ..base }),
+            ("turn_dash_lag", Kit { turn_dash_lag: base.turn_dash_lag + 1, ..base }),
+            ("dash_run", Kit { dash_run: base.dash_run + 2, ..base }),
+            ("turn_dash_run", Kit { turn_dash_run: base.turn_dash_run + 2, ..base }),
+            ("dash_len", Kit { dash_len: base.dash_len + 2, ..base }),
+            ("turn_dash_len", Kit { turn_dash_len: base.turn_dash_len + 2, ..base }),
+            ("turn_len", Kit { turn_len: base.turn_len + 2, ..base }),
+            ("lead_dashes", Kit { lead_dashes: !base.lead_dashes, ..base }),
+            ("run_accel_stick", Kit { run_accel_stick: f(base.run_accel_stick), ..base }),
+            ("dash_brake", Kit { dash_brake: f(base.dash_brake), ..base }),
+            ("dash_brake_from", Kit { dash_brake_from: base.dash_brake_from + 3, ..base }),
+            ("run_start", Kit { run_start: shift(&[1.2, 1.5, 1.7]), ..base }),
+            ("run_hold", Kit { run_hold: f(base.run_hold) + 0.2, ..base }),
+            ("run_lerp", Kit { run_lerp: 0.3, ..base }),
+            ("turn_run", Kit { turn_run: shift(&[1.5, 1.0, 0.5, 0.1]), ..base }),
+            ("turn_run_f", Kit { turn_run_f: shift(&[1.5, 1.0, 0.5, 0.1]), ..base }),
+            ("walk", Kit { walk: shift(&[0.6, 0.9, 1.1, 1.2]), ..base }),
+            ("dive_speed", Kit { dive_speed: f(base.dive_speed), ..base }),
+            ("fast_fall", Kit { fast_fall: FastFall::Only, ..base }),
+            ("aerial_rise", Kit { aerial_rise: &FALCON_RISE[..5], ..base }),
+            ("double_anim.up", Kit { double_anim: DoubleAnim { up: [&UP[..4], &UP[..3]], ..anim }, ..base }),
+            ("double_anim.along", Kit { double_anim: DoubleAnim { along: [&ALONG[..4], &ALONG[..3]], ..anim }, ..base }),
+            ("double_anim.lift", Kit { double_anim: DoubleAnim { lift: true, ..anim }, ..base }),
+            ("double_anim.air_vy", Kit { double_anim: DoubleAnim { air_vy: 1.5, ..anim }, ..base }),
+            ("double_anim.root", Kit { double_anim: DoubleAnim { root: [&ROOT[..3], &ROOT[..4]], ..anim }, ..base }),
+            ("double_shown", Kit { double_shown: 6, ..base }),
+            ("double_back", Kit { double_back: !base.double_back, ..base }),
+            ("depth_turns", Kit { depth_turns: !base.depth_turns, ..base }),
+        ];
+        let partners = [
+            Partner::Standing { x: 0.0, y: 0.0 },
+            Partner::Standing { x: 30.0, y: 27.2 },
+            Partner::Moving { x: -5.0, y: 0.0, vx: 0.8, turning: true, run_room: 40.0 },
+            Partner::Running { x: 4.0, y: 0.0, t: 6, run_room: 50.0 },
+            Partner::Airborne { x: 3.0, vx: 0.5, airborne: 5, base_y: 0.0, stick_now: 1, attacking_since: None, double_from: 4, double_near: 0 },
+        ];
+        let shapes: Vec<Option<Vec<Capsule>>> = (0..90)
+            .map(|i| (i % 6 != 0).then(|| vec![Capsule { ax: -1.0, ay: 2.0, bx: 1.0, by: 9.0, r: 2.5, az: 0.0, bz: 0.3 }]))
+            .collect();
+        let boxes: Vec<Option<[f32; 4]>> = (0..90).map(|i| (i % 5 != 2).then_some([-3.0, 3.0, 0.0, 11.0])).collect();
+        let flight = |x0: f32, y0: f32, vx: f32, vy: f32| -> Vec<(f32, f32)> {
+            (0..90).map(|i| (x0 + vx * i as f32, y0 + vy * i as f32 - 0.045 * (i * i) as f32)).collect()
+        };
+        let paths = [flight(14.0, 10.0, 0.9, 2.4), flight(-12.0, 25.0, -0.7, 1.8), flight(20.0, 4.0, 1.4, 2.9)];
+        let run = |k: &Kit| -> Vec<String> {
+            let mut out = Vec::new();
+            for &p in &partners {
+                for lr in [1.0f32, -1.0] {
+                    for (i, path) in paths.iter().enumerate() {
+                        let t = Target {
+                            shapes: if i == 1 { &shapes } else { &[] },
+                            jostle: if i != 0 { &boxes } else { &[] },
+                            stun: &[],
+                            ..at(path, None)
+                        };
+                        out.push(format!("{:?}", plan_steps(k, p, lr, &t, 1, &PLAIN_STEPS, &mut Cost::default())));
+                    }
+                }
+            }
+            out
+        };
+        let base_plans = run(&base);
+        let mut changed = 0;
+        for (name, v) in &variants {
+            let alone = run(v);
+            let share = ArcShare::begin();
+            let primed = run(&base);
+            let shared = run(v);
+            let [taken, ..] = share.stats();
+            drop(share);
+            assert_eq!(primed, base_plans, "{name}: the unchanged kit's plans in the share");
+            assert_eq!(shared, alone, "{name}: planned after the unchanged kit in one share, its plans aren't its own");
+            assert!(taken > 0, "{name}: nothing taken from the share");
+            changed += (alone != base_plans) as u32;
+        }
+        // Most changes move the plans, so a field the keys missed would show.
+        assert!(changed as usize > variants.len() / 2, "{changed} of {} changes moved a plan", variants.len());
+        println!("{changed} of {} field changes moved a plan; every kit's plans the same shared and alone", variants.len());
+    }
+
     /// `reach_map`, and a map made once without the move's numbers then finished for each move (`reach_raw`, `finish_reach`), give
     /// the map as it was before, bit for bit (TAIGA-1-US-21): Captain Falcon's 37 rises, Link's, none; flights with no shapes,
     /// shapes (the circle around them), empty shapes, a mix; landing, grown and shrunk hurtboxes; moves reaching from none to far,
