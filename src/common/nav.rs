@@ -126,14 +126,12 @@ fn client(stream: &TcpStream) -> std::io::Result<()> {
     let mut pending: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 512];
     loop {
-        while let Some(end) = pending.iter().position(|&b| b == b'
-') {
+        while let Some(end) = pending.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = pending.drain(..=end).collect();
             let text = String::from_utf8_lossy(&line);
             let answer = handle(text.trim());
             out.write_all(answer.as_bytes())?;
-            out.write_all(b"
-")?;
+            out.write_all(b"\n")?;
         }
         if pending.len() > 4096 {
             pending.clear(); // no line that long is valid
