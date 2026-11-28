@@ -2934,6 +2934,13 @@ unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
     }
     r.hs_sent = true;
     let for_f = gate - 1;
+    // A hit predicted on or before the gate's frame: there E_pre doesn't run (the hit's own early return does) and pre-positioning
+    // reads what the hit changed (where you are, the target as last seen), so a search started now would be thrown away (Switch
+    // 1, 2026-11-28: 12 of 18 jobs, the fast moves).
+    if let Some(hit_f) = hit_frame_ahead(r).filter(|&f| f <= for_f) {
+        hs_log(now, format!("skip hit_f={hit_f} for_f={for_f}"));
+        return;
+    }
     let started = Instant::now();
     let mut snap = Box::new(r.clone());
     let pre = early_gather(&mut snap, boma, for_f, x, vx, lr, status).ok();
@@ -2987,6 +2994,37 @@ unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
     let (was, prio) = super::plan_worker::priorities();
     hs_log(now, format!("sent job={id} for_f={for_f} pre={} g={} gather_us={gather_us} keys={keys} ok={} mode={} prio={was}->{prio}",
                         has_pre as u8, has_g as u8, sent as u8, *HS_MODE));
+}
+
+/// The frame your ground attack is predicted to hit on (`prepos::predict_hit`, as `pre_gather` predicts it): its start plus the
+/// hitting box's frame, less one (Switch 1: Fsmash from 848, frame 19, contact 866; Ftilt from 1005, frame 7, contact 1011).
+#[cfg(feature = "partner_headstart")]
+fn hit_frame_ahead(r: &Rep) -> Option<u32> {
+    let (Some(start), Some(mv)) = (r.move_start, r.p1_move) else { return None };
+    let p1_kit = kit_of(r.p1_kind)?;
+    let (p1_x, p1_lr) = (r.p1_x, r.p1_lr);
+    let o = r
+        .opps
+        .iter()
+        .flatten()
+        .filter(|o| (o.x - p1_x) * p1_lr > -3.0)
+        .min_by(|a, b| (a.x - p1_x).abs().total_cmp(&(b.x - p1_x).abs()))
+        .copied()?;
+    let fighters = (0..4).filter(|&e| save_states::entry_is_active(e)).count();
+    let scene = PreScene {
+        p1_x,
+        p1_y: r.p1_y,
+        p1_lr,
+        p1_percent: r.p1_percent,
+        target_x: o.x,
+        target_y: o.y,
+        target_percent: o.percent,
+        target_grounded: o.grounded,
+        target: o.t,
+        hitlag_keep: hitlag_keep(fighters),
+    };
+    let h = predict_hit(&p1_kit.ground_boxes, mv, &scene)?;
+    Some(start + h.frame - 1)
 }
 
 /// The worker's answer for `job` from `slot`: waited for while the worker is on that job (raised to its first priority meanwhile).
