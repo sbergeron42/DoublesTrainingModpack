@@ -1011,7 +1011,7 @@ impl Rep {
     }
 
     /// `set_hit`, with the move worked out already (`made_for`): what `set_hit` would set.
-    fn set_made(&mut self, hit: Hit, made: &Made) {
+    fn set_made(&mut self, hit: Hit, made: &MoveMade) {
         self.chosen = hit;
         self.attack = made.0;
         self.choice = made.1.clone();
@@ -1271,10 +1271,10 @@ fn prepos_cands(kit: &Kit, x: f32, lr: f32, n: u32) -> Vec<PreCand> {
 /// A move as the search plans with it (`Rep::set_hit`'s attack and the hit-choice menu's choices), worked out on the game thread
 /// when the search's inputs are gathered (TAIGA-1-US-21): the search itself (`early_compute`, `prepos_pick_with`) only assigns it,
 /// so on the plan worker it reads no menu.
-type Made = (Move<'static>, Vec<super::hit_choice::Chosen>);
+type MoveMade = (Move<'static>, Vec<super::hit_choice::Chosen>);
 
 /// Each option's move (`air_with_choice`), in the options' order.
-fn made_for(options: &[(Hit, bool)]) -> Vec<Made> {
+fn made_for(options: &[(Hit, bool)]) -> Vec<MoveMade> {
     options.iter().map(|(hit, _)| air_with_choice(hit)).collect()
 }
 
@@ -1326,7 +1326,7 @@ unsafe fn prepos_pick(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, option
 /// Each place planned from as the launch frame would plan it (`options`: the row's moves and whether each turns; `made`: their
 /// moves): the surest chosen hit there. Reads nothing of the game: what it needs of it is in `pick`.
 #[allow(clippy::too_many_arguments)]
-fn prepos_pick_with(rr: &mut Rep, options: &[(Hit, bool)], made: &[Made], cands: &[PreCand], y: f32, target: &Target, platform: Option<(f32, f32)>,
+fn prepos_pick_with(rr: &mut Rep, options: &[(Hit, bool)], made: &[MoveMade], cands: &[PreCand], y: f32, target: &Target, platform: Option<(f32, f32)>,
                     pick: &PickIn, cost: &mut Cost) -> PickOut {
     let stay_plan: core::cell::Cell<Option<(bool, Plan)>> = core::cell::Cell::new(None);
     let mut last_hit: Option<(Hit, usize)> = None;
@@ -1498,7 +1498,7 @@ struct PreIn {
     now: u32,
     until: u32,
     options: Vec<(Hit, bool)>,
-    made: Vec<Made>,
+    made: Vec<MoveMade>,
     path: Vec<(f32, f32)>,
     stun: Vec<f32>,
     lands: Option<usize>,
@@ -1857,7 +1857,7 @@ struct EarlyIn {
     now: u32,
     at_hit: bool,
     options: Vec<(Hit, bool)>,
-    made: Vec<Made>,
+    made: Vec<MoveMade>,
     start: Start,
     status: i32,
     x: f32,
