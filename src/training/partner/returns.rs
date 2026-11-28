@@ -1903,6 +1903,10 @@ const GRAB_MOTIONS: [GroundMove; 3] = [GroundMove::Grab, GroundMove::DashGrab, G
 /// 1 + the one grab of `GRAB_MOTIONS` (or 4 for all three) planned facing either way, as before TAIGA-1-US-9.
 pub static TEST_GRAB: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
+/// A test rep's `air=1` (`test_script`, TAIGA-1-US-31): a special on the Return Move row goes to its air version at once
+/// (`hand_to_air`), not only when its ground version has no plan, so the lane measures the air specials themselves.
+pub static TEST_AIR: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// The grabs to plan and the facing they must have (+1 facing you, -1 away, 0 either) for a Grab return.
 fn grab_plan_set() -> (&'static [GroundMove], i8) {
     match TEST_GRAB.load(Relaxed) {
@@ -4822,6 +4826,9 @@ fn hand_to_air(r: &mut Rep, mv: GroundMove) -> bool {
 unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, status: i32, mv: GroundMove)
                        -> Watched {
     let Some(contact) = r.contact else { return Watched::Wait };
+    if TEST_AIR.load(core::sync::atomic::Ordering::Relaxed) && hand_to_air(r, mv) {
+        return Watched::Wait;
+    }
     let toward = if r.p1_x >= x { 1.0 } else { -1.0 };
     // Grab (TAIGA-1-US-9): the standing, dash and pivot grab, each facing the way the menu asks (toward you or away), the best that
     // lands taken (`best_ground`). The throw then goes toward you either way (`ground_frame`): forward facing you, back facing away.

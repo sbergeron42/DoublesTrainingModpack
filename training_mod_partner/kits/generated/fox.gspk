@@ -47,3 +47,4 @@ gmotion special_hi=1
 gcheck special_hi=0
 # Carried speed out of a dash or a run (TAIGA-1-US-7 sp2 capture, carry_fit.py)
 gcarry special_hi mul=0.481 brake=0.115
+gjc special_hi first=0.9521 mul=0.66 brake=0.198

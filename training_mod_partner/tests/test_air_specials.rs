@@ -13,10 +13,17 @@ fn air_kits_load() {
         let text = std::fs::read_to_string(&path).unwrap();
         let kit = FighterKit::parse(&text).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
         ok += 1;
-        let have: Vec<_> = AIR_SPECIALS.iter().filter(|a| kit.air_phys[a.index()].is_some()).map(|a| a.name()).collect();
+        let have: Vec<_> = AIR_SPECIALS
+            .iter()
+            .filter(|a| kit.air_phys[a.index()].is_some())
+            .map(|a| format!("{}:{}hits/{}boxes", a.name(), kit.hits_of(*a).count(), kit.air_boxes(*a).len()))
+            .collect();
         specials += have.len();
         if !have.is_empty() {
             println!("{} {:?}", path.file_name().unwrap().to_string_lossy(), have);
+            for (a, why) in kit.skipped.iter().filter(|(a, _)| a.is_special()) {
+                println!("  skipped {}: {why}", a.name());
+            }
         }
     }
     println!("parsed {ok}, air specials with a path {specials}");
@@ -41,10 +48,13 @@ fn a_b_reverse_turns_its_momentum_and_own_motion_and_a_wavebounce_only_its_momen
     let plain = ph.path(1.0, 0.0, &[], &along);
     assert!((plain[5].0 - 18.0).abs() < 1e-4, "{:?}", plain[5]);
     // B-reversed: frames 1-3 as plain (3 each: 9), then -3 each (frame 6: 9 - 9 = 0), plus the drift from frame 4 on.
-    let b = ph.path_flipped(1.0, 0.0, &[], &along, 1, &[4.0, -0.5, -1.0]);
+    let b = ph.path_flipped(1.0, 0.0, &[], &along, 1, &[4.0, 0.0, -0.5, -1.0]);
     assert!((b[2].0 - 9.0).abs() < 1e-4 && (b[3].0 - (6.0 - 0.5)).abs() < 1e-4 && (b[5].0 - (0.0 - 1.0)).abs() < 1e-4, "{:?}", &b[..6]);
+    // Drift measured at 0 and at 2.0 across: coming in at 1.0, halfway.
+    let h = ph.path_flipped(1.0, 0.0, &[], &along, 1, &[4.0, 2.0, 0.0, 0.0, -1.0, -1.0]);
+    assert!((h[5].0 - (0.0 - 0.5)).abs() < 1e-4, "{:?}", &h[..6]);
     // Wavebounced: frames 1-3 its own motion back (1 - 2 = -1 each: -3), then the momentum back and its motion forward (-1 + 2).
-    let w = ph.path_flipped(1.0, 0.0, &[], &along, 2, &[4.0]);
+    let w = ph.path_flipped(1.0, 0.0, &[], &along, 2, &[4.0, 0.0]);
     assert!((w[2].0 + 3.0).abs() < 1e-4 && (w[5].0 - 0.0).abs() < 1e-4, "{:?}", &w[..6]);
 }
 

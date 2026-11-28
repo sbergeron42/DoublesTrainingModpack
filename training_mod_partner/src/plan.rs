@@ -457,11 +457,19 @@ impl AirPhys {
     pub fn path_flipped(&self, vx: f32, vy: f32, up: &[f32], along: &[f32], flip: u8, spec: &[f32]) -> [(f32, f32); AIR_PHYS_FRAMES] {
         let root = |v: &[f32], k: usize| if v.is_empty() || k == 0 { 0.0 } else { v[(k - 1).min(v.len() - 1)] };
         let turn = if flip > 0 { spec.first().map_or(0, |&t| t as usize) } else { 0 };
+        // The drift by frame from `turn` (`spec`: turn, vref, then the drift coming in at no speed across, then, if vref > 0, at
+        // vref): in between in proportion to `vx` over vref (the stick's drift depends on the speed it turns with: sp11/sp12).
+        let (vref, rest) = (spec.get(1).copied().unwrap_or(0.0), spec.get(2..).unwrap_or(&[]));
+        let n = if vref > 0.0 { rest.len() / 2 } else { rest.len() };
         let drift = |k: usize| {
-            if turn == 0 || spec.len() < 2 || k < turn {
-                0.0
+            if turn == 0 || n == 0 || k < turn {
+                return 0.0;
+            }
+            let i = (k - turn).min(n - 1);
+            if vref > 0.0 {
+                rest[i] + (rest[n + i] - rest[i]) * vx / vref
             } else {
-                spec[1 + (k - turn).min(spec.len() - 2)]
+                rest[i]
             }
         };
         let mut out = [(0.0f32, 0.0f32); AIR_PHYS_FRAMES];
