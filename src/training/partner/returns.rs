@@ -3282,6 +3282,38 @@ static HS_G: Mutex<Option<HsPart<(PickOut, Cost)>>> = Mutex::new(None);
 static HS_RUNNING: AtomicU64 = AtomicU64::new(0);
 static HS_NEXT: AtomicU64 = AtomicU64::new(1);
 static HS_BEGUN: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+/// The head start's inputs as text, made on the worker first thing in its job (`hs_send`): (job, E_pre's, pre-positioning's).
+static HS_KEYS: Mutex<Option<(u64, Option<String>, Option<String>)>> = Mutex::new(None);
+
+/// The text of job `job`'s inputs (`pre`: E_pre's, else pre-positioning's), waited for while the worker is on that job (raised
+/// meanwhile). None: the job hasn't begun (its answer couldn't be ready either), or no such search in it.
+fn hs_sent_key(job: u64, pre: bool) -> Option<String> {
+    let get = || {
+        HS_KEYS.try_lock().ok().and_then(|k| k.as_ref().filter(|k| k.0 == job).map(|k| if pre { k.1.clone() } else { k.2.clone() }))
+    };
+    let begun = Instant::now();
+    let mut boosted = false;
+    let got = loop {
+        if let Some(k) = get() {
+            break k;
+        }
+        if HS_RUNNING.load(Relaxed) != job {
+            break get().flatten();
+        }
+        if begun.elapsed() > std::time::Duration::from_secs(3) {
+            break None;
+        }
+        if !boosted {
+            super::plan_worker::boost(true);
+            boosted = true;
+        }
+        std::thread::sleep(std::time::Duration::from_micros(200));
+    };
+    if boosted {
+        super::plan_worker::boost(false);
+    }
+    got
+}
 
 /// An `HT` line in the drill log (test builds; nothing otherwise).
 fn hs_log(now: u32, what: String) {
@@ -3330,9 +3362,7 @@ unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
     let started = Instant::now();
     let mut snap = Box::new(r.clone());
     let pre = early_gather(&mut snap, boma, for_f, x, vx, lr, status).ok();
-    let pre_k = pre.as_ref().map(|e| early_key(&mut snap, e));
     let g = if r.prepos_tried { None } else { pre_gather(&mut snap, boma, for_f, x, lr, status).ok() };
-    let g_k = g.as_ref().map(|p| pre_key(&mut snap, p));
     let gather_us = us_since(started);
     if pre.is_none() && g.is_none() {
         hs_log(now, format!("none for_f={for_f} gather_us={gather_us}"));
@@ -3340,15 +3370,20 @@ unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
     }
     let id = HS_NEXT.fetch_add(1, Relaxed);
     let (has_pre, has_g) = (pre.is_some(), g.is_some());
-    let keys = format!("{}/{}", pre_k.as_ref().map_or(0, |k| k.len()), g_k.as_ref().map_or(0, |k| k.len()));
-    r.hs_key_pre = pre_k;
-    r.hs_key_g = g_k;
+    let keys = "worker".to_string();
     let sent = super::plan_worker::submit(Box::new(move || {
         HS_RUNNING.store(id, Relaxed);
         if let Ok(mut b) = HS_BEGUN.lock() {
             *b = Some((id, Instant::now()));
         }
         let mut snap = snap;
+        // TAIGA-1-US-42: the inputs' text made here, not on your move's first frame (9-20 ms there on Switch 1, a dropped frame): on
+        // the copy as gathered, before either search changes it.
+        let pre_k = pre.as_ref().map(|e| early_key(&mut snap, e));
+        let g_k = g.as_ref().map(|p| pre_key(&mut snap, p));
+        if let Ok(mut k) = HS_KEYS.lock() {
+            *k = Some((id, pre_k, g_k));
+        }
         if let Some(e) = pre {
             let t = Instant::now();
             let share = ArcShare::begin();
@@ -3593,7 +3628,7 @@ fn hs_wait<T>(slot: &Mutex<Option<HsPart<T>>>, job: u64) -> Option<HsPart<T>> {
 /// cache with the worker's), noted, and the answer given back to hold against this frame's (`hs_pre_check`).
 fn hs_pre_take(r: &mut Rep, now: u32, e: &EarlyIn) -> Option<HsPart<EarlyOut>> {
     let job = r.hs_job?;
-    let sent = r.hs_key_pre.take()?;
+    let sent = hs_sent_key(job, true)?;
     let t0 = Instant::now();
     let key = early_key(r, e);
     let key_us = us_since(t0);
@@ -3649,7 +3684,7 @@ fn hs_pre_check(_r: &mut Rep, now: u32, ahead: Option<HsPart<EarlyOut>>, out: &E
 /// On pre-positioning's frame: as `hs_pre_take`, for its search (`pre_key`).
 fn hs_g_take(r: &mut Rep, now: u32, p: &PreIn) -> Option<HsPart<(PickOut, Cost)>> {
     let job = r.hs_job?;
-    let sent = r.hs_key_g.take()?;
+    let sent = hs_sent_key(job, false)?;
     let t0 = Instant::now();
     let key = pre_key(r, p);
     let key_us = us_since(t0);
