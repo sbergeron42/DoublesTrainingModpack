@@ -122,3 +122,37 @@ pub fn cp_line(now: u32) -> String {
     s.push_str(&format!(" w={busy} wj={jobs} wp={}", super::plan_worker::priority_now()));
     s
 }
+
+/// The time spent in the P1 and opponent hooks since the last `FT` line (system ticks).
+static OTHER_TICKS: AtomicU64 = AtomicU64::new(0);
+
+/// Times a hook's call: `Other` adds its time to the next `FT` line; `Partner` logs the frame's line when it ends (any return):
+/// the frame, the tick it began at, the partner's time this frame and the other hooks' since the last line.
+pub enum FrameTimer {
+    Partner(u32, u64),
+    Other(u64),
+}
+
+impl FrameTimer {
+    pub fn partner(now: u32) -> FrameTimer {
+        FrameTimer::Partner(now, tick())
+    }
+    pub fn other() -> FrameTimer {
+        FrameTimer::Other(tick())
+    }
+}
+
+impl Drop for FrameTimer {
+    fn drop(&mut self) {
+        let t = tick();
+        match *self {
+            FrameTimer::Other(t0) => {
+                OTHER_TICKS.fetch_add(t.saturating_sub(t0), Relaxed);
+            }
+            FrameTimer::Partner(now, t0) => {
+                let other = OTHER_TICKS.swap(0, Relaxed);
+                super::rep::note_early(format!("FT f={now} t={t0} p_us={} o_us={}", t.saturating_sub(t0) * 10 / 192, other * 10 / 192));
+            }
+        }
+    }
+}

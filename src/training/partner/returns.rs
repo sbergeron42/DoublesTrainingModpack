@@ -2832,6 +2832,8 @@ pub unsafe fn on_p1_frame(boma: *mut BattleObjectModuleAccessor) {
     if r.began.is_none() {
         return;
     }
+    #[cfg(feature = "partner_core_probe")]
+    let _frame_timer = super::core_probe::FrameTimer::other();
     r.p1_x = PostureModule::pos_x(boma);
     let status = StatusModule::status_kind(boma);
     let attacking = is_attack_status(status);
@@ -2862,6 +2864,8 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
     if r.began.is_none() {
         return;
     }
+    #[cfg(feature = "partner_core_probe")]
+    let _frame_timer = super::core_probe::FrameTimer::other();
     let damage = DamageModule::damage(boma, 0);
     let rose_by = r.damage[entry as usize].replace(damage).map_or(0.0, |before| damage - before);
     let rose = rose_by > 0.01;
@@ -5726,6 +5730,9 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     let Ok(mut guard) = REP.lock() else { return None };
     let r = &mut *guard;
     let began = r.began?;
+    // TAIGA-1-US-42: each frame's start and the partner's time in it (`FT` lines).
+    #[cfg(feature = "partner_core_probe")]
+    let _frame_timer = super::core_probe::FrameTimer::partner(now);
     // Whole Drill never set it (only At The Hit's `watch` does): taking the partner with -1 let it go instead, so every ground
     // return's inputs went nowhere (MORTALITY's reps_human.log, 2026-11-22: planned, pressed, never in an attack status).
     if r.partner < 0 {
