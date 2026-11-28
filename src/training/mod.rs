@@ -57,7 +57,7 @@ mod shield_tilt;
 mod debug;
 
 #[skyline::hook(replace = WorkModule::get_param_float)]
-pub unsafe fn handle_get_param_float(
+pub unsafe fn dtm_handle_get_param_float(
     module_accessor: &mut BattleObjectModuleAccessor,
     param_type: u64,
     param_hash: u64,
@@ -75,7 +75,7 @@ pub unsafe fn handle_get_param_float(
 }
 
 #[skyline::hook(replace = WorkModule::get_param_int)]
-pub unsafe fn handle_get_param_int(
+pub unsafe fn dtm_handle_get_param_int(
     module_accessor: &mut BattleObjectModuleAccessor,
     param_type: u64,
     param_hash: u64,
@@ -90,7 +90,7 @@ pub unsafe fn handle_get_param_int(
 }
 
 #[skyline::hook(replace = ControlModule::get_attack_air_kind)]
-pub unsafe fn handle_get_attack_air_kind(module_accessor: &mut BattleObjectModuleAccessor) -> i32 {
+pub unsafe fn dtm_handle_get_attack_air_kind(module_accessor: &mut BattleObjectModuleAccessor) -> i32 {
     let ori = original!()(module_accessor);
     if !is_training_mode() {
         return ori;
@@ -107,7 +107,7 @@ pub unsafe fn handle_get_attack_air_kind(module_accessor: &mut BattleObjectModul
 }
 
 #[skyline::hook(replace = ControlModule::get_command_flag_cat)]
-pub unsafe fn handle_get_command_flag_cat(
+pub unsafe fn dtm_handle_get_command_flag_cat(
     module_accessor: &mut BattleObjectModuleAccessor,
     category: i32,
 ) -> i32 {
@@ -218,7 +218,7 @@ fn once_per_frame_per_fighter(module_accessor: &mut BattleObjectModuleAccessor, 
  * 1 is fully right, -1 is fully left
  */
 #[skyline::hook(replace = ControlModule::get_stick_x_no_clamp)]
-pub unsafe fn get_stick_x_no_clamp(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
+pub unsafe fn dtm_get_stick_x_no_clamp(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
     let ori = original!()(module_accessor);
     if !is_training_mode() {
         return ori;
@@ -233,7 +233,7 @@ pub unsafe fn get_stick_x_no_clamp(module_accessor: &mut BattleObjectModuleAcces
  * 1 is fully up, -1 is fully down
  */
 #[skyline::hook(replace = ControlModule::get_stick_y_no_clamp)]
-pub unsafe fn get_stick_y_no_clamp(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
+pub unsafe fn dtm_get_stick_y_no_clamp(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
     let ori = original!()(module_accessor);
     if !is_training_mode() {
         return ori;
@@ -248,7 +248,7 @@ pub unsafe fn get_stick_y_no_clamp(module_accessor: &mut BattleObjectModuleAcces
  * Air Dodging
  */
 #[skyline::hook(replace = ControlModule::get_stick_x)]
-pub unsafe fn get_stick_x(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
+pub unsafe fn dtm_get_stick_x(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
     let ori = original!()(module_accessor);
     if !is_training_mode() {
         return ori;
@@ -263,7 +263,7 @@ pub unsafe fn get_stick_x(module_accessor: &mut BattleObjectModuleAccessor) -> f
  * angled ftilt/fsmash
  */
 #[skyline::hook(replace = ControlModule::get_stick_dir)]
-pub unsafe fn get_stick_dir(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
+pub unsafe fn dtm_get_stick_dir(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
     let ori = original!()(module_accessor);
     if !is_training_mode() {
         return ori;
@@ -288,7 +288,7 @@ pub unsafe fn get_stick_dir(module_accessor: &mut BattleObjectModuleAccessor) ->
  * Crouching
  */
 #[skyline::hook(replace = ControlModule::get_stick_y)]
-pub unsafe fn get_stick_y(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
+pub unsafe fn dtm_get_stick_y(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
     let ori = original!()(module_accessor);
     if !is_training_mode() {
         return ori;
@@ -300,7 +300,7 @@ pub unsafe fn get_stick_y(module_accessor: &mut BattleObjectModuleAccessor) -> f
 }
 
 #[skyline::hook(replace = ControlModule::check_button_on)]
-pub unsafe fn handle_check_button_on(
+pub unsafe fn dtm_handle_check_button_on(
     module_accessor: &mut BattleObjectModuleAccessor,
     button: i32,
 ) -> bool {
@@ -315,7 +315,7 @@ pub unsafe fn handle_check_button_on(
 }
 
 #[skyline::hook(replace = ControlModule::check_button_off)]
-pub unsafe fn handle_check_button_off(
+pub unsafe fn dtm_handle_check_button_off(
     module_accessor: &mut BattleObjectModuleAccessor,
     button: i32,
 ) -> bool {
@@ -330,7 +330,7 @@ pub unsafe fn handle_check_button_off(
 }
 
 #[skyline::hook(replace = MotionModule::change_motion)]
-pub unsafe fn handle_change_motion(
+pub unsafe fn dtm_handle_change_motion(
     module_accessor: &mut BattleObjectModuleAccessor,
     motion_kind: u64,
     unk1: f32,
@@ -367,7 +367,7 @@ pub unsafe fn handle_change_motion(
 }
 
 #[skyline::hook(replace = WorkModule::is_enable_transition_term)]
-pub unsafe fn handle_is_enable_transition_term(
+pub unsafe fn dtm_handle_is_enable_transition_term(
     module_accessor: &mut BattleObjectModuleAccessor,
     transition_term: i32,
 ) -> bool {
@@ -390,7 +390,7 @@ extern "C" {
 }
 
 #[skyline::hook(replace = set_dead_rumble)]
-pub unsafe fn handle_set_dead_rumble(lua_state: u64) -> u64 {
+pub unsafe fn dtm_handle_set_dead_rumble(lua_state: u64) -> u64 {
     if is_training_mode() {
         return 0;
     }
@@ -434,7 +434,7 @@ pub unsafe fn handle_request_rumble_hit(
 }
 
 #[skyline::hook(replace = CameraModule::req_quake)]
-pub unsafe fn handle_req_quake(
+pub unsafe fn dtm_handle_req_quake(
     module_accessor: &mut BattleObjectModuleAccessor,
     my_int: i32,
 ) -> u64 {
@@ -459,7 +459,7 @@ fn params_main(params_info: &ParamsInfo<'_>) {
 
 // this function is used to add limit to Cloud's limit gauge. Hooking it here so we can call it in buff.rs
 #[skyline::hook(offset = *OFFSET_CLOUD_ADD_LIMIT)]
-pub unsafe fn handle_add_limit(
+pub unsafe fn dtm_handle_add_limit(
     add_limit: f32,
     module_accessor: &mut BattleObjectModuleAccessor,
     is_special_lw: u64,
@@ -468,7 +468,7 @@ pub unsafe fn handle_add_limit(
 }
 
 #[skyline::hook(replace = EffectModule::req_screen)] // hooked to prevent the screen from darkening when loading a save state with One-Winged Angel
-pub unsafe fn handle_req_screen(
+pub unsafe fn dtm_handle_req_screen(
     module_accessor: &mut BattleObjectModuleAccessor,
     my_hash: Hash40,
     bool_1: bool,
@@ -488,7 +488,7 @@ pub unsafe fn handle_req_screen(
 }
 
 #[skyline::hook(replace = FighterSpecializer_Jack::check_doyle_summon_dispatch)] // returns status of summon dispatch if triggered, -1 as u64 otherwise
-pub unsafe fn handle_check_doyle_summon_dispatch(
+pub unsafe fn dtm_handle_check_doyle_summon_dispatch(
     module_accessor: &mut BattleObjectModuleAccessor,
     bool_1: bool,
     bool_2: bool,
@@ -504,7 +504,7 @@ pub unsafe fn handle_check_doyle_summon_dispatch(
 }
 
 #[skyline::hook(offset = *OFFSET_ADD_DAMAGE)]
-pub unsafe fn handle_add_damage(
+pub unsafe fn dtm_handle_add_damage(
     damage_module: *mut u64, // DamageModule
     mut damage_to_add: f32,
     param_2: i32,
@@ -526,7 +526,7 @@ pub unsafe fn handle_add_damage(
 // Control L+R+A Resets
 // This function already checks for training mode, so we don't need to check for training mode here
 #[skyline::hook(offset = *OFFSET_TRAINING_RESET_CHECK, inline)]
-unsafe fn lra_handle(ctx: &mut InlineCtx) {
+unsafe fn dtm_lra_handle(ctx: &mut InlineCtx) {
     if !(read_with(&MENU, |m| m.lra_reset).as_bool()) {
         ctx.registers[8].set_x(0);
     }
@@ -535,7 +535,7 @@ unsafe fn lra_handle(ctx: &mut InlineCtx) {
 // Set Stale Moves to On
 // One instruction after stale moves toggle register is set to 0
 #[skyline::hook(offset = *OFFSET_STALE, inline)]
-unsafe fn stale_handle(ctx: &mut InlineCtx) {
+unsafe fn dtm_stale_handle(ctx: &mut InlineCtx) {
     TRAINING_MENU_ADDR = ctx.registers[22].x() as *mut PauseMenu;
     (*TRAINING_MENU_ADDR).stale_move_toggle = 1;
     crate::training::doubles::reset_cpu_behaviors();
@@ -551,7 +551,7 @@ unsafe fn stale_handle(ctx: &mut InlineCtx) {
 // Set Stale Moves to On in the menu text
 // One instruction after menu text register is set to off
 #[skyline::hook(offset = *OFFSET_STALE_MENU, inline)]
-unsafe fn stale_menu_handle(ctx: &mut InlineCtx) {
+unsafe fn dtm_stale_menu_handle(ctx: &mut InlineCtx) {
     // Set the text pointer to where "mel_training_on" is located
     // 13.0.5: the string sits 0x1000 higher
     let on_text_ptr = (getRegionAddress(Region::Text) as u64) + by_version(0x42b315e, 0x42b415e) as u64;
@@ -559,7 +559,7 @@ unsafe fn stale_menu_handle(ctx: &mut InlineCtx) {
 }
 
 #[skyline::hook(replace = SoundModule::play_se)] // hooked to prevent death sfx from playing when loading save states
-pub unsafe fn handle_se(
+pub unsafe fn dtm_handle_se(
     module_accessor: &mut BattleObjectModuleAccessor,
     my_hash: Hash40,
     bool1: bool,
@@ -611,7 +611,7 @@ pub struct FighterSoundModule {
 
 // fighters don't use the symbol and go straight through their vtable to this function
 #[skyline::hook(offset = *OFFSET_PLAY_SE)]
-pub unsafe fn handle_fighter_play_se(
+pub unsafe fn dtm_handle_fighter_play_se(
     sound_module: *mut FighterSoundModule, // pointer to fighter's SoundModule
     mut my_hash: Hash40,
     bool1: bool,
@@ -648,7 +648,7 @@ pub unsafe fn handle_fighter_play_se(
 
 // hooked to prevent score gfx from playing when loading save states
 #[skyline::hook(replace = EffectModule::req_follow)]
-pub unsafe fn handle_effect_follow(
+pub unsafe fn dtm_handle_effect_follow(
     module_accessor: &mut BattleObjectModuleAccessor,
     eff_hash: Hash40,
     joint_hash: Hash40,
@@ -705,7 +705,7 @@ pub unsafe fn handle_effect_follow(
 }
 
 #[skyline::hook(replace = EffectModule::req_on_joint)] // hooked to prevent death gfx from playing when loading save states
-pub unsafe fn handle_fighter_joint_effect(
+pub unsafe fn dtm_handle_fighter_joint_effect(
     module_accessor: &mut BattleObjectModuleAccessor,
     eff_hash: Hash40,
     joint_hash: Hash40,
@@ -754,7 +754,7 @@ pub unsafe fn handle_fighter_joint_effect(
 
 // The only hook on this function: a second one can crash Smash at boot (see common::hook_stub).
 #[skyline::hook(replace = EffectModule::req)] // hooked to prevent death gfx from playing when loading save states
-pub unsafe fn handle_effect(
+pub unsafe fn dtm_handle_effect(
     module_accessor: &mut BattleObjectModuleAccessor,
     eff_hash: Hash40,
     pos: *const Vector3f,
@@ -808,7 +808,7 @@ pub unsafe fn handle_effect(
 
 // can_futtobi_back, checks if stage allows for star KOs
 #[skyline::hook(offset = *OFFSET_CAN_FUTTOBI_BACK)]
-pub unsafe fn handle_star_ko(my_long_ptr: &mut u64) -> bool {
+pub unsafe fn dtm_handle_star_ko(my_long_ptr: &mut u64) -> bool {
     let ori = original!()(my_long_ptr);
     if !is_training_mode() {
         ori
@@ -819,7 +819,7 @@ pub unsafe fn handle_star_ko(my_long_ptr: &mut u64) -> bool {
 
 // A function reused by many functions to update UI. Called to update at least Little Mac's meter.
 #[skyline::hook(offset = *OFFSET_REUSED_UI)]
-pub unsafe fn handle_reused_ui(
+pub unsafe fn dtm_handle_reused_ui(
     fighter_data: *mut u32, // a pointer to length 4 data in the Fighter's FighterEntry in the FighterManager
     mut param_2: u32,       // In Little Mac's case, the meter value as an integer
 ) {
@@ -842,7 +842,7 @@ pub unsafe fn handle_reused_ui(
 }
 
 #[skyline::hook(replace = ArticleModule::get_int)]
-pub unsafe fn handle_article_get_int(
+pub unsafe fn dtm_handle_article_get_int(
     module_accessor: *mut BattleObjectModuleAccessor,
     generate_article: i32,
     address: i32,
@@ -860,7 +860,7 @@ pub unsafe fn handle_article_get_int(
 // }
 
 #[skyline::hook(offset = *OFFSET_FIM)]
-unsafe fn handle_final_input_mapping(
+unsafe fn dtm_handle_final_input_mapping(
     mappings: *mut ControllerMapping,
     // Semantics TBD: assumed to be fighter-slot index (0=P1, 1=CPU1, 2=CPU2,
     // 3=CPU3).  Verify by enabling the debug log block below and checking the
@@ -899,7 +899,7 @@ unsafe fn handle_final_input_mapping(
     // which player_idx slot it occupies during CSS vs training.
     doubles::save_ctrl_mapping(npad, mappings.add(player_idx as usize));
 
-    // Refresh training mode cache early — FIM fires before handle_get_command_flag_cat.
+    // Refresh training mode cache early — FIM fires before dtm_handle_get_command_flag_cat.
     if player_idx == 0 {
         refresh_is_training_mode();
     }
@@ -1020,62 +1020,62 @@ pub fn training_mods() {
 
     skyline::install_hooks!(
         // Mash airdodge/jump
-        handle_get_command_flag_cat,
+        dtm_handle_get_command_flag_cat,
         // Hold/Infinite shield
-        handle_check_button_on,
-        handle_check_button_off,
-        handle_get_param_float,
+        dtm_handle_check_button_on,
+        dtm_handle_check_button_off,
+        dtm_handle_get_param_float,
         // Save states
-        handle_get_param_int,
-        handle_set_dead_rumble,
+        dtm_handle_get_param_int,
+        dtm_handle_set_dead_rumble,
         handle_set_rumble,
         handle_request_rumble_hit,
-        handle_req_quake,
+        dtm_handle_req_quake,
         // Mash attack
-        handle_get_attack_air_kind,
+        dtm_handle_get_attack_air_kind,
         // Attack angle
-        get_stick_dir,
+        dtm_get_stick_dir,
         // Tech options
-        handle_change_motion,
+        dtm_handle_change_motion,
         // Directional AirDodge,
-        get_stick_x,
-        get_stick_y,
+        dtm_get_stick_x,
+        dtm_get_stick_y,
         // Shield Tilt
-        get_stick_x_no_clamp,
-        get_stick_y_no_clamp,
+        dtm_get_stick_x_no_clamp,
+        dtm_get_stick_y_no_clamp,
         // Combo
-        handle_is_enable_transition_term,
+        dtm_handle_is_enable_transition_term,
         // SDI
-        crate::training::sdi::check_hit_stop_delay_command,
+        crate::training::sdi::dtm_check_hit_stop_delay_command,
         // Buffs
-        handle_add_limit,
-        handle_check_doyle_summon_dispatch,
-        handle_reused_ui,
-        handle_req_screen,
-        handle_add_damage,
+        dtm_handle_add_limit,
+        dtm_handle_check_doyle_summon_dispatch,
+        dtm_handle_reused_ui,
+        dtm_handle_req_screen,
+        dtm_handle_add_damage,
         // Buff SFX
-        handle_fighter_play_se,
+        dtm_handle_fighter_play_se,
         // Stale Moves
-        stale_menu_handle, // This has to be initialized before stale_handle otherwise the offset search fails
-        stale_handle,
+        dtm_stale_menu_handle, // This has to be initialized before dtm_stale_handle otherwise the offset search fails
+        dtm_stale_handle,
         // Death SFX
-        handle_se,
+        dtm_handle_se,
         // Death GFX
-        handle_effect,
-        handle_effect_follow,
+        dtm_handle_effect,
+        dtm_handle_effect_follow,
         // Star KO turn off
-        handle_star_ko,
+        dtm_handle_star_ko,
         // Clatter
-        clatter::hook_start_clatter,
+        clatter::dtm_hook_start_clatter,
         // Notifications
         // handle_once_per_cpu_frame,
         // Input
-        handle_final_input_mapping,
+        dtm_handle_final_input_mapping,
         // Charge
-        handle_article_get_int,
-        handle_fighter_joint_effect,
+        dtm_handle_article_get_int,
+        dtm_handle_fighter_joint_effect,
         // L+R+A Reset
-        lra_handle,
+        dtm_lra_handle,
         // Doubles: CSS 4-slot expansion for training mode
         doubles::css_setup_hook,
         // Doubles: CSS panel layout fix (position P3/P4 panels)

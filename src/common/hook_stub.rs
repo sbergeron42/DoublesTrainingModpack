@@ -6,7 +6,7 @@ const BR_X17: u32 = 0xd61f_0220;
 const CACHE_LINE: usize = 64;
 
 /// The jump to `target` as four instructions, with no data among them.
-fn instructions_only(target: u64) -> [u32; 4] {
+pub fn instructions_only(target: u64) -> [u32; 4] {
     let half = |shift: u32| (((target >> shift) & 0xffff) as u32) << 5;
     [
         0xd280_0011 | half(0),  // movz x17, #target[15:0]
@@ -44,8 +44,12 @@ pub unsafe fn make_relocatable(offset: usize) {
         .expect("Failed to rewrite a hook stub");
 
     // Patching only cleans the start of the page, which needn't include these words.
-    let end = site as usize + 16;
-    let lines = (site as usize & !(CACHE_LINE - 1)..end).step_by(CACHE_LINE);
+    sync_icache(site as usize, 16);
+}
+
+/// Make instruction fetch see `len` bytes of code just written at `addr`.
+pub unsafe fn sync_icache(addr: usize, len: usize) {
+    let lines = (addr & !(CACHE_LINE - 1)..addr + len).step_by(CACHE_LINE);
     for line in lines.clone() {
         core::arch::asm!("dc cvau, {0}", in(reg) line);
     }

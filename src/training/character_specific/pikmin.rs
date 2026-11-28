@@ -32,7 +32,7 @@ pub struct WeaponWorkModule {
 
 // Prevent Order Loss
 #[skyline::hook(offset = *OFFSET_ACTIVATE_AUTONOMY)]
-pub unsafe fn autonomy_handle(weapon: *mut app::Weapon, work_module: *mut WeaponWorkModule) {
+pub unsafe fn dtm_autonomy_handle(weapon: *mut app::Weapon, work_module: *mut WeaponWorkModule) {
     if !is_training_mode() {
         return original!()(weapon, work_module);
     }
@@ -48,7 +48,7 @@ pub unsafe fn autonomy_handle(weapon: *mut app::Weapon, work_module: *mut Weapon
 }
 
 pub fn init() {
-    skyline::install_hooks!(autonomy_handle,);
+    skyline::install_hooks!(dtm_autonomy_handle,);
 }
 
 fn get_pikmin_prev(variation: i32) -> i32 {

@@ -206,7 +206,7 @@ pub unsafe fn get_command_flag_cat(module_accessor: &mut app::BattleObjectModule
 
 // Necessary to ensure we visualize on the first frame of the hitbox
 #[skyline::hook(replace = sv_animcmd::ATTACK)]
-unsafe fn handle_attack(lua_state: u64) {
+unsafe fn dtm_handle_attack(lua_state: u64) {
     if is_training_mode() {
         let dominated = current_profile_with(|p| p.shield_state) != Shield::INFINITE
             && read_with(&MENU, |m| m.hitbox_vis) != OnOff::ON;
@@ -282,7 +282,7 @@ unsafe fn mod_handle_attack(lua_state: u64) {
 }
 
 #[skyline::hook(replace = sv_animcmd::CATCH)]
-unsafe fn handle_catch(lua_state: u64) {
+unsafe fn dtm_handle_catch(lua_state: u64) {
     if is_training_mode() && read_with(&MENU, |m| m.hitbox_vis) == OnOff::ON {
         mod_handle_catch(lua_state);
     }
@@ -331,7 +331,7 @@ unsafe fn mod_handle_catch(lua_state: u64) {
 }
 
 #[skyline::hook(replace = GrabModule::set_rebound)]
-pub unsafe fn handle_set_rebound(
+pub unsafe fn dtm_handle_set_rebound(
     module_accessor: *mut app::BattleObjectModuleAccessor,
     rebound: bool,
 ) {
@@ -361,5 +361,5 @@ unsafe fn mod_handle_handle_set_rebound(
 
 pub fn hitbox_visualization() {
     info!("Applying hitbox visualization mods.");
-    skyline::install_hooks!(handle_attack, handle_catch, handle_set_rebound);
+    skyline::install_hooks!(dtm_handle_attack, dtm_handle_catch, dtm_handle_set_rebound);
 }

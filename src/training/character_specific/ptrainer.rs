@@ -141,7 +141,7 @@ pub unsafe fn handle_pokemon_sound_effect(hash: Hash40) -> Hash40 {
 
 // Choose which pokemon to switch to!
 #[skyline::hook(offset = *OFFSET_POKEMON_DECIDE, inline)]
-unsafe fn handle_pokemon_decide(ctx: &mut InlineCtx) {
+unsafe fn dtm_handle_pokemon_decide(ctx: &mut InlineCtx) {
     if !is_training_mode() || !save_states::is_loading() {
         return;
     }
@@ -155,5 +155,5 @@ unsafe fn handle_pokemon_decide(ctx: &mut InlineCtx) {
 }
 
 pub fn init() {
-    skyline::install_hooks!(handle_pokemon_decide,);
+    skyline::install_hooks!(dtm_handle_pokemon_decide,);
 }

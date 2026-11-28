@@ -136,7 +136,7 @@ pub fn get_command_flag_cat(module_accessor: &mut app::BattleObjectModuleAccesso
     }
 }
 
-/// Called from handle_get_param_float ONLY for param_type == hash40("common").
+/// Called from dtm_handle_get_param_float ONLY for param_type == hash40("common").
 /// The caller already gates on is_training_mode() and param_type, so this
 /// only needs to check the shield-specific conditions.
 pub unsafe fn get_param_float(
@@ -217,7 +217,7 @@ pub unsafe fn should_hold_shield(module_accessor: &mut app::BattleObjectModuleAc
 }
 
 #[skyline::hook(replace = smash::lua2cpp::L2CFighterCommon_sub_guard_cont)]
-pub unsafe fn handle_sub_guard_cont(fighter: &mut L2CFighterCommon) -> L2CValue {
+pub unsafe fn dtm_handle_sub_guard_cont(fighter: &mut L2CFighterCommon) -> L2CValue {
     let ori = original!()(fighter);
 
     if !is_training_mode() {

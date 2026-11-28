@@ -48,7 +48,7 @@ pub fn reset_di_case(module_accessor: &mut app::BattleObjectModuleAccessor) {
 }
 
 #[skyline::hook(replace = smash::lua2cpp::L2CFighterCommon_FighterStatusDamage__correctDamageVectorCommon)]
-pub unsafe fn handle_correct_damage_vector_common(
+pub unsafe fn dtm_handle_correct_damage_vector_common(
     fighter: &mut L2CFighterCommon,
     arg1: L2CValue,
 ) -> L2CValue {

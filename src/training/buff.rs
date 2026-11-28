@@ -5,7 +5,7 @@ use smash::phx::{Hash40, Vector3f};
 
 use crate::common::consts::*;
 use crate::training::frame_counter;
-use crate::training::handle_add_limit;
+use crate::training::dtm_handle_add_limit;
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use training_mod_sync::*;
@@ -149,7 +149,7 @@ unsafe fn buff_cloud(module_accessor: &mut app::BattleObjectModuleAccessor) -> b
     if !is_buffing(module_accessor) {
         // Only need to add to the limit gauge once
         start_buff(module_accessor);
-        handle_add_limit(100.0, module_accessor, 0);
+        dtm_handle_add_limit(100.0, module_accessor, 0);
     }
     if frame_counter::should_delay(2_u32, delay_counter(module_accessor)) {
         // Need to wait 2 frames to make sure we stop the limit SFX, since it's a bit delayed

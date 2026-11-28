@@ -41,7 +41,7 @@ unsafe fn get_sdi_direction(module_accessor: &mut app::BattleObjectModuleAccesso
 }
 
 #[skyline::hook(replace = FighterControlModuleImpl::check_hit_stop_delay_command)]
-pub unsafe fn check_hit_stop_delay_command(
+pub unsafe fn dtm_check_hit_stop_delay_command(
     module_accessor: &mut app::BattleObjectModuleAccessor,
     sdi_direction: *mut Vector2f,
 ) -> u64 {
