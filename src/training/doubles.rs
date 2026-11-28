@@ -2317,6 +2317,7 @@ pub unsafe fn title_banner_press_hook(ctx: &mut skyline::hooks::InlineCtx) {
     let scene = ctx.registers[28].x() as usize;
     if scene == 0 || scene != CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed)
         || TITLE_BANNER_SCENE.load(Ordering::Relaxed) != scene
+        || !training_css_live()
     {
         return;
     }
@@ -4036,7 +4037,7 @@ pub unsafe fn css_btn_rule_draw(root_pane: &Pane, layout_name: &str) {
     }
 
     let scene = CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
-    if scene == 0 {
+    if scene == 0 || !training_css_live() {
         return;
     }
 
@@ -4256,7 +4257,7 @@ pub unsafe fn css_medal_color_hook(
         SAVED_MEDAL_DISPLAY[idx].store(display_data, Ordering::Relaxed);
     }
 
-    if TRAINING_CSS.load(Ordering::Relaxed) && is_team_mode() && idx < 4 {
+    if is_team_mode() && idx < 4 && training_css_live() {
         let color = TEAM_COLORS[idx].load(Ordering::Relaxed) as i32;
         call_original!(medal_mgr, medal_idx, player_idx, player_type, color, display_data);
     } else {
@@ -4279,7 +4280,7 @@ pub unsafe fn css_hand_color_hook(
         SAVED_HAND_PLAYER_TYPE[idx].store(player_type, Ordering::Relaxed);
     }
 
-    if TRAINING_CSS.load(Ordering::Relaxed) && is_team_mode() && idx < 4 {
+    if is_team_mode() && idx < 4 && training_css_live() {
         let color = TEAM_COLORS[idx].load(Ordering::Relaxed) as i32;
         call_original!(hand_struct, player_idx, player_type, color);
     } else {
@@ -4599,7 +4600,7 @@ unsafe fn apply_deferred_p4_none(scene_ptr: *mut u8) {
 /// medal/hand colours that follow them.
 #[skyline::hook(offset = OFFSET_CSS_SCENE_UPDATE)]
 pub unsafe fn css_scene_update_hook(scene: *mut u8, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
-    let training = scene as usize == CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
+    let training = scene as usize == CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed) && training_css_live();
     let result = call_original!(scene, a1, a2, a3, a4);
     if training {
         setup_title_banner(scene);
@@ -4639,7 +4640,7 @@ pub unsafe fn btn_rule_handler_hook(scene_obj: *mut u8) -> u64 {
 #[skyline::hook(offset = OFFSET_SET_PANEL_TYPE)]
 pub unsafe fn set_panel_type_hook(panel: *mut u8, panel_type: i32) {
     let p1_panel = CSS_PANEL_PTRS[0].load(Ordering::Relaxed);
-    if p1_panel != 0 && panel as usize == p1_panel && panel_type != 0 {
+    if p1_panel != 0 && panel as usize == p1_panel && panel_type != 0 && training_css_live() {
         // Block: P1 must stay human (type 0).
         return;
     }
@@ -4706,6 +4707,41 @@ static CSS_TRAINING_SCENE_PTR: AtomicUsize = AtomicUsize::new(0);
 /// Whether the latest character select is Training's. Set in css_setup, before its panels are made, and it holds through the
 /// match it starts.
 static TRAINING_CSS: AtomicBool = AtomicBool::new(false);
+
+/// Whether Training's character select state still applies (TAIGA-1-US-47). The scene pointer and `TRAINING_CSS` are set by
+/// Training's select and were cleared only by the next `css_setup`. A select that doesn't go through it, such as online's,
+/// kept them, so `clone_write`, the game's shared "write this player's match config" (online match setup calls it too),
+/// gave entries 2 and 3 Team Training's fighters and the team rules. The game's own mode is the check: outside
+/// Training, the state is dropped and every hook below passes through.
+fn training_css_live() -> bool {
+    if CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed) == 0 && !TRAINING_CSS.load(Ordering::Relaxed) {
+        return false;
+    }
+    if crate::common::is_training_mode_now() {
+        return true;
+    }
+    forget_training_css();
+    false
+}
+
+/// Drop what Training's character select left behind (TAIGA-1-US-47). Its saved panels for the return to it
+/// (`SAVED_CSS_*`) and the Team/Solo choice stay: they only act on Training's own select.
+fn forget_training_css() {
+    let had = CSS_TRAINING_SCENE_PTR.swap(0, Ordering::Relaxed) != 0 | TRAINING_CSS.swap(false, Ordering::Relaxed);
+    TEAM_BATTLE_SCENE.store(0, Ordering::Relaxed);
+    FLAG_CACHE_SCENE.store(0, Ordering::Relaxed);
+    DEFERRED_P2_TOGGLE.store(false, Ordering::Relaxed);
+    DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
+    for ptr in &CSS_PANEL_PTRS {
+        ptr.store(0, Ordering::Relaxed);
+    }
+    for kind in CLONE_WRITE_KINDS.iter().chain(RANDOM_PICKED_KIND.iter()) {
+        kind.store(-1, Ordering::Relaxed);
+    }
+    if had {
+        debug_log("US-47: left Training; its character select state is dropped");
+    }
+}
 
 /// Cached panel object pointers, read from scene+0x250 vector during CSS setup.
 /// The panel objects outlive the vector (which gets .clear()'d during transition),
@@ -5019,7 +5055,7 @@ pub unsafe fn css_confirm_hook(param_1: *mut u8, param_2: *mut u8) {
     // the random character (storing kind in RANDOM_PICKED_KIND + writing hash to .bss).
     // Here we just read the pre-picked kind and override param_1+8 so
     // process_player_infos loads the correct character's resources.
-    if player_index < 4 && TRAINING_CSS.load(Ordering::Relaxed) {
+    if player_index < 4 && training_css_live() {
         let picked = RANDOM_PICKED_KIND[player_index].load(Ordering::Relaxed);
         if picked >= 0 {
             debug_log(&format!(
@@ -5054,12 +5090,13 @@ pub unsafe fn css_confirm_hook(param_1: *mut u8, param_2: *mut u8) {
 ///   3. No override — keep the cloned kind from CPU1.
 #[skyline::hook(offset = OFFSET_CREATE_FIGHTER_ENTRY)]
 pub unsafe fn create_fighter_entry_hook(inner: *mut u8, entry_id: u32, init_data: *mut u8) {
+    let training = training_css_live();
     // Partner test batches (one boot, many pairs, 2026-11-18): each match's partner creation starts the drill afresh.
     #[cfg(feature = "partner_test")]
-    if entry_id == 2 && TRAINING_CSS.load(Ordering::Relaxed) {
+    if entry_id == 2 && training {
         crate::training::partner::test_script::new_match();
     }
-    if TRAINING_CSS.load(Ordering::Relaxed) && !init_data.is_null() && (entry_id == 2 || entry_id == 3) {
+    if training && !init_data.is_null() && (entry_id == 2 || entry_id == 3) {
         let original_kind = core::ptr::read_volatile(init_data.add(0x18) as *const i32);
 
         // Prefer clone_write's derivation (from panel hash) for special characters.
@@ -5301,7 +5338,7 @@ pub unsafe fn fighter_ai_init_hook(ai_data: *mut u8) {
 pub unsafe fn clone_write_hook(config: *mut u8, entry_index: u32, byte_flag: u8, bss_out: *mut u8) {
     // Only apply training-specific overrides when transitioning from the
     // training CSS. In other modes (Smash, etc.) just call through.
-    if CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed) == 0 {
+    if CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed) == 0 || !training_css_live() {
         call_original!(config, entry_index, byte_flag, bss_out);
         return;
     }
