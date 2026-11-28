@@ -106,7 +106,7 @@ fn text(app: &App, id: &str) -> (String, bool) {
     app.button_text(&s.unwrap()).unwrap()
 }
 
-fn chosen(app: &App, id: &str) -> Vec<&'static str> {
+fn chosen(app: &App<'static>, id: &str) -> Vec<&'static str> {
     app.setting(id).unwrap().toggles.iter().filter(|t| t.value != 0).map(|t| t.title).collect()
 }
 
