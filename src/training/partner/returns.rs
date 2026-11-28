@@ -601,6 +601,11 @@ struct Rep {
     // Zelda's specials' last search (Auto, or a Special she plays, TAIGA-1-US-41), for the log: why it gave no plan, or why it
     // wasn't made. Empty: none was due.
     special_search: String,
+    // Its first search, and its closest (the most margin): a search runs every few frames, the last one after the target passed.
+    special_first: String,
+    special_best: String,
+    special_best_margin: f32,
+    special_searches: u32,
     // Auto took a special over an aerial that reached (`plan_best_over`): the aerial's plan is still `first`.
     over_air: bool,
     // The target's x on the frame a special's hit landed: which way it went, if its launch isn't read in time (Nayru's Love's last
@@ -788,6 +793,10 @@ impl Rep {
             floor: (0.0, 0.0),
             special_us: 0,
             special_search: String::new(),
+            special_first: String::new(),
+            special_best: String::new(),
+            special_best_margin: f32::MIN,
+            special_searches: 0,
             over_air: false,
             hit_target_x: 0.0,
             hit_attackers: 0,
@@ -2871,7 +2880,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             }
         };
         r.special_us = r.special_us.max(us_since(started));
-        r.special_search = match &special {
+        let search = match &special {
             None => format!("none:facing_you={}", facing_you as u8),
             Some(sp) => format!(
                 "{}:margin={:.2},hit_on={},id={},hit={}",
@@ -2882,6 +2891,16 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
                 training_mod_partner::specials::hit_index(&sp.plan)
             ),
         };
+        let margin = special.as_ref().map_or(f32::MIN, |sp| sp.plan.margin);
+        r.special_searches += 1;
+        if r.special_first.is_empty() {
+            r.special_first = format!("{}@{}", search, now);
+        }
+        if margin > r.special_best_margin || r.special_best.is_empty() {
+            r.special_best_margin = margin;
+            r.special_best = format!("{}@{}", search, now);
+        }
+        r.special_search = format!("{}@{}", search, now);
         if let Some(sp) = special.filter(|sp| sp.miss.is_none()) {
             // The aerial's answer stays in the log (`first`), as in Whole Drill.
             r.first = planned.as_ref().map(|p| (p.plan, p.miss));
@@ -4446,7 +4465,7 @@ pub fn detail() -> String {
          attacker_color={} from_air={} start_vx={:.4} tries={} turn={} held_at={} let_go_at={} status_at_hit={} move={} wanted={} moves={} \
          fan_hit={} hitlag_read={} hitlag_end={} fan_checks={} fan_last={} early={} early_mode={} fan_us={} fan_plan_us={} fan_err20={:.3} fan_di={} \
          special={} press_on={} second_on={} steer={} age_charge={} special_hit_on={} special_id={} special_damage={:.2} \
-         special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} special_search={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} \
+         special_margin={:.3} special_robust={} special_deep={} special_stick={},{} multi_hits={} floor={:.1},{:.1} special_us={} special_search={} special_first={} special_best={} special_searches={} over_air={} special_air={} hit_target_x={:.3} hit_attackers={:#x} \
          ground={} ground_sends={} ground_tier={} ground_plan={} ground_us={} ground_status={} ground_motion={} grabbed={} throw_dir={} throw_toward={} grab_facing={},{} string_taps={} choice={} after_hits={} result={}",
         r.planning as i32,
         r.start_x,
@@ -4613,6 +4632,9 @@ pub fn detail() -> String {
         r.floor.1,
         r.special_us,
         if r.special_search.is_empty() { "none" } else { r.special_search.as_str() },
+        if r.special_first.is_empty() { "none" } else { r.special_first.as_str() },
+        if r.special_best.is_empty() { "none" } else { r.special_best.as_str() },
+        r.special_searches,
         r.over_air as i32,
         r.special_air as i32,
         r.hit_target_x,
