@@ -10,7 +10,7 @@
 //! - Each return is planned when it comes up, from the hit it's on (`current_move`, and `choice_step` for the hit's own named-hit
 //!   choices): one plan per return, as before.
 use std::sync::Mutex;
-use training_mod_consts::{PartnerAfterLastHit, PartnerMove, MENU};
+use training_mod_consts::{PartnerAfterLastHit, PartnerFastFall, PartnerJump, PartnerMove, MENU};
 use training_mod_partner::sequence::{advance, AfterLastHit, Step};
 use training_mod_sync::*;
 
@@ -60,6 +60,20 @@ pub fn current_move() -> PartnerMove {
             hits[(i as usize).min(hits.len() - 1)]
         }
     }
+}
+
+/// The Jump and Fast Fall of the hit the next return plays (TAIGA-1-US-39): that hit's own on the Return Moves page. Repeat Last
+/// keeps the last hit's, Loop each hit's own; After Last Hit's Auto uses Auto for both.
+pub fn current_movement() -> (PartnerJump, PartnerFastFall) {
+    let i = match step() {
+        Step::Auto => return (PartnerJump::AUTO, PartnerFastFall::AUTO),
+        Step::Hit(i) => (i as usize).min(len() - 1),
+    };
+    read_with(&MENU, |m| {
+        let jumps = [m.partner_hit_1_jump, m.partner_hit_2_jump, m.partner_hit_3_jump, m.partner_hit_4_jump, m.partner_hit_5_jump];
+        let ffs = [m.partner_hit_1_ff, m.partner_hit_2_ff, m.partner_hit_3_ff, m.partner_hit_4_ff, m.partner_hit_5_ff];
+        (jumps[i], ffs[i])
+    })
 }
 
 /// The hit (1 to 5) whose named-hit choices the next return plans with; 0 for none (After Last Hit's Auto).
