@@ -116,8 +116,6 @@ pub struct TrainingModpackMenu {
     pub partner_takeover: PartnerTakeover,
     pub partner_stimulus: PartnerStimulus,
     pub partner_reaction: Delay,
-    // Added after the beta: a settings file without it loads with the default (the struct's serde(default)).
-    pub partner_jump: PartnerJump,
     // Added after the Return Jump row, under its own key: a settings file without it loads with Auto. Renamed from partner_move when
     // the neutral, up and down airs were added, from partner_moves when Zelda's specials were, and from partner_return_movess when the
     // ground attacks were (milestone 3): a saved row of the old length would fail to load and take the whole file with it. Renamed
@@ -126,9 +124,6 @@ pub struct TrainingModpackMenu {
     // under partner_return_move_list: training_mod_tui::migrate_return_move_row converts all three older rows. Renamed
     // partner_return_move_menu when Zelda's four entries went (TAIGA-1-US-41, a row of 26): her specials are the four Specials.
     pub partner_return_move_menu: PartnerMove,
-    // Added 2026-11-20 as partner_fast_fall (Auto/Always); Auto/Yes/No under its own key since 2026-11-21: a settings file
-    // without it loads with Auto (serde(default)).
-    pub partner_ff_use: PartnerFastFall,
     // Added 2026-11-22 under its own key: a settings file without it loads with Off (serde(default)).
     pub partner_follow_through: PartnerFollowThrough,
     // Added 2026-11-25 (TAIGA-1-US-9) under its own key: a settings file without it loads with Facing Toward (serde(default)). Not
@@ -142,6 +137,19 @@ pub struct TrainingModpackMenu {
     pub partner_hit_4_move: PartnerStep,
     pub partner_hit_5_move: PartnerStep,
     pub partner_after_last_hit: PartnerAfterLastHit,
+    // Each hit's Jump and Fast Fall (TAIGA-1-US-39, 2026-11-28): the Partner tab's Return Jump (partner_jump) and Fast Fall
+    // (partner_ff_use) rows became these, one pair per hit of the Return Moves page, under their own keys. A settings file without
+    // them loads with Auto; training_mod_tui::migrate_hit_movement copies a saved Return Jump and Fast Fall into all five hits.
+    pub partner_hit_1_jump: PartnerJump,
+    pub partner_hit_2_jump: PartnerJump,
+    pub partner_hit_3_jump: PartnerJump,
+    pub partner_hit_4_jump: PartnerJump,
+    pub partner_hit_5_jump: PartnerJump,
+    pub partner_hit_1_ff: PartnerFastFall,
+    pub partner_hit_2_ff: PartnerFastFall,
+    pub partner_hit_3_ff: PartnerFastFall,
+    pub partner_hit_4_ff: PartnerFastFall,
+    pub partner_hit_5_ff: PartnerFastFall,
     #[serde(default)]
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
 }
@@ -285,9 +293,7 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_takeover: PartnerTakeover::WHOLE_DRILL,
     partner_stimulus: PartnerStimulus::MOVE_START,
     partner_reaction: Delay::D15,
-    partner_jump: PartnerJump::AUTO,
     partner_return_move_menu: PartnerMove::AUTO,
-    partner_ff_use: PartnerFastFall::AUTO,
     partner_follow_through: PartnerFollowThrough::OFF,
     partner_grab_facing: PartnerGrabFacing::TOWARD,
     partner_hit_2_move: PartnerStep::NONE,
@@ -295,6 +301,16 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_hit_4_move: PartnerStep::NONE,
     partner_hit_5_move: PartnerStep::NONE,
     partner_after_last_hit: PartnerAfterLastHit::END_EXCHANGE,
+    partner_hit_1_jump: PartnerJump::AUTO,
+    partner_hit_2_jump: PartnerJump::AUTO,
+    partner_hit_3_jump: PartnerJump::AUTO,
+    partner_hit_4_jump: PartnerJump::AUTO,
+    partner_hit_5_jump: PartnerJump::AUTO,
+    partner_hit_1_ff: PartnerFastFall::AUTO,
+    partner_hit_2_ff: PartnerFastFall::AUTO,
+    partner_hit_3_ff: PartnerFastFall::AUTO,
+    partner_hit_4_ff: PartnerFastFall::AUTO,
+    partner_hit_5_ff: PartnerFastFall::AUTO,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
 };
 
@@ -547,6 +563,32 @@ Any Return Move; X on a move: which of its hits, for this hit only. A miss ends 
     "Hit 3 (Return): The return after Hit 2. None: the sequence ends at Hit 2. X on a move: which of its hits, for this hit only.",
     "Hit 4 (Return): The return after Hit 3. None: the sequence ends at Hit 3. X on a move: which of its hits, for this hit only.",
     "Hit 5 (Return): The return after Hit 4. None: the sequence ends at Hit 4. X on a move: which of its hits, for this hit only.",
+];
+/// Each hit's Jump and Fast Fall on the Return Moves page (TAIGA-1-US-39): (title, saved key, help), Hit 1 to Hit 5. They were the
+/// Partner tab's Return Jump and Fast Fall, one setting for every return.
+const HIT_JUMPS: [(&str, &str, &str); 5] = [
+    ("Jump", "partner_hit_1_jump", "Hit 1 Jump: How the partner jumps for Hit 1. Auto: a full hop, or if none reaches, a short hop, a run first,
+or a double jump. Full Hop, Short Hop, Double Jump: only that. Already in the air: Auto. Greyed: no jump for its move."),
+    ("Jump", "partner_hit_2_jump", "Hit 2 Jump: How the partner jumps for Hit 2. Auto: a full hop, or if none reaches, a short hop, a run first,
+or a double jump. Full Hop, Short Hop, Double Jump: only that. Already in the air: Auto. Greyed: no jump for its move."),
+    ("Jump", "partner_hit_3_jump", "Hit 3 Jump: How the partner jumps for Hit 3. Auto: a full hop, or if none reaches, a short hop, a run first,
+or a double jump. Full Hop, Short Hop, Double Jump: only that. Already in the air: Auto. Greyed: no jump for its move."),
+    ("Jump", "partner_hit_4_jump", "Hit 4 Jump: How the partner jumps for Hit 4. Auto: a full hop, or if none reaches, a short hop, a run first,
+or a double jump. Full Hop, Short Hop, Double Jump: only that. Already in the air: Auto. Greyed: no jump for its move."),
+    ("Jump", "partner_hit_5_jump", "Hit 5 Jump: How the partner jumps for Hit 5. Auto: a full hop, or if none reaches, a short hop, a run first,
+or a double jump. Full Hop, Short Hop, Double Jump: only that. Already in the air: Auto. Greyed: no jump for its move."),
+];
+const HIT_FAST_FALLS: [(&str, &str, &str); 5] = [
+    ("Fast Fall", "partner_hit_1_ff", "Hit 1 Fast Fall: Whether the partner fast falls for Hit 1, with whichever jump Hit 1 Jump allows.
+Auto: when that reaches the hit sooner or surer. Yes: whenever it can, else only when no fast fall reaches. No: never."),
+    ("Fast Fall", "partner_hit_2_ff", "Hit 2 Fast Fall: Whether the partner fast falls for Hit 2, with whichever jump Hit 2 Jump allows.
+Auto: when that reaches the hit sooner or surer. Yes: whenever it can, else only when no fast fall reaches. No: never."),
+    ("Fast Fall", "partner_hit_3_ff", "Hit 3 Fast Fall: Whether the partner fast falls for Hit 3, with whichever jump Hit 3 Jump allows.
+Auto: when that reaches the hit sooner or surer. Yes: whenever it can, else only when no fast fall reaches. No: never."),
+    ("Fast Fall", "partner_hit_4_ff", "Hit 4 Fast Fall: Whether the partner fast falls for Hit 4, with whichever jump Hit 4 Jump allows.
+Auto: when that reaches the hit sooner or surer. Yes: whenever it can, else only when no fast fall reaches. No: never."),
+    ("Fast Fall", "partner_hit_5_ff", "Hit 5 Fast Fall: Whether the partner fast falls for Hit 5, with whichever jump Hit 5 Jump allows.
+Auto: when that reaches the hit sooner or surer. Yes: whenever it can, else only when no fast fall reaches. No: never."),
 ];
 
 pub unsafe fn create_app<'a>() -> App<'a> {
@@ -1277,20 +1319,6 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         ToggleMultiple,
         false,
     ));
-    partner_tab_submenus.push(PartnerJump::to_submenu(
-        "Return Jump",
-        "partner_jump",
-        "Return Jump (Return): How the partner jumps for the return. Auto: a full hop, or if none reaches, a short hop, a run first,\nor a double jump. Full Hop, Short Hop, Double Jump: only that, even when it can't reach.",
-        ToggleSingle,
-        false,
-    ));
-    partner_tab_submenus.push(PartnerFastFall::to_submenu(
-        "Fast Fall",
-        "partner_ff_use",
-        "Fast Fall (Return): Whether the partner fast falls, with whichever jump Return Jump allows.\nAuto: when that reaches the hit sooner or surer. Yes: whenever its jump can fast fall, and without one only\nwhen no fast fall reaches. No: never.",
-        ToggleSingle,
-        false,
-    ));
     partner_tab_submenus.push(PartnerFollowThrough::to_submenu(
         "Follow-through",
         "partner_follow_through",
@@ -1301,6 +1329,8 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     ));
     // Return Moves (TAIGA-1-US-24): the Return Move row became Hit 1 of a page of up to five hits, played in order within one exchange.
     // Hit 1 keeps the Return Move row's key, choices and help; Hits 2 to 5 and After Last Hit are new keys.
+    // Since TAIGA-1-US-39 (2026-11-28) the page has one line per hit, read left to right: its move, its Jump, its Fast Fall
+    // (`RETURN_MOVES_COLUMNS`), then After Last Hit on a line of its own.
     let mut return_moves_submenus: Vec<SubMenu> = Vec::new();
     return_moves_submenus.push(PartnerMove::to_submenu(
         "Hit 1",
@@ -1313,6 +1343,10 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         .into_iter()
         .enumerate()
     {
+        let (jt, jid, jhelp) = HIT_JUMPS[i];
+        let (ft, fid, fhelp) = HIT_FAST_FALLS[i];
+        return_moves_submenus.push(PartnerJump::to_submenu(jt, jid, jhelp, ToggleSingle, false));
+        return_moves_submenus.push(PartnerFastFall::to_submenu(ft, fid, fhelp, ToggleSingle, false));
         return_moves_submenus.push(PartnerStep::to_submenu(
             title,
             id,
@@ -1321,6 +1355,10 @@ pub unsafe fn create_app<'a>() -> App<'a> {
             false,
         ));
     }
+    let (jt, jid, jhelp) = HIT_JUMPS[4];
+    let (ft, fid, fhelp) = HIT_FAST_FALLS[4];
+    return_moves_submenus.push(PartnerJump::to_submenu(jt, jid, jhelp, ToggleSingle, false));
+    return_moves_submenus.push(PartnerFastFall::to_submenu(ft, fid, fhelp, ToggleSingle, false));
     return_moves_submenus.push(PartnerAfterLastHit::to_submenu(
         "After Last Hit",
         "partner_after_last_hit",
@@ -1333,8 +1371,8 @@ Repeat Last: it keeps returning with the last hit. Auto: Auto's choices. Loop: b
     partner_tab_submenus.push(SubMenu {
         title: "Return Moves",
         id: training_mod_tui::RETURN_MOVES_GROUP,
-        help_text: "Return Moves (Return): What the partner hits with, hit by hit: Hit 1 to Hit 5 are its returns in one exchange, one
-long combo per reset. Hit 1 alone is the old Return Move. A miss ends the exchange. A: open. B there: back.",
+        help_text: "Return Moves (Return): What the partner hits with, hit by hit, and how it jumps and fast falls for each: Hit 1 to
+Hit 5 are its returns in one exchange. Hit 1 alone is the old Return Move. A miss ends the exchange. A: open. B there: back.",
         submenu_type: ToggleSingle,
         toggles: StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, Vec::new()),
         slider: None,
@@ -1344,7 +1382,7 @@ long combo per reset. Hit 1 alone is the old Return Move. A miss ends the exchan
         Tab {
             id: training_mod_tui::RETURN_MOVES_GROUP,
             title: "Return Moves",
-            submenus: StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, return_moves_submenus),
+            submenus: StatefulTable::with_items(NX_SUBMENU_ROWS, training_mod_tui::RETURN_MOVES_COLUMNS, return_moves_submenus),
         },
     );
     let partner_tab = Tab {
@@ -1364,4 +1402,32 @@ long combo per reset. Hit 1 alone is the old Return Move. A miss ends the exchan
     }
 
     overall_menu
+}
+
+#[cfg(test)]
+mod hit_movement_tests {
+    use super::*;
+
+    /// TAIGA-1-US-39: the Return Moves page is one line per hit (move, Jump, Fast Fall), After Last Hit last; the Partner tab no
+    /// longer has Return Jump or Fast Fall; every new row's key is a field of the saved menu.
+    #[test]
+    fn return_moves_page_has_a_line_per_hit() {
+        let app = unsafe { create_app() };
+        let page = &app.groups[training_mod_tui::RETURN_MOVES_GROUP];
+        for i in 0..5 {
+            assert_eq!(page.submenus.get(i, 0).unwrap().id, training_mod_tui::RETURN_STEP_ROWS[i]);
+            assert_eq!(page.submenus.get(i, 1).unwrap().id, training_mod_tui::HIT_JUMP_ROWS[i]);
+            assert_eq!(page.submenus.get(i, 2).unwrap().id, training_mod_tui::HIT_FAST_FALL_ROWS[i]);
+            assert_eq!(page.submenus.get(i, 1).unwrap().toggles.iter().count(), 4);
+            assert_eq!(page.submenus.get(i, 2).unwrap().toggles.iter().count(), 3);
+        }
+        assert_eq!(page.submenus.get(5, 0).unwrap().id, "partner_after_last_hit");
+        let partner = app.tabs.iter().find(|t| t.id == "partner").unwrap();
+        assert!(partner.submenus.iter().all(|s| s.id != "partner_jump" && s.id != "partner_ff_use"));
+        let saved = serde_json::to_value(BASE_MENU).unwrap();
+        for key in training_mod_tui::HIT_JUMP_ROWS.iter().chain(training_mod_tui::HIT_FAST_FALL_ROWS.iter()) {
+            assert!(saved.get(*key).is_some(), "{key} is a menu field");
+        }
+        assert!(saved.get("partner_jump").is_none() && saved.get("partner_ff_use").is_none());
+    }
 }

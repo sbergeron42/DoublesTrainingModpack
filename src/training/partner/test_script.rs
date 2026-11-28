@@ -3124,13 +3124,19 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         keep_line(format!("K f={} takeover={}", frame, menu.partner_takeover));
     } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == JUMP_ROW {
         let mut menu = lock_write(&MENU);
-        menu.partner_jump = match menu.partner_jump {
+        // Every hit's Jump together (TAIGA-1-US-39: the Partner tab's one Return Jump became one per hit).
+        let next = match menu.partner_hit_1_jump {
             PartnerJump::AUTO => PartnerJump::FULL_HOP,
             PartnerJump::FULL_HOP => PartnerJump::SHORT_HOP,
             PartnerJump::SHORT_HOP => PartnerJump::DOUBLE_JUMP,
             _ => PartnerJump::AUTO,
         };
-        keep_line(format!("K f={} jump={}", frame, menu.partner_jump));
+        menu.partner_hit_1_jump = next;
+        menu.partner_hit_2_jump = next;
+        menu.partner_hit_3_jump = next;
+        menu.partner_hit_4_jump = next;
+        menu.partner_hit_5_jump = next;
+        keep_line(format!("K f={} jump={}", frame, next));
     } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == MOVE_ROW {
         let mut menu = lock_write(&MENU);
         menu.partner_return_move_menu = match menu.partner_return_move_menu {
