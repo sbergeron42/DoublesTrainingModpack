@@ -89,6 +89,27 @@ pub fn cores() -> (u64, i32) {
     (CORE_MASK.load(Relaxed), LAST_CORE.load(Relaxed))
 }
 
+/// `partner_core_probe`: the CPU time the thread's finished jobs took (system ticks), and how many.
+#[cfg(feature = "partner_core_probe")]
+static CPU_TICKS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "partner_core_probe")]
+static JOBS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "partner_core_probe")]
+pub fn cpu_ticks() -> (u64, u64) {
+    (CPU_TICKS.load(Relaxed), JOBS.load(Relaxed))
+}
+
+/// The thread's priority now (-1 before it started), boosts included.
+#[cfg(feature = "partner_core_probe")]
+pub fn priority_now() -> i32 {
+    let thread = THREAD.load(Relaxed);
+    if thread.is_null() {
+        -1
+    } else {
+        unsafe { skyline::nn::os::GetThreadPriority(thread) }
+    }
+}
+
 fn worker_loop() {
     unsafe {
         let me = skyline::nn::os::GetCurrentThread();
@@ -107,8 +128,15 @@ fn worker_loop() {
         let job = PENDING.try_lock().ok().and_then(|mut p| p.take());
         match job {
             Some(job) => {
+                #[cfg(feature = "partner_core_probe")]
+                let cpu_was = super::core_probe::own_cpu_ticks();
                 job();
                 LAST_CORE.store(unsafe { GetCurrentCoreNumber() }, Relaxed);
+                #[cfg(feature = "partner_core_probe")]
+                {
+                    CPU_TICKS.fetch_add(super::core_probe::own_cpu_ticks().saturating_sub(cpu_was), Relaxed);
+                    JOBS.fetch_add(1, Relaxed);
+                }
             }
             None => std::thread::sleep(POLL),
         }

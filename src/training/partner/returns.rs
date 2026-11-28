@@ -3386,6 +3386,14 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     if r.move_start.is_some() && r.launch_final.is_none() {
         hs_line(r, boma, now, x, vx, lr, status);
     }
+    // TAIGA-1-US-42: each core's idle time, every frame from your move's start (`core_probe`).
+    #[cfg(feature = "partner_core_probe")]
+    {
+        super::core_probe::start();
+        if r.move_start.is_some() {
+            rep::note_early(super::core_probe::cp_line(now));
+        }
+    }
     let Some(contact) = r.contact else {
         hs_send(r, boma, now, x, vx, lr, status);
         if r.ground_move.is_none() && !r.early_pre_tried && r.gate().map_or(false, |g| now + 1 >= g) {

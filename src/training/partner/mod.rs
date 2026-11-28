@@ -26,6 +26,8 @@ use crate::training::{doubles, input_record};
 
 pub mod arrange;
 pub mod capture;
+#[cfg(feature = "partner_core_probe")]
+pub mod core_probe;
 pub mod feeder;
 pub mod hurt;
 pub mod hit_choice;
