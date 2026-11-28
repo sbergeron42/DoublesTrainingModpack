@@ -80,6 +80,9 @@ partner_test = ["rand", "rand_chacha", "training_mod_partner/costs"]
 menu_timing = []
 # Return decides from the hit, before the DI shows, but only logs what it would have done (`early`) and goes as before.
 partner_shadow_early = []
+# TAIGA-1-US-21: a hash of what the searches before the launch read, each frame from your move's start (HS lines), to measure
+# how early a search on the plan worker could start and still read the same. A test build only; the searches run as without it.
+partner_hs_probe = ["partner_test"]
 # With partner_test: each other fighter's hurtboxes in hitstun, with their depth, in the drill log (U3 lines), every frame.
 partner_hurt3d = []
 # With partner_test: every fighter's jostle box (the push between fighters) each frame, as the game holds it (J lines).

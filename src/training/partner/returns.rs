@@ -2505,9 +2505,202 @@ fn no_return(miss: Option<Miss>, hit: &Hit) -> String {
     }
 }
 
+/// TAIGA-1-US-21, measuring a head start for the searches before the launch (E_pre, g:, E_hit, h:): would a search started frames
+/// early on the plan worker, with its trigger frame's number, have read what it reads at its trigger frame? Each frame from your
+/// move's start until the launch is final, an `HS` line with a hash of each part those searches read:
+/// - P, the partner: where, its speed along, facing, status, on the ground or not, in hitstun, whether it can jump, a passable floor
+///   under it, and its dash's frame while dashing;
+/// - O, the other fighters: on the ground or not and where along (`run_room`);
+/// - A, your move: where you are, facing, percent, fighter, move, its start, first box and contact;
+/// - T, the opponents as last seen (`opps`) and the target's percent, weight and gravity;
+/// - F, the hit's DI fan (`fan`, shapes, jostle boxes), its hit frame, hitlag and the launch's final frame;
+/// - R, the rep's state the kit and the moves come from (jumps, moves, short hop, double jump and fast fall frames, the hop's
+///   table, the jostle push, the stimulus and reaction, a move chosen before the hit);
+/// - S, the stage's floors.
+/// The frame's number itself is left out: a head start would plan with the trigger frame's. Not covered: the hit-choice file and the
+/// fighter kinds (the same for a session), and walls (`flight::ground` rays; the stage doesn't move on Battlefield). Feature
+/// `partner_hs_probe` (test builds only).
+#[cfg(feature = "partner_hs_probe")]
+unsafe fn hs_line(r: &Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, status: i32) {
+    struct H(u64);
+    impl H {
+        fn new() -> H {
+            H(0xcbf2_9ce4_8422_2325)
+        }
+        fn w(&mut self, v: u32) {
+            for b in v.to_le_bytes() {
+                self.0 ^= b as u64;
+                self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        fn f(&mut self, v: f32) {
+            self.w(v.to_bits());
+        }
+        fn o(&mut self, v: Option<u32>) {
+            match v {
+                Some(v) => {
+                    self.w(1);
+                    self.w(v);
+                }
+                None => self.w(0),
+            }
+        }
+        fn s(&mut self, t: &str) {
+            self.w(t.len() as u32);
+            for b in t.bytes() {
+                self.w(b as u32);
+            }
+        }
+        fn fs(&mut self, l: &[f32]) {
+            self.w(l.len() as u32);
+            for &v in l {
+                self.f(v);
+            }
+        }
+    }
+    let y = PostureModule::pos_y(boma);
+    let dashing = status == *FIGHTER_STATUS_KIND_DASH || status == *FIGHTER_STATUS_KIND_TURN_DASH;
+    let mut p = H::new();
+    p.f(x);
+    p.f(y);
+    p.f(vx);
+    p.f(lr);
+    p.w(status as u32);
+    p.w(StatusModule::situation_kind(boma) as u32);
+    p.w(is_in_hitstun(boma) as u32);
+    p.w(WorkModule::is_enable_transition_term(boma, *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_JUMP_SQUAT) as u32);
+    p.w(GroundModule::is_passable_ground(boma) as u32);
+    if dashing {
+        p.f(MotionModule::frame(boma));
+    }
+    let mut o = H::new();
+    for (entry, fighter) in [FighterId::Player, FighterId::CPU, FighterId::CPU2, FighterId::CPU3].into_iter().enumerate() {
+        if entry as i32 == r.partner || !save_states::entry_is_active(entry as i32) {
+            continue;
+        }
+        let Some(other) = try_get_module_accessor(*fighter) else { continue };
+        o.w(entry as u32);
+        o.w(StatusModule::situation_kind(other) as u32);
+        o.f(PostureModule::pos_x(other));
+    }
+    let mut a = H::new();
+    a.f(r.p1_x);
+    a.f(r.p1_y);
+    a.f(r.p1_lr);
+    a.f(r.p1_percent);
+    a.w(r.p1_kind as u32);
+    a.s(&format!("{:?}", r.p1_move));
+    a.o(r.move_start);
+    a.o(r.first_hitbox);
+    a.o(r.contact);
+    a.o(r.gate());
+    let mut t = H::new();
+    for opp in &r.opps {
+        match opp {
+            Some(op) => {
+                t.w(1);
+                t.f(op.x);
+                t.f(op.y);
+                t.f(op.percent);
+                t.w(op.grounded as u32);
+                t.s(&format!("{:?}", op.t));
+            }
+            None => t.w(0),
+        }
+    }
+    t.f(r.target_percent);
+    t.f(r.target_weight);
+    t.f(r.target_gravity);
+    let mut f = H::new();
+    f.w(r.fan.len() as u32);
+    for fl in &r.fan {
+        f.w(fl.path.len() as u32);
+        for &(px, py) in &fl.path {
+            f.f(px);
+            f.f(py);
+        }
+        f.fs(&fl.stun);
+        f.o(fl.lands.map(|l| l as u32));
+    }
+    f.w(r.fan_shapes.len() as u32);
+    for sh in &r.fan_shapes {
+        match sh {
+            Some(caps) => {
+                f.w(caps.len() as u32 + 1);
+                for c in caps {
+                    for v in [c.ax, c.ay, c.bx, c.by, c.r, c.az, c.bz] {
+                        f.f(v);
+                    }
+                }
+            }
+            None => f.w(0),
+        }
+    }
+    f.w(r.fan_jostle.len() as u32);
+    for j in &r.fan_jostle {
+        match j {
+            Some(b) => {
+                f.w(1);
+                f.fs(b);
+            }
+            None => f.w(0),
+        }
+    }
+    f.w(r.fan_hit);
+    f.w(r.hitlag_read as u32);
+    f.w((r.hitlag_read >> 32) as u32);
+    f.o(r.launch_final);
+    let mut s = H::new();
+    s.s(&format!("{:?}", r.jumps));
+    s.w(r.moves.bits() as u32);
+    s.w(r.stimulus.bits() as u32);
+    s.w(r.reaction);
+    s.w(r.partner as u32);
+    s.w(r.short as u32);
+    s.w(r.double_on);
+    s.w(r.fast_fall_on);
+    s.w(r.from_air as u32);
+    s.w(r.double_back as u32);
+    s.w(r.p1_only as u32);
+    s.w(r.special.is_some() as u32);
+    s.s(&format!("{:?}", r.ground_move));
+    match r.prepos {
+        Some(pp) => {
+            s.w(1);
+            s.w(pp.start);
+            s.f(pp.way);
+            s.w(pp.turn as u32);
+            s.w(pp.dash as u32);
+            s.w(pp.hold);
+            s.w(pp.until);
+        }
+        None => s.w(0),
+    }
+    s.fs(&r.hop_table);
+    s.fs(&r.air_hop);
+    s.f(r.push_now.0);
+    s.f(r.push_now.1);
+    s.f(r.air_jostle_frame);
+    s.w(r.air_jostle.len() as u32);
+    let mut g = H::new();
+    for (fy, x0, x1) in stage_floors(boma) {
+        g.f(fy);
+        g.f(x0);
+        g.f(x1);
+    }
+    rep::note(format!(
+        "HS f={now} P={:016x} O={:016x} A={:016x} T={:016x} F={:016x} R={:016x} S={:016x} px={x:.3} pvx={vx:.3} ps={status} ax={:.3} fan={}",
+        p.0, o.0, a.0, t.0, f.0, s.0, g.0, r.p1_x, r.fan.len()
+    ));
+}
+
 /// At The Hit, while the partner is still a CPU: whether this is the moment to take it for the return.
 unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, vy: f32, vy_was: f32) -> Watched {
     let status = StatusModule::status_kind(boma);
+    #[cfg(feature = "partner_hs_probe")]
+    if r.move_start.is_some() && r.launch_final.is_none() {
+        hs_line(r, boma, now, x, vx, lr, status);
+    }
     let Some(contact) = r.contact else {
         if r.ground_move.is_none() && !r.early_pre_tried && r.gate().map_or(false, |g| now + 1 >= g) {
             if let Some(w) = early_return(r, boma, now, x, vx, lr, status) {
