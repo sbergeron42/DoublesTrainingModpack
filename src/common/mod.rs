@@ -71,6 +71,11 @@ pub fn is_training_mode_now() -> bool {
     unsafe { is_training_mode_ffi() }
 }
 
+/// Forget the cached "in Training" (TAIGA-1-US-47: on the main menu, until a match refreshes it).
+pub fn forget_training_mode() {
+    IS_TRAINING_CACHED.store(false, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// Refresh the cached training mode flag from the game's FFI function.
 /// Must be called once per frame from a hook that fires reliably (e.g. dtm_handle_get_command_flag_cat).
 pub fn refresh_is_training_mode() {
