@@ -353,7 +353,7 @@ fn zeldas_movement_from_her_params_is_what_was_measured() {
     assert!(captured.movement.is_none());
 }
 
-const NO_ATTACK: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: training_mod_partner::plan::Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, absolute: false, depth_flips: false };
+const NO_ATTACK: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: training_mod_partner::plan::Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, phys: None, depth_flips: false };
 
 /// A held dash, from each generated kit's movement values, against the dashes the ground pass saw (Switch 1, 13.0.5, 2026-11-12,
 /// `.lab/partner/kit/runs/g-*`): its speed on each frame it moved, the stick held all the way. Five frames at the dash speed, then

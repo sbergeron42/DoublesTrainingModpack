@@ -291,7 +291,7 @@ fn partner_air_jostle(motion: u64) -> &'static [[f32; 4]] {
         .map_or(&[], |(_, t)| k.jostle_table(t))
 }
 // Before a rep's move is chosen.
-const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, absolute: false, depth_flips: false };
+const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, phys: None, depth_flips: false };
 const NO_HIT: Hit = Hit {
     aerial: Aerial::Fair,
     sends: Sends::Ahead,
@@ -3489,10 +3489,10 @@ fn air_special_press(hit: &Hit, held: Buttons, lr: f32) -> MappedInputs {
     }
 }
 
-/// The stick under an air move once it's out: the plan's drift, except under an air special with its own motion (`Move::absolute`),
-/// which the capture measured with the stick let go.
+/// The stick under an air move once it's out: the plan's drift, except under an air special, whose path (`Move::phys`) the capture
+/// measured with the stick let go.
 fn under_attack_stick(hit: &Hit, stick: i8) -> i8 {
-    if hit.aerial.is_special() && partner_kit().air_abs[hit.aerial.index()] { 0 } else { stick }
+    if hit.aerial.is_special() { 0 } else { stick }
 }
 
 /// Where a move stands among its aerial's.
@@ -4765,7 +4765,7 @@ fn hand_to_air(r: &mut Rep, mv: GroundMove) -> bool {
         GroundMove::SpecialLw => Aerial::SpLw,
         _ => return false,
     };
-    if partner_is_zelda() || partner_kit().hits_of(air).next().is_none() {
+    if partner_is_zelda() || partner_kit().hits_of(air).next().is_none() || partner_kit().air_phys[air.index()].is_none() {
         return false;
     }
     r.ground_move = None;

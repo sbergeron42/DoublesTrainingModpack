@@ -13,7 +13,7 @@
 //! spots, the neutral air's last hit, the up air (17% and 12% together), and the down air's late hit and meteor.
 
 use crate::knockback::Lr;
-use crate::plan::{DoubleAnim, GroundKind, GroundMotion, Hitbox, Hold, Kit, Move, RevPath, RevSpecial, Sends, REV_FRAMES, SMASH_START_BRAKE};
+use crate::plan::{AirPhys, DoubleAnim, GroundKind, GroundMotion, Hitbox, Hold, Kit, Move, RevPath, RevSpecial, Sends, REV_FRAMES, SMASH_START_BRAKE};
 
 /// The kit files built in, by fighter name.
 pub const KIT_FILES: [(&str, &str); 5] = [
@@ -784,9 +784,9 @@ pub struct FighterKit {
     /// Each aerial's root motion, in `AERIALS` order (`plan::Move::root_up`, `root_along`), from the move line's `root_up_<aerial>`
     /// and `root_along_<aerial>` (`Aerial::name`, comma separated): empty for none.
     pub air_root: [[Vec<f32>; 2]; 9],
-    /// The air moves whose root is their whole path from the frame before they start (`plan::Move::absolute`): the move line's
-    /// `abs_<name>=1` (an air special that sets its own motion, TAIGA-1-US-31).
-    pub air_abs: [bool; 9],
+    /// Each air special's own motion (`plan::Move::phys`): the move line's `phys_<name>=m,lo,g,cap,mx,brake,from` (TAIGA-1-US-31).
+    /// None for the aerials, and an air special without one isn't planned.
+    pub air_phys: [Option<AirPhys>; 9],
     /// Its jostle box tables (`jostle` lines; the push between fighters, `plan::Jostle`), by name: `jump_f`, `jump_b`, `double_f`,
     /// `double_b`, `fall` and `fall_aerial` by motion frame from 0, and each aerial's (`Aerial::name`) by game frame of the attack from
     /// 1. Each entry is (back, front, low, high) from its position along its facing (SSBU Reversing Agent
@@ -1117,7 +1117,7 @@ impl FighterKit {
             depth_turns: false,
             depth_flip: Vec::new(),
             air_root: Default::default(),
-            air_abs: [false; 9],
+            air_phys: [None; 9],
             jostle: Vec::new(),
             ground_boxes: Vec::new(),
             ground_air: Default::default(),
@@ -1303,7 +1303,11 @@ impl FighterKit {
                         .map_or(Vec::new(), |v| v.split(',').filter(|m| !m.is_empty()).map(|m| m.to_string()).collect());
                     for a in ALL_AIR {
                         kit.air_root[a.index()] = [list(&format!("root_up_{}", a.name()))?, list(&format!("root_along_{}", a.name()))?];
-                        kit.air_abs[a.index()] = number::<u32>(rest, &format!("abs_{}", a.name())).map_or(false, |v| v == 1);
+                        let ph = list(&format!("phys_{}", a.name()))?;
+                        if ph.len() == 7 {
+                            kit.air_phys[a.index()] =
+                                Some(AirPhys { m: ph[0], lo: ph[1], g: ph[2], cap: ph[3], mx: ph[4], brake: ph[5], from: ph[6] as u32 });
+                        }
                     }
                 }
                 "jostle" => {
@@ -1392,7 +1396,7 @@ impl FighterKit {
                 holds: &s.holds,
                 chosen: &s.chosen,
                 through: true,
-                then_clear: false, absolute: self.air_abs[hit.aerial.index()], depth_flips: self.flips(hit.aerial.name()),
+                then_clear: false, phys: self.air_phys[hit.aerial.index()], depth_flips: self.flips(hit.aerial.name()),
             };
         }
         Move {
@@ -1404,7 +1408,7 @@ impl FighterKit {
             root_along: along,
             holds: &self.holds[hit.aerial.index()],
             chosen: if hit.split { self.chosen_of(hit.aerial, hit.sends) } else { &[] },
-            through: false, then_clear: false, absolute: self.air_abs[hit.aerial.index()], depth_flips: self.flips(hit.aerial.name()),
+            through: false, then_clear: false, phys: self.air_phys[hit.aerial.index()], depth_flips: self.flips(hit.aerial.name()),
         }
     }
 
@@ -1606,7 +1610,7 @@ impl FighterKit {
                 holds: &s.holds,
                 chosen: &s.chosen,
                 through: true,
-                then_clear: false, absolute: false, depth_flips: self.flips(hit.mv.name()),
+                then_clear: false, phys: None, depth_flips: self.flips(hit.mv.name()),
             };
         }
         if hit.late {
@@ -1623,7 +1627,7 @@ impl FighterKit {
                     // Hit 2 alone counts too: hit 1 is a hold it may come through (`plan::held`, with the game's rule for a hit on a
                     // target already flying, `knockback::compose`), or miss.
                     through: false,
-                    then_clear: false, absolute: false, depth_flips: self.flips(hit.mv.name()),
+                    then_clear: false, phys: None, depth_flips: self.flips(hit.mv.name()),
                 };
             }
         }
@@ -1640,7 +1644,7 @@ impl FighterKit {
             } else {
                 &[]
             },
-            through: false, then_clear: false, absolute: false, depth_flips: self.flips(hit.mv.name()),
+            through: false, then_clear: false, phys: None, depth_flips: self.flips(hit.mv.name()),
         }
     }
 

@@ -12,7 +12,7 @@ use training_mod_partner::zelda::ZELDA_KIT;
 
 const NO_JOSTLE: Jostle<'static> = Jostle { jump: &[], fall: &[], double: &[], attack: &[], jump_from: 0.0, speed_now: 0.0, way_now: 0.0, double_on: 0 };
 const NO_MOVE: Move<'static> =
-    Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, absolute: false, depth_flips: false };
+    Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, phys: None, depth_flips: false };
 
 fn kv(line: &str) -> BTreeMap<&str, &str> {
     line.split_whitespace().filter_map(|t| t.split_once('=')).collect()
