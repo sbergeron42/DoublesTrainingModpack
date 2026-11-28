@@ -1507,8 +1507,9 @@ pub const REV_HOLD: u32 = 8;
 /// (the turnaround trials sp8 and sp8b, TAIGA-1-US-27: the neutral special turned on its frame 1 at 40 to 76, not at 32 or less;
 /// 88 and more was the side special; on 7 of 12 fighters, the others' neutral specials never turn this way).
 pub const TURN_PRESS_X: i8 = 52;
-/// A neutral special comes out of a dash from about the dash's frame 8 (the trial sp8b: pressed on its frame 8, 12 and 16 it came
-/// out; on frame 4, the dash went on, for all 12 fighters tried, as story 11's sp3 found).
+/// A neutral special pressed in a dash waits for the dash's end: pressed on its frame 8 it came out on its frame 14 or 15, with the
+/// stick as it was then (the cast capture sp9, 44 fighters; on frame 4 the press was lost, as story 11's sp3 found). So a turnaround
+/// or wavebounce out of a dash is the run's (`gturn`/`gwave` r=): no kit has a d= path, and one pressed before this frame would be lost.
 pub const SPECIAL_N_DASH_FROM: u32 = 8;
 
 /// A reversed special's measured path (the sp3 capture, TAIGA-1-US-7, 2026-11-26): `dx[k - 1]` is how far along the facing it had
