@@ -27,7 +27,7 @@ use skyline::nn::ui2d::{Pane, PaneNode};
 pub const NAV_PORT: u16 = 6973;
 /// How long a request waits for its layout to draw.
 const REPLY_WAIT: Duration = Duration::from_millis(600);
-const MAX_PANES: usize = 4000;
+const MAX_PANES: usize = 20000;
 const MAX_DEPTH: u32 = 24;
 
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -307,15 +307,29 @@ unsafe fn walk(p: *const Pane, path: &str, depth: u32, prefixes: &[String], out:
     }
 }
 
-unsafe fn find(p: *const Pane, name: &str, depth: u32) -> Option<*const Pane> {
+/// The first pane matching `spec`: a name, or a path suffix "a/b/name" (each part an ancestor, in order, not
+/// necessarily adjacent), for a name used in several places (the stage select's three preview copies).
+unsafe fn find(p: *const Pane, spec: &str, depth: u32) -> Option<*const Pane> {
+    let parts: Vec<&str> = spec.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    find_parts(p, &parts, 0, depth)
+}
+
+/// `matched` = how many of the leading parts the ancestors above `p` have matched.
+unsafe fn find_parts(p: *const Pane, parts: &[&str], matched: usize, depth: u32) -> Option<*const Pane> {
     if p.is_null() || depth > MAX_DEPTH {
         return None;
     }
-    if name_of(p) == name {
+    let name = name_of(p);
+    let last = parts.len() - 1;
+    if matched == last && name == parts[last] {
         return Some(p);
     }
+    let next = if matched < last && name == parts[matched] { matched + 1 } else { matched };
     for c in children(p) {
-        if let Some(f) = find(c, name, depth + 1) {
+        if let Some(f) = find_parts(c, parts, next, depth + 1) {
             return Some(f);
         }
     }
