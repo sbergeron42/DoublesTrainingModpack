@@ -439,6 +439,25 @@ pub struct AirPhys {
     pub mx: f32,
     pub brake: f32,
     pub from: u32,
+    /// It leaves the partner helpless (the capture saw FALL_SPECIAL, status 0x10): the planner takes it only where its path ends
+    /// over the stage (`STAGE_X`), not off stage (TAIGA-1-US-31).
+    pub helpless: bool,
+}
+
+/// The stage's floor either side of the partner, `[left, right]` as f32 bits, set by the mod at each takeoff (`set_stage_x`):
+/// a helpless air special (`AirPhys::helpless`) whose path ends outside it isn't planned. Unbounded until set.
+static STAGE_X: [core::sync::atomic::AtomicU32; 2] =
+    [core::sync::atomic::AtomicU32::new(0xff80_0000), core::sync::atomic::AtomicU32::new(0x7f80_0000)];
+
+pub fn set_stage_x(left: f32, right: f32) {
+    STAGE_X[0].store(left.to_bits(), core::sync::atomic::Ordering::Relaxed);
+    STAGE_X[1].store(right.to_bits(), core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `x` is over the stage's floor (`STAGE_X`).
+pub fn over_stage(x: f32) -> bool {
+    let at = |i: usize| f32::from_bits(STAGE_X[i].load(core::sync::atomic::Ordering::Relaxed));
+    x >= at(0) && x <= at(1)
 }
 
 /// The most frames of an air special's path worked out (`AirPhys::path`).
@@ -2720,6 +2739,10 @@ fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from:
         };
         let spec = if flip > 0 { kit.attack.flips[flip as usize - 1] } else { &[] };
         let way = ph.path_flipped(vx, vy, kit.attack.root_up, kit.attack.root_along, flip, spec);
+        // One that leaves it helpless is taken only where its path's end (`AIR_PHYS_FRAMES` frames on) is over the stage.
+        if ph.helpless && way.last().map_or(false, |&(along, _)| !over_stage(x0 + lr * along)) {
+            return Trial { hit: None, closest: f32::MAX, window_on: 0 };
+        }
         let faces = if flip == 1 { -lr } else { lr };
         return attack_at(kit, boxes, faces, path_from, path_offset, attack_on, target, bounds, push, |n: u32| {
             let (along, up) = way[((n - s) as usize).clamp(1, AIR_PHYS_FRAMES) - 1];

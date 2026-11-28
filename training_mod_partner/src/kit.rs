@@ -1319,9 +1319,10 @@ impl FighterKit {
                     for a in ALL_AIR {
                         kit.air_root[a.index()] = [list(&format!("root_up_{}", a.name()))?, list(&format!("root_along_{}", a.name()))?];
                         let ph = list(&format!("phys_{}", a.name()))?;
-                        if ph.len() == 7 {
-                            kit.air_phys[a.index()] =
-                                Some(AirPhys { m: ph[0], lo: ph[1], g: ph[2], cap: ph[3], mx: ph[4], brake: ph[5], from: ph[6] as u32 });
+                        // An 8th value of 1: the special ends helpless (`AirPhys::helpless`).
+                        if ph.len() == 7 || ph.len() == 8 {
+                            kit.air_phys[a.index()] = Some(AirPhys { m: ph[0], lo: ph[1], g: ph[2], cap: ph[3], mx: ph[4], brake: ph[5],
+                                                                     from: ph[6] as u32, helpless: ph.get(7) == Some(&1.0) });
                         }
                         kit.air_flip[a.index()] = [list(&format!("brev_{}", a.name()))?, list(&format!("wave_{}", a.name()))?];
                     }

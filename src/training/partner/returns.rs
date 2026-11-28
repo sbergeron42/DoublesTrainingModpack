@@ -3742,6 +3742,13 @@ unsafe fn stage_floors(boma: &mut BattleObjectModuleAccessor) -> Vec<(f32, f32, 
 
 /// Sets the rep's floors and its hops falling on to the lowest of them, for a jump from `y` (its takeoff height) at `x`.
 unsafe fn set_floors(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, x: f32, y: f32) {
+    // The floor either side for a helpless air special (`plan::set_stage_x`, TAIGA-1-US-31): unbounded where it runs past the
+    // probe's reach.
+    let (lo, hi) = floor_span(boma, x, y);
+    training_mod_partner::plan::set_stage_x(
+        if lo - FLOOR_STEP < x - FLOOR_REACH { f32::NEG_INFINITY } else { lo },
+        if hi + FLOOR_STEP > x + FLOOR_REACH { f32::INFINITY } else { hi },
+    );
     r.floors = stage_floors(boma);
     r.hop_ext.clear();
     r.short_ext.clear();
