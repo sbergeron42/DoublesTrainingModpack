@@ -61,8 +61,8 @@ Each CPU uses one of eight profiles (Mash, Override and Defensive tabs).
   the left stick moves it, `Y` turns it around and `A` drops everyone and leaves. Save the layout with Save State.
 - **Partner tab:** a CPU on your team grabs the opponent, pummels and throws, so you can practise the followup. The scene then
   resets to your save state and it goes again. With Team Attack on, stay out of the partner's grab range: it can catch you. With it off it shouldn't, but for now it still does.
-  - **Partner** picks the CPU. **Throw** and **Pummels:** with several chosen, each rep uses one at random. **Smart** throws forward or
-    back, whichever goes toward you at that moment.
+  - **Partner** picks the CPU. **Throw Direction** and **Pummels:** with several chosen, each rep uses one at random. **Smart** throws forward or
+    back, whichever goes toward you at that moment. Throw Direction is also the throw of a Grab in the Return Moves.
   - **Positioning:** Saved, **Throw Side** (forward and back throws leave toward you) or **Free Random**.
   - **Throw Escape:** Never, or Use Profile (the opponent's own Clatter Strength and CPU Behavior).
   - **Auto Reset:** Off waits for your Load State.
