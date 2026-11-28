@@ -592,6 +592,10 @@ struct Rep {
     // rep's end can't tell: a strong throw (Bowser's, Wario's) carries it past you (PC lane gc1, 2026-11-24: 28 of Bowser's 48
     // grabs scored wrong_way, thrown toward you and landing beyond).
     throw_toward: i8,
+    // A grab return's throw (TAIGA-1-US-46): the one the Throw Direction row asked for this rep (Smart: whichever of forward and back
+    // goes toward you, as before), and the one that came out (from the throw's motion; empty before a throw).
+    throw_want: PartnerThrow,
+    thrown: PartnerThrow,
     // Grab's facing (TAIGA-1-US-9): the one asked for (+1 facing you, -1 facing away, 0 either: a test rep's forced grab), and the
     // one the partner had as it first held the target (0 before).
     grab_want: i8,
@@ -823,6 +827,8 @@ impl Rep {
             target_held: None,
             throw_dir: 0,
             throw_toward: 0,
+            throw_want: PartnerThrow::SMART,
+            thrown: PartnerThrow::empty(),
             grab_want: 0,
             grab_faced: 0,
             string_pressed: 0,
@@ -1116,6 +1122,28 @@ static PLANNING: AtomicBool = AtomicBool::new(true);
 
 pub fn set_planning(on: bool) {
     PLANNING.store(on, Relaxed);
+}
+
+/// Which throw a throw motion is (TAIGA-1-US-46): empty for any other motion.
+fn throw_of_motion(motion: u64) -> PartnerThrow {
+    match motion {
+        m if m == hash40("throw_f") => PartnerThrow::FORWARD,
+        m if m == hash40("throw_b") => PartnerThrow::BACK,
+        m if m == hash40("throw_hi") => PartnerThrow::UP,
+        m if m == hash40("throw_lw") => PartnerThrow::DOWN,
+        _ => PartnerThrow::empty(),
+    }
+}
+
+/// A throw as a grab return's notice names it.
+fn throw_name(t: PartnerThrow) -> &'static str {
+    match t {
+        PartnerThrow::FORWARD => "forward",
+        PartnerThrow::BACK => "back",
+        PartnerThrow::UP => "up",
+        PartnerThrow::DOWN => "down",
+        _ => "no",
+    }
 }
 
 fn pad(buttons: Buttons, stick_x: i8) -> MappedInputs {
@@ -2317,6 +2345,13 @@ fn is_attack_status(status: i32) -> bool {
 pub fn begin() {
     let stimulus = read_with(&MENU, |m| m.partner_stimulus).get_random();
     let reaction = read_with(&MENU, |m| m.partner_reaction).get_random();
+    // A grab return's throw (TAIGA-1-US-46): the Throw Direction row, as Grab on Reset's (several: one at random each rep). A test
+    // rep's forced grab (`TEST_GRAB`) keeps the throw toward you its captures score.
+    let throw_want = match read_with(&MENU, |m| m.partner_throws).get_random() {
+        _ if TEST_GRAB.load(Relaxed) != 0 => PartnerThrow::SMART,
+        t if t == PartnerThrow::empty() => PartnerThrow::SMART,
+        t => t,
+    };
     // The hit of the Return Moves page this return is on (TAIGA-1-US-24): Hit 1, the Return Move row, unless an exchange goes on.
     // Its own Jump and Fast Fall since TAIGA-1-US-39.
     let moves = super::sequence::current_move();
@@ -2350,6 +2385,7 @@ pub fn begin() {
         r.set_hit(fallback_hit());
         r.stimulus = if stimulus == PartnerStimulus::empty() { PartnerStimulus::MOVE_START } else { stimulus };
         r.reaction = reaction.into_delay();
+        r.throw_want = throw_want;
         r.planning = PLANNING.load(Relaxed);
         // Zelda's Specials as the fighter seen last; `sync_forced_special` checks once the partner's frames run.
         r.special = forced_special(moves);
@@ -6337,7 +6373,8 @@ unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     let Some(contact) = r.contact else { return Watched::Wait };
     let toward = if r.p1_x >= x { 1.0 } else { -1.0 };
     // Grab (TAIGA-1-US-9): the standing, dash and pivot grab, each facing the way the menu asks (toward you or away), the best that
-    // lands taken (`best_ground`). The throw then goes toward you either way (`ground_frame`): forward facing you, back facing away.
+    // lands taken (`best_ground`). The throw is Throw Direction's (`ground_frame`, TAIGA-1-US-46); Smart goes toward you either way:
+    // forward facing you, back facing away.
     let grab = mv == GroundMove::Grab;
     let options: Vec<(GroundHit, Option<f32>)> = if grab {
         let (motions, want) = grab_plan_set();
@@ -6502,8 +6539,8 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         r.attack_seen = Some(now);
         r.ground_status = status;
     }
-    // A grab that took the target: hold it, then throw toward you as soon as the throw is allowed (the throw feeder's input), and
-    // end once the throw is over. The hold and the throw outlast the grab's boxes.
+    // A grab that took the target: hold it, then throw as soon as the throw is allowed (the throw feeder's input) the way Throw
+    // Direction asks (TAIGA-1-US-46; Smart: toward you), and end once the throw is over. The hold and the throw outlast the grab's boxes.
     if matches!(hit.mv, GroundMove::Grab | GroundMove::DashGrab | GroundMove::PivotGrab) && r.attack_seen.is_some() {
         if is_holding(status) || status == *FIGHTER_STATUS_KIND_THROW {
             if r.grabbed.is_none() {
@@ -6519,14 +6556,24 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
                     r.throw_dir = if motion == hash40("throw_b") { -lr.signum() as i8 } else if motion == hash40("throw_f") { lr.signum() as i8 } else { 0 };
                     r.throw_toward = if r.p1_x >= PostureModule::pos_x(boma) { 1 } else { -1 };
                 }
+                if r.thrown == PartnerThrow::empty() {
+                    r.thrown = throw_of_motion(MotionModule::motion_kind(boma));
+                }
                 partner::publish(MappedInputs::empty(), None);
             } else if now.wrapping_sub(since) > GRAB_HOLD_MAX {
                 partner::publish(MappedInputs::empty(), None);
                 return Some(("no_throw", "Grabbed, couldn't throw".to_string()));
             } else if WorkModule::is_enable_transition_term(boma, *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_THROW_HI) {
-                // Toward you in world x: the stick's way, as the feeder's Smart throw.
-                let toward = if r.p1_x >= PostureModule::pos_x(boma) { STICK } else { -STICK };
-                publish(pad(NEUTRAL, toward), None, r, now);
+                // Forward and back by the way it faces; Smart toward you in world x, as the feeder's Smart throw.
+                let forward = if PostureModule::lr(boma) >= 0.0 { STICK } else { -STICK };
+                let input = match r.throw_want {
+                    PartnerThrow::FORWARD => pad(NEUTRAL, forward),
+                    PartnerThrow::BACK => pad(NEUTRAL, -forward),
+                    PartnerThrow::UP => pad_xy(NEUTRAL, 0, STICK),
+                    PartnerThrow::DOWN => pad_xy(NEUTRAL, 0, -STICK),
+                    _ => pad(NEUTRAL, if r.p1_x >= PostureModule::pos_x(boma) { STICK } else { -STICK }),
+                };
+                publish(input, None, r, now);
             } else {
                 publish(pad(NEUTRAL, 0), None, r, now);
             }
@@ -6801,7 +6848,8 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
         (Some(input), Some(s)) => format!(" (+{}f)", input as i64 - s as i64),
         _ => String::new(),
     };
-    // A grab return: the grab took the target, and the throw sent it toward you (`Rep::throw_dir` against where you are).
+    // A grab return: the grab took the target, and threw the way Throw Direction asked (TAIGA-1-US-46): the throw itself, or for
+    // Smart toward you (`Rep::throw_dir` against where you are).
     if matches!(hit.mv, GroundMove::Grab | GroundMove::DashGrab | GroundMove::PivotGrab) {
         let wrong = r.ground_status >= 0 && r.ground_status != ground_move_status(hit.mv);
         // Grab's facing (TAIGA-1-US-9), when one was asked for: how it held the target, for the notice and the check.
@@ -6820,7 +6868,15 @@ fn ground_outcome(r: &mut Rep, hit: GroundHit) -> (&'static str, String) {
             Some(_) if r.grab_want != 0 && r.grab_faced != r.grab_want => {
                 ("wrong_facing", format!("Grabbed{facing}, not {}", if r.grab_want > 0 { "facing you" } else { "facing away" }))
             }
-            Some(_) if r.throw_dir == 0 => ("no_throw", "Grabbed, no throw".to_string()),
+            Some(_) if r.thrown == PartnerThrow::empty() => ("no_throw", "Grabbed, no throw".to_string()),
+            Some(_) if r.throw_want != PartnerThrow::SMART => {
+                if r.thrown == r.throw_want {
+                    ("hit", format!("{named}{facing}, {} throw{}", throw_name(r.thrown), reacted))
+                } else {
+                    ("wrong_throw", format!("Threw {}, not {}", throw_name(r.thrown), throw_name(r.throw_want)))
+                }
+            }
+            Some(_) if r.throw_dir == 0 => ("wrong_way", format!("Threw {}, not toward you", throw_name(r.thrown))),
             Some(_) => {
                 if r.throw_dir == r.throw_toward {
                     ("hit", format!("{named}{facing}, thrown toward you{}", reacted))
