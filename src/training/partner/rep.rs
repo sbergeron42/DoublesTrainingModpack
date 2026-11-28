@@ -267,6 +267,10 @@ fn mark_started() {
     SETTLE_TIMED_OUT.store(false, Relaxed);
     AT_REST.iter().for_each(|rest| rest.store(false, Relaxed));
     set_state(RepState::Resetting);
+    #[cfg(feature = "partner_test")]
+    if let (Ok(mut early), Ok(mut notes)) = (EARLY.lock(), NOTES.lock()) {
+        notes.extend(early.drain(..));
+    }
 }
 
 /// Ends a rep, with a word on how it ended for the log.
@@ -298,6 +302,29 @@ pub fn end(reason: &'static str) {
     let notes = NOTES.lock().map(|mut n| core::mem::take(&mut *n)).unwrap_or_default();
     if let Ok(mut queue) = QUEUE.lock() {
         queue.push((header, notes, records));
+    }
+}
+
+/// Lines noted before the rep began (`note_early`), moved into its notes when it begins (`mark_started`). TAIGA-1-US-21: the HS
+/// lines from your move's start, before At The Hit begins the rep at the hit. Test builds (`partner_test`).
+#[cfg(feature = "partner_test")]
+static EARLY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// `note`, or while no rep is running, kept (the last 400) for the next rep to begin.
+#[cfg(feature = "partner_test")]
+pub fn note_early(line: String) {
+    if state() != RepState::Idle {
+        note(line);
+        return;
+    }
+    if !LOGGING.load(Relaxed) {
+        return;
+    }
+    if let Ok(mut early) = EARLY.lock() {
+        if early.len() >= 400 {
+            early.remove(0);
+        }
+        early.push(line);
     }
 }
 

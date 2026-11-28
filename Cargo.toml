@@ -75,11 +75,16 @@ outside_training_mode = []
 layout_arc_from_file = []
 doubles_debug_log = []
 # The practice partner's test script, driven by P1's D-pad. Never in a release build.
-partner_test = ["rand", "rand_chacha"]
+partner_test = ["rand", "rand_chacha", "training_mod_partner/costs"]
 # The mod menu close timing lines (tui_close_times.log) in a build without the test script (TAIGA-1-US-25).
 menu_timing = []
 # Return decides from the hit, before the DI shows, but only logs what it would have done (`early`) and goes as before.
 partner_shadow_early = []
+# TAIGA-1-US-21: a hash of what the searches before the launch read, each frame from your move's start (HS lines), to measure
+# how early a search on the plan worker could start and still read the same. A test build only; the searches run as without it.
+partner_hs_probe = ["partner_test"]
+# (TAIGA-1-US-21's head start, E_pre and pre-positioning on the plan worker from your move's start, is in every build since
+# 2026-11-28; test builds can set it off or shadow with partner/headstart.txt.)
 # With partner_test: each other fighter's hurtboxes in hitstun, with their depth, in the drill log (U3 lines), every frame.
 partner_hurt3d = []
 # With partner_test: every fighter's jostle box (the push between fighters) each frame, as the game holds it (J lines).
@@ -87,7 +92,7 @@ partner_jostle = []
 # Test builds: each fighter's jostle team and the teammate push rate about once a second, in every mode (jostle_probe.log).
 jostle_probe = []
 # The drill log (partner_reps.log) on from the start, with no test script: for finding out why a hand-played return missed.
-partner_log = []
+partner_log = ["training_mod_partner/costs"]
 # Opt-in pane/material probes; completes on hardware but can stall Eden.
 doubles_ui_diagnostics = ["doubles_debug_log"]
 # DTM-2 research: dumps player 2's character select panel panes (any mode) to sd:/ultimate/TrainingModpack/dtm2_panes.log.

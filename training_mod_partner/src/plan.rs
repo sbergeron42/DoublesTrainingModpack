@@ -26,6 +26,36 @@
 
 use crate::knockback::{self, Lr};
 
+/// `probe::now()` with the feature `probe`, else 0 (TAIGA-1-US-21: host benches of the attack trial).
+macro_rules! probe_now {
+    () => {{
+        #[cfg(feature = "probe")]
+        {
+            probe::now()
+        }
+        #[cfg(not(feature = "probe"))]
+        {
+            0u64
+        }
+    }};
+}
+/// Cycles since `t` into slot `i` (feature `probe`; nothing without it).
+macro_rules! probe_since {
+    ($i:expr, $t:expr) => {
+        #[cfg(feature = "probe")]
+        probe::add($i, probe::now().wrapping_sub($t));
+        #[cfg(not(feature = "probe"))]
+        let _ = $t;
+    };
+}
+/// `n` into slot `i` (feature `probe`; nothing without it).
+macro_rules! probe_count {
+    ($i:expr, $n:expr) => {
+        #[cfg(feature = "probe")]
+        probe::add($i, $n as u64);
+    };
+}
+
 /// One hitbox of an attack on one attack frame, as an offset from the attacker (forward along its facing, up).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hitbox {
@@ -964,6 +994,227 @@ fn arc(kit: &Kit, x: f32, vx: f32, from: u32, base_y: f32, before: i8, stick: i8
         }
     }
     at_double
+}
+
+/// Arcs shared across a search's plans (TAIGA-1-US-21): the searches before the hit plan the same partner, from the same place,
+/// against every DI's flight and for every move, and each plan built the same arcs again (17% of their time on Switch 1). An arc
+/// (`arc`, `add_double_along`, `land_on`) depends only on the partner's movement, never on the target or the move, so one built
+/// once is the same arc bit for bit. Kept while an `ArcShare` lasts; keyed by every input the three read: the kit's movement
+/// (`motion_bits`, compared in full, not hashed) and the arc's own numbers by their bits.
+#[derive(Default)]
+struct ArcCache {
+    /// The `ArcShare` it belongs to (`SHARE_LIVE`).
+    share: u32,
+    motions: Vec<Vec<u32>>,
+    arcs: std::collections::HashMap<ArcKey, (Vec<(f32, f32)>, Option<u32>)>,
+    hits: u32,
+    misses: u32,
+    /// Each flight seen, as everything the reach map reads of it (`target_bits`), compared in full, and its frames' kinds
+    /// (`target_kinds`).
+    targets: Vec<(Vec<u32>, Vec<RawGap>)>,
+    /// Reach maps without the move's numbers (`reach_raw`), by arc, flight and where on the flight the arc starts.
+    maps: std::collections::HashMap<MapKey, Vec<f32>>,
+    map_hits: u32,
+    map_misses: u32,
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct MapKey {
+    arc: ArcKey,
+    target: u16,
+    path_offset: u32,
+}
+
+/// The most reach maps one share keeps (each a number for each of the arc's frames, about 80: some 2 MB in all). A search's first
+/// move makes them; its next moves, against the same flights from the same arcs, take them.
+const MAP_SHARE_MAX: usize = 6144;
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct ArcKey {
+    motion: u16,
+    short: bool,
+    double_on: u32,
+    double_back: bool,
+    fast_fall_on: u32,
+    x: u32,
+    vx: u32,
+    from: u32,
+    base_y: u32,
+    before: i8,
+    stick: i8,
+    stick_from: u32,
+    lr: u32,
+}
+
+/// The most arcs one share keeps (each is its path, about 50 frames): past it, arcs are built as before.
+const ARC_SHARE_MAX: usize = 4096;
+
+static ARC_SHARE: std::sync::Mutex<Option<ArcCache>> = std::sync::Mutex::new(None);
+/// The live `ArcShare`'s number (0: none), and the last one given.
+static SHARE_LIVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static SHARE_LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// This crate's unit tests only: the thread whose test began the share. The tests run on parallel threads and the share is one
+/// cache for the process, so the other tests' plans took it out mid-plan and the share tests' counts read 0 (2026-11-28). Plans
+/// on other threads don't take it here. The plugin and the integration tests are built without this.
+#[cfg(test)]
+static SHARE_OWNER: std::sync::Mutex<Option<std::thread::ThreadId>> = std::sync::Mutex::new(None);
+
+/// While this lasts, plans share their arcs (`ArcCache`). Plans on another thread at the same time share them too or, when the
+/// cache is in use, build their own: either way the same arcs. A plan still holding the cache when the share ends drops it.
+pub struct ArcShare(());
+
+impl ArcShare {
+    pub fn begin() -> ArcShare {
+        use std::sync::atomic::Ordering::SeqCst;
+        // try_lock only (the game thread never waits on the plan worker): if the worker has the old cache, no share this time.
+        let n = SHARE_LAST.fetch_add(1, SeqCst).wrapping_add(1).max(1);
+        #[cfg(test)]
+        {
+            *SHARE_OWNER.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::thread::current().id());
+        }
+        if let Ok(mut s) = ARC_SHARE.try_lock() {
+            *s = Some(ArcCache { share: n, ..ArcCache::default() });
+            SHARE_LIVE.store(n, SeqCst);
+        }
+        ArcShare(())
+    }
+
+    /// [arcs taken from the share, arcs built, reach maps taken, reach maps made] so far.
+    pub fn stats(&self) -> [u32; 4] {
+        ARC_SHARE.try_lock().ok().and_then(|s| s.as_ref().map(|c| [c.hits, c.misses, c.map_hits, c.map_misses])).unwrap_or([0; 4])
+    }
+}
+
+impl Drop for ArcShare {
+    fn drop(&mut self) {
+        // A cache still out (another thread's plan) or left in place (the lock busy) is dropped by the next plan to take it.
+        SHARE_LIVE.store(0, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut s) = ARC_SHARE.try_lock() {
+            *s = None;
+        }
+    }
+}
+
+/// The share taken for one plan, put back when it ends (any return) if its `ArcShare` still lasts.
+struct TakenShare(Option<ArcCache>);
+
+impl Drop for TakenShare {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.take() {
+            if let Ok(mut s) = ARC_SHARE.try_lock() {
+                if s.is_none() && c.share == SHARE_LIVE.load(std::sync::atomic::Ordering::SeqCst) {
+                    *s = Some(c);
+                }
+            }
+        }
+    }
+}
+
+/// Every number of the kit that `arc`, `add_double_along`, `land_on` and the heights they're given (`with_double`,
+/// `with_fast_fall`) read, by its bits.
+fn motion_bits(kit: &Kit) -> Vec<u32> {
+    let mut v = Vec::with_capacity(kit.hop.len() + kit.short_hop.len() + 3 * kit.floors.len() + 64);
+    let list = |v: &mut Vec<u32>, l: &[f32]| {
+        v.push(l.len() as u32);
+        v.extend(l.iter().map(|f| f.to_bits()));
+    };
+    list(&mut v, kit.hop);
+    list(&mut v, kit.short_hop);
+    v.push(kit.floors.len() as u32);
+    for &(y, x0, x1) in kit.floors {
+        v.extend([y.to_bits(), x0.to_bits(), x1.to_bits()]);
+    }
+    for f in [kit.drift.accel, kit.drift.max, kit.drift.brake, kit.double_accel, kit.double_speed, kit.double_rise, kit.air_gravity,
+              kit.fall_cap, kit.dive_speed, kit.gravity, kit.double_anim.air_vy] {
+        v.push(f.to_bits());
+    }
+    for l in kit.double_anim.up.iter().chain(kit.double_anim.along.iter()).chain(kit.double_anim.root.iter()) {
+        list(&mut v, l);
+    }
+    // The reach map's rises (`SortedRises`): an arc's map is shared only between kits with these too.
+    list(&mut v, kit.aerial_rise);
+    v.extend([kit.double_anim.lift as u32, kit.double_shown, kit.double_back as u32]);
+    v
+}
+
+/// Everything `reach_raw` reads of a flight, by its bits: its path, where it lands, each frame's shape (none, empty, or the circle
+/// around it: `bound`), its hurt capsule and growth.
+fn target_bits(target: &Target, bounds: &[Option<Bound>]) -> Vec<u32> {
+    let mut v = Vec::with_capacity(6 * target.path.len() + 8);
+    v.push(target.path.len() as u32);
+    v.push(target.lands.map_or(u32::MAX, |l| l as u32));
+    for (ti, &(x, y)) in target.path.iter().enumerate() {
+        v.extend([x.to_bits(), y.to_bits()]);
+        match (target.shapes.get(ti), bounds.get(ti).copied().flatten()) {
+            (None, _) => v.push(0),
+            (Some(None), _) => v.push(1),
+            (Some(Some(s)), _) if s.is_empty() => v.push(2),
+            (Some(Some(_)), None) => v.push(3),
+            (Some(Some(_)), Some((cx, cy, r))) => v.extend([4, cx.to_bits(), cy.to_bits(), r.to_bits()]),
+        }
+    }
+    let h = &target.hurt;
+    v.extend([h.low.to_bits(), h.high.to_bits(), h.radius.to_bits(), target.grow.to_bits()]);
+    v
+}
+
+/// The flight's place in the share (None: its maps aren't shared).
+fn share_target(share: &mut TakenShare, target: &Target, bounds: &[Option<Bound>]) -> Option<u16> {
+    let c = share.0.as_mut()?;
+    let bits = target_bits(target, bounds);
+    match c.targets.iter().position(|t| t.0 == bits) {
+        Some(i) => Some(i as u16),
+        None if c.targets.len() < 256 => {
+            c.targets.push((bits, target_kinds(target, bounds)));
+            Some(c.targets.len() as u16 - 1)
+        }
+        None => None,
+    }
+}
+
+/// The share for one plan, and the kit's movement's place in it (None: this plan builds its own arcs).
+fn take_share(kit: &Kit) -> (TakenShare, Option<u16>) {
+    #[cfg(test)]
+    if *SHARE_OWNER.lock().unwrap_or_else(|e| e.into_inner()) != Some(std::thread::current().id()) {
+        return (TakenShare(None), None);
+    }
+    let Some(mut c) = ARC_SHARE.try_lock().ok().and_then(|mut s| s.take()) else { return (TakenShare(None), None) };
+    if c.share != SHARE_LIVE.load(std::sync::atomic::Ordering::SeqCst) {
+        return (TakenShare(None), None); // left over from a share that ended: dropped here
+    }
+    let bits = motion_bits(kit);
+    let motion = match c.motions.iter().position(|m| *m == bits) {
+        Some(i) => Some(i as u16),
+        None if c.motions.len() < 64 => {
+            c.motions.push(bits);
+            Some(c.motions.len() as u16 - 1)
+        }
+        None => None,
+    };
+    (TakenShare(Some(c)), motion)
+}
+
+/// `arc`, `add_double_along` and `land_on` for one try (the path into `path`, and where it lands), or the same taken from the share.
+fn built_arc(share: &mut TakenShare, key: Option<ArcKey>, kit: &Kit, x: f32, vx: f32, from: u32, base_y: f32, before: i8, stick: i8,
+             stick_from: u32, double_on: u32, lr: f32, path: &mut Vec<(f32, f32)>) -> Option<u32> {
+    if let (Some(k), Some(c)) = (key, share.0.as_mut()) {
+        if let Some((p, landing)) = c.arcs.get(&k) {
+            path.clear();
+            path.extend_from_slice(p);
+            c.hits += 1;
+            return *landing;
+        }
+    }
+    arc(kit, x, vx, from, base_y, before, stick, stick_from, double_on, path);
+    add_double_along(kit, lr, from, path);
+    let landing = land_on(kit, base_y, from, path);
+    if let (Some(k), Some(c)) = (key, share.0.as_mut()) {
+        c.misses += 1;
+        if c.arcs.len() < ARC_SHARE_MAX {
+            c.arcs.insert(k, (path.clone(), landing));
+        }
+    }
+    landing
 }
 
 /// A floor within this of the takeoff height is the takeoff floor: its height is the takeoff's (the ray and the fighter's
@@ -2282,12 +2533,37 @@ fn gap(hx: f32, hy: f32, hz: f32, to: (f32, f32, f32), radius: f32, tx: f32, ty:
     if to == (0.0, 0.0, 0.0) {
         // The capsule is upright at depth 0: its nearest point is straight across at the box's height, clamped to it. (The reach
         // check runs this for every frame of every timing.)
-        let nearest = hy.clamp(ty + hurt.low, ty + hurt.high);
-        let (dx, dy) = (hx - tx, hy - nearest);
-        return (dx * dx + dy * dy + hz * hz).sqrt() - (radius + hurt.radius);
+        return upright_dist(hx, hy, hz, tx, ty, hurt) - (radius + hurt.radius);
     }
     let (low, high) = ([tx, ty + hurt.low, 0.0], [tx, ty + hurt.high, 0.0]);
     segments([hx, hy, hz], [hx + to.0, hy + to.1, hz + to.2], low, high) - (radius + hurt.radius)
+}
+
+/// `gap`'s distance to an upright capsule, before the radii come off: shared with the reach map's sharing (`reach_raw`), so both
+/// work it out with the same steps.
+#[inline(always)]
+fn upright_dist(hx: f32, hy: f32, hz: f32, tx: f32, ty: f32, hurt: &Hurt) -> f32 {
+    let nearest = hy.clamp(ty + hurt.low, ty + hurt.high);
+    let (dx, dy) = (hx - tx, hy - nearest);
+    (dx * dx + dy * dy + hz * hz).sqrt()
+}
+
+/// `far_gap`'s distance to the circle around a shape (centre `cx`, `cy` from the target at `tx`, `ty`, radius `r`), before the
+/// reach and the growth come off.
+#[inline(always)]
+fn circle_dist(px: f32, py: f32, tx: f32, ty: f32, (cx, cy, r): Bound) -> f32 {
+    ((px - tx - cx).powi(2) + (py - ty - cy).powi(2)).sqrt() - r
+}
+
+/// The target's hurt capsule as `far_gap` takes it without shapes: widened to `HURT_ENVELOPE`, grown by `Target::grow`.
+#[inline(always)]
+fn wide_hurt(target: &Target) -> Hurt {
+    let hurt = &target.hurt;
+    Hurt {
+        low: hurt.low.min(HURT_ENVELOPE.low),
+        high: hurt.high.max(HURT_ENVELOPE.high),
+        radius: hurt.radius.max(HURT_ENVELOPE.radius) + target.grow.max(0.0),
+    }
 }
 
 /// A circle around a whole shape: its centre and radius, relative to the fighter's position.
@@ -2364,6 +2640,12 @@ struct Boxes {
     wanted: Vec<bool>,
     wanted_reach: f32,
     cut_hops: Vec<(u32, Vec<f32>)>,
+    /// `Move::wants` for each box of `frames`, in the same places.
+    wants: Vec<Vec<bool>>,
+    /// For each box of `frames[k]`, where in `frames[k - 1]` the round box with its id is (the first such), for the sweep.
+    prev_round: Vec<Vec<Option<u16>>>,
+    /// The attack frames with boxes out, in order (from 1).
+    active: Vec<u32>,
 }
 
 impl Boxes {
@@ -2379,6 +2661,21 @@ impl Boxes {
         let counts = |b: &Hitbox| kit.attack.wants(b) || kit.attack.unwanted_hold(b).is_some();
         let wanted_reach = kit.attack.boxes.iter().filter(|b| counts(b)).map(far).fold(0.0, f32::max);
         let wanted = frames.iter().map(|f| f.iter().any(|b| counts(b))).collect();
+        // Per box, worked out once a plan, not again for every attack timing (TAIGA-1-US-21): whether the move wants it (`wants`:
+        // a binary search over the chosen boxes), and the same round box on the frame before, which the sweep starts from.
+        let wants = frames.iter().map(|f| f.iter().map(|b| kit.attack.wants(b)).collect()).collect();
+        let prev_round = frames
+            .iter()
+            .enumerate()
+            .map(|(k, f)| {
+                f.iter()
+                    .map(|b| {
+                        let before = if k >= 1 { &frames[k - 1] } else { &frames[0][..0] };
+                        before.iter().position(|p| p.id == b.id && p.to == (0.0, 0.0)).map(|j| j as u16)
+                    })
+                    .collect()
+            })
+            .collect();
         let cut_hops = kit
             .cut_rise
             .iter()
@@ -2392,7 +2689,8 @@ impl Boxes {
                 (a, hop)
             })
             .collect();
-        Boxes { frames, reach, wanted, wanted_reach, cut_hops }
+        let active = (1..frames.len() as u32).filter(|&k| !frames[k as usize].is_empty()).collect();
+        Boxes { frames, reach, wanted, wanted_reach, cut_hops, wants, prev_round, active }
     }
 
     /// The hop's height on each airborne frame with an attack showing on airborne frame `attack_on`. Only the full hop's rise is
@@ -2417,18 +2715,8 @@ fn far_gap(px: f32, py: f32, reach: f32, target: &Target, ti: usize, bounds: &[O
     let (tx, ty) = target.path[ti];
     match (target.shapes.get(ti), bounds.get(ti).copied().flatten()) {
         (Some(Some(shape)), _) if shape.is_empty() => f32::MAX,
-        (Some(Some(_)), Some((cx, cy, r))) => {
-            ((px - tx - cx).powi(2) + (py - ty - cy).powi(2)).sqrt() - r - reach - target.grow.max(0.0)
-        }
-        _ => {
-            let hurt = &target.hurt;
-            let wide = Hurt {
-                low: hurt.low.min(HURT_ENVELOPE.low),
-                high: hurt.high.max(HURT_ENVELOPE.high),
-                radius: hurt.radius.max(HURT_ENVELOPE.radius) + target.grow.max(0.0),
-            };
-            gap(px, py, 0.0, (0.0, 0.0, 0.0), reach, tx, ty, &wide)
-        }
+        (Some(Some(_)), Some(b)) => circle_dist(px, py, tx, ty, b) - reach - target.grow.max(0.0),
+        _ => gap(px, py, 0.0, (0.0, 0.0, 0.0), reach, tx, ty, &wide_hurt(target)),
     }
 }
 
@@ -2504,12 +2792,162 @@ fn reach_map(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path
                 let r = nearest_rise(sorted, |r| py + r - ty - cy);
                 far_gap(px, py + r, boxes.reach, target, ti, bounds)
             }
+            // Against the hurt capsule (no shapes: `far_gap`'s last arm) likewise: the height nearest the capsule's gives the least
+            // (`wide_least`). TAIGA-1-US-21: with Captain Falcon's 37 rises this arm was 38 gaps a frame, most of the reach map's
+            // time in the searches before the hit, which plan against flights without shapes.
+            (shape, _) if !matches!(shape, Some(Some(s)) if s.is_empty()) => wide_least(px, py, boxes.reach, target, ti, bounds, sorted),
             _ => {
                 let far = far_gap(px, py, boxes.reach, target, ti, bounds);
                 rises.iter().fold(far, |g, &r| g.min(far_gap(px, py + r, boxes.reach, target, ti, bounds)))
             }
         };
         out.push(far - root_reach);
+    }
+}
+
+/// `far_gap`'s last arm (the target's hurt capsule, upright, widened to `HURT_ENVELOPE`) at the least gap over the partner at `py`
+/// plus each of `sorted` (the rises ascending, 0 among them: `SortedRises::of`): the same number as folding `far_gap` over all of
+/// them, bit for bit (`wide_best`). Anything not a number falls back to the fold.
+fn wide_least(px: f32, py: f32, reach: f32, target: &Target, ti: usize, bounds: &[Option<Bound>], sorted: &[f32]) -> f32 {
+    match wide_best(py, target, ti, sorted) {
+        Some(hy) => far_gap(px, hy, reach, target, ti, bounds),
+        None => {
+            let far = far_gap(px, py, reach, target, ti, bounds);
+            sorted.iter().fold(far, |g, &r| g.min(far_gap(px, py + r, reach, target, ti, bounds)))
+        }
+    }
+}
+
+/// The height, `py` plus one of `sorted` (ascending, 0 among them), with the least gap to the target's widened hurt capsule (None
+/// if anything isn't a number). The gap is the square root of dx² + dy² less a constant, with dx the same for every height and dy
+/// how far the height is outside the capsule's ends; each step only grows with dy², so the least dy² gives the least gap. Along
+/// `sorted` the heights only grow: below the capsule dy² falls, inside it's 0, above it grows. So the least is at the first height
+/// not below the capsule or the one before it, found by halving (TAIGA-1-US-21: Captain Falcon has 37 rises).
+fn wide_best(py: f32, target: &Target, ti: usize, sorted: &[f32]) -> Option<f32> {
+    let ty = target.path[ti].1;
+    let hurt = &target.hurt;
+    // As `gap` takes the capsule's ends (`wide_hurt`).
+    let (low, high) = (ty + hurt.low.min(HURT_ENVELOPE.low), ty + hurt.high.max(HURT_ENVELOPE.high));
+    if py.is_nan() || !(low <= high) {
+        return None;
+    }
+    let off = |hy: f32| {
+        let dy = hy - hy.clamp(low, high);
+        dy * dy
+    };
+    let i = sorted.partition_point(|&r| py + r < low);
+    let mut best: Option<(f32, f32)> = None;
+    for j in [i.wrapping_sub(1), i] {
+        if let Some(&r) = sorted.get(j) {
+            let hy = py + r;
+            let d = off(hy);
+            if d.is_nan() {
+                return None;
+            }
+            if best.map_or(true, |(_, b)| d < b) {
+                best = Some((hy, d));
+            }
+        }
+    }
+    best.map(|(hy, _)| hy)
+}
+
+/// What a reach map frame measures to, by the flight's frame (`target_kinds`): `reach_raw` keeps the distance, without the move's
+/// numbers (`Boxes::reach`, `Move::root_reach`), and `finish_reach` takes them off with the same steps `far_gap` and `reach_map`
+/// do. So a map made this way is `reach_map`'s bit for bit for every move, and a search's plans share it (`ArcShare`) for the same
+/// arc against the same flight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RawGap {
+    /// Past the flight, or the target down by then: not a number.
+    Off,
+    /// An empty shape: nothing to meet.
+    Max,
+    /// The circle around the target's shape (`circle_dist`).
+    Circle,
+    /// Its widened hurt capsule (`upright_dist`, `wide_hurt`).
+    Wide,
+}
+
+/// Each frame of the flight's `RawGap`, as `reach_map` tells them apart.
+fn target_kinds(target: &Target, bounds: &[Option<Bound>]) -> Vec<RawGap> {
+    (0..target.path.len())
+        .map(|ti| {
+            if target.lands.map_or(false, |l| ti + LAND_MARGIN >= l) {
+                return RawGap::Off;
+            }
+            match (target.shapes.get(ti), bounds.get(ti).copied().flatten()) {
+                (Some(Some(shape)), Some(_)) if !shape.is_empty() => RawGap::Circle,
+                (Some(Some(shape)), _) if shape.is_empty() => RawGap::Max,
+                _ => RawGap::Wide,
+            }
+        })
+        .collect()
+}
+
+/// `reach_map`'s frames without the move's numbers (each frame's distance; 0 where its kind has none), into `out`; false (and
+/// `out` incomplete) where a height isn't a number, which `reach_map` itself works out by its fold.
+fn reach_raw(kit: &Kit, path: &[(f32, f32)], path_from: u32, path_offset: u32, target: &Target, bounds: &[Option<Bound>], sorted: &[f32],
+             kinds: &[RawGap], out: &mut Vec<f32>) -> bool {
+    out.clear();
+    for n in path_from..=kit.hop.len() as u32 {
+        let ti = (path_offset + (n - path_from)) as usize - 1;
+        let (px, py) = path[(n - path_from) as usize];
+        out.push(match kinds.get(ti).copied().unwrap_or(RawGap::Off) {
+            RawGap::Off | RawGap::Max => 0.0,
+            RawGap::Circle => {
+                let (tx, ty) = target.path[ti];
+                let Some(b) = bounds.get(ti).copied().flatten() else { return false };
+                let r = nearest_rise(sorted, |r| py + r - ty - b.1);
+                circle_dist(px, py + r, tx, ty, b)
+            }
+            RawGap::Wide => {
+                let (tx, ty) = target.path[ti];
+                let Some(hy) = wide_best(py, target, ti, sorted) else { return false };
+                upright_dist(px, hy, 0.0, tx, ty, &wide_hurt(target))
+            }
+        });
+    }
+    true
+}
+
+/// `reach_map` from its frames without the move's numbers (`reach_raw`, the flight's `kinds`), for a move reaching `reach`
+/// (`Boxes::reach`) whose root moves it up to `root_reach`.
+fn finish_reach(raw: &[f32], kinds: &[RawGap], path_offset: u32, reach: f32, root_reach: f32, target: &Target, out: &mut Vec<f32>) {
+    out.clear();
+    let grow = target.grow.max(0.0);
+    let wide_r = wide_hurt(target).radius;
+    out.extend(raw.iter().enumerate().map(|(i, &d)| match kinds.get(path_offset as usize + i - 1).copied().unwrap_or(RawGap::Off) {
+        RawGap::Off => f32::NAN,
+        RawGap::Max => f32::MAX - root_reach,
+        RawGap::Circle => (d - reach - grow) - root_reach,
+        RawGap::Wide => (d - (reach + wide_r)) - root_reach,
+    }));
+}
+
+/// The reach map for one arc: shared through the search's `ArcShare` when the arc and the flight are known to it (`key`), else
+/// `reach_map`.
+#[allow(clippy::too_many_arguments)]
+fn reach_into(share: &mut TakenShare, key: Option<MapKey>, kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path_offset: u32,
+              target: &Target, bounds: &[Option<Bound>], sorted: &SortedRises, raw: &mut Vec<f32>, out: &mut Vec<f32>) {
+    let (Some(k), Some(c)) = (key, share.0.as_mut()) else {
+        return reach_map(kit, boxes, path, path_from, path_offset, target, bounds, sorted, out);
+    };
+    let Some((_, kinds)) = c.targets.get(k.target as usize) else {
+        return reach_map(kit, boxes, path, path_from, path_offset, target, bounds, sorted, out);
+    };
+    let root_reach = kit.attack.root_reach();
+    if let Some(m) = c.maps.get(&k) {
+        finish_reach(m, kinds, path_offset, boxes.reach, root_reach, target, out);
+        c.map_hits += 1;
+        return;
+    }
+    if !reach_raw(kit, path, path_from, path_offset, target, bounds, sorted.of(kit), kinds, raw) {
+        return reach_map(kit, boxes, path, path_from, path_offset, target, bounds, sorted, out);
+    }
+    finish_reach(raw, kinds, path_offset, boxes.reach, root_reach, target, out);
+    c.map_misses += 1;
+    if c.maps.len() < MAP_SHARE_MAX {
+        c.maps.insert(k, raw.clone());
     }
 }
 
@@ -2562,6 +3000,14 @@ fn air_vy_cuts(kit: &Kit, attack_on: u32) -> bool {
 /// offset `path_offset`).
 fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from: u32, path_offset: u32, attack_on: u32,
               target: &Target, bounds: &[Option<Bound>], push: &[Push]) -> Trial {
+    let t_trial = probe_now!();
+    let t = try_attack_in(kit, boxes, lr, path, path_from, path_offset, attack_on, target, bounds, push);
+    probe_since!(4, t_trial);
+    t
+}
+
+fn try_attack_in(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from: u32, path_offset: u32, attack_on: u32,
+                 target: &Target, bounds: &[Option<Bound>], push: &[Push]) -> Trial {
     // The path has the uncut hop's heights: an early attack changes them.
     let hop = boxes.hop(kit, attack_on);
     let rise = aerial_rise(kit, attack_on);
@@ -2597,6 +3043,8 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
     // The push between the fighters on each attack frame (`Jostle`): carried on from the push coming into the attack, with the
     // attack's own boxes.
     let mut shifts = [0.0f32; PUSH_FRAMES];
+    probe_count!(8, 1);
+    let t_push = probe_now!();
     if let Some(&start) = push.get((attack_on - path_from) as usize) {
         let mut p = start;
         for k in 1..(boxes.frames.len() as u32).min(PUSH_FRAMES as u32) {
@@ -2611,6 +3059,7 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
             p = p.step(b, px, py, lr, target, (path_offset + (n - path_from)) as usize - 1);
         }
     }
+    probe_since!(0, t_push);
     // Past the frames the push is followed through it stays where it got to: an attack can outlast them (Young Link's down air
     // from high up, against Donkey Kong: the index ran to 64 and the mod panicked; box, 2026-11-18).
     let shift_on = |k: u32| shifts[(k as usize).min(PUSH_FRAMES - 1)];
@@ -2628,11 +3077,12 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
     // from between). SSBU Reversing Agent memory/docs: found on Switch 1, 2026-11-14 (a meteor-run hit 0.89 "away"); left out of the
     // planner until 2026-11-23, when Toon Link's down tilt (PC lane dpA/dpB) hit 8 reps the boxes' own spots stayed 0.02 to 0.66 clear
     // of: with the sweep the logged boxes and the hurt files agree on 161 of 163 reps.
-    let swept = |k: u32, b: &Hitbox, hx: f32, hy: f32, z: f32, g: f32| -> f32 {
+    let swept = |k: u32, i: usize, b: &Hitbox, hx: f32, hy: f32, z: f32, g: f32| -> f32 {
         if k < 2 || b.to != (0.0, 0.0) {
             return g;
         }
-        let Some(p) = boxes.frames[k as usize - 1].iter().find(|p| p.id == b.id && p.to == (0.0, 0.0)) else { return g };
+        let Some(j) = boxes.prev_round[k as usize][i] else { return g };
+        let p = &boxes.frames[k as usize - 1][j as usize];
         let n = attack_on + k - 1;
         let ti = (path_offset + (n - path_from)) as usize - 1;
         let (qx, qy) = at(n - 1);
@@ -2648,8 +3098,12 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
     };
     // A hold met the target before the hit and was too weak to change its launch: a plan through a hold (`held_margin`).
     let mut passed_hold = false;
-    for k in 1..boxes.frames.len() as u32 {
+    // Only the frames with boxes out (`Boxes::active`): one without changes nothing below, no gap to take, no window to open, no
+    // hit (TAIGA-1-US-21: most of an aerial's frames have none, and on the PC they were about a third of a trial's time). Past the
+    // hop's end on one of them, every later one is past it too, as it was stopping on the first frame past it.
+    for &k in &boxes.active {
         let on_frame = &boxes.frames[k as usize];
+        let wants = &boxes.wants[k as usize];
         let n = attack_on + k - 1;
         // Nothing hits on its last airborne frame, the one before it's down: on the Switch, 4 of 4 up airs planned there missed,
         // with 0.5 to 0.9 to spare, and every return planned before it connected (SSBU Reversing Agent docs/PARTNER_AIRS.md).
@@ -2659,8 +3113,9 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
         let offset = path_offset + (n - path_from);
         let ti = offset as usize - 1;
         let landed = |ti: usize| lands.map_or(false, |l| ti + LAND_MARGIN >= l);
-        if ti < target.path.len() && !landed(ti) && !on_frame.is_empty() {
+        if ti < target.path.len() && !landed(ti) {
             // Too far for any box: skip checking each (most of the search).
+            let t_far = probe_now!();
             let (px, py) = at(n);
             let px = px + shift_on(k);
             let far = far_gap(px, py, boxes.reach, target, ti, bounds);
@@ -2669,28 +3124,35 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
                 closest = closest.min(far);
                 // The reach bound is coarse: only within the preferred margin is an unwanted box's own gap worth working out.
                 if far < early_reach {
-                    for b in on_frame.iter().filter(|b| !kit.attack.wants(b)) {
+                    let t_unwanted = probe_now!();
+                    for (i, b) in on_frame.iter().enumerate().filter(|&(i, _)| !wants[i]) {
                         let hx = px + lr * b.forward;
                         let (z, dz) = box_depth(kit, lr, b);
                         let to = (lr * b.to.0, b.to.1, dz);
-                        let g = swept(k, b, hx, py + b.up, z, target.gap(ti, hx, py + b.up, z, to, b.radius, bounds));
+                        let g = swept(k, i, b, hx, py + b.up, z, target.gap(ti, hx, py + b.up, z, to, b.radius, bounds));
                         early_unwanted = early_unwanted.min(early_gap(g));
                     }
+                    probe_since!(2, t_unwanted);
                 }
+                probe_since!(1, t_far);
+                probe_count!(5, 1);
                 continue;
             }
+            probe_since!(1, t_far);
         }
+        let t_near = probe_now!();
         let mut any = false;
         // The lowest-id box meeting the target, and how far the boxes that would win over every wanted one stay clear: an unwanted
         // box with a lower id than they have (the forward air's sweet spot, against its late hit). For the sweet spot, the late
         // boxes have higher ids and can't take the hit from it.
-        let mut first: Option<(&Hitbox, f32, f32, usize)> = None; // the box, gap, how far the target is past it the way it sends, index
+        // the box, gap, how far the target is past it the way it sends, index, whether the move wants it
+        let mut first: Option<(&Hitbox, f32, f32, usize, bool)> = None;
         let (px, py) = at(n);
         let px = px + shift_on(k);
         let mut unwanted_gap = f32::MAX;
         let mut frame_unwanted = f32::MAX;
-        let first_wanted = on_frame.iter().filter(|w| kit.attack.wants(w)).map(|w| w.id).min();
-        for b in on_frame.iter() {
+        let first_wanted = on_frame.iter().zip(wants).filter(|&(_, &w)| w).map(|(w, _)| w.id).min();
+        for (i, b) in on_frame.iter().enumerate() {
             any = true;
             window_on = window_on.min(offset);
             let ti = offset as usize - 1;
@@ -2700,8 +3162,13 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
             let (tx, _) = target.path[ti];
             let hx = px + lr * b.forward;
             let (z, dz) = box_depth(kit, lr, b);
-            let g = swept(k, b, hx, py + b.up, z, target.gap(ti, hx, py + b.up, z, (lr * b.to.0, b.to.1, dz), b.radius, bounds));
-            if !kit.attack.wants(b) {
+            let t_gap = probe_now!();
+            let raw = target.gap(ti, hx, py + b.up, z, (lr * b.to.0, b.to.1, dz), b.radius, bounds);
+            probe_since!(9, t_gap);
+            probe_count!(10, (b.to != (0.0, 0.0)) as u64);
+            probe_count!(11, matches!(target.shapes.get(ti), Some(Some(_))) as u64);
+            let g = swept(k, i, b, hx, py + b.up, z, raw);
+            if !wants[i] {
                 frame_unwanted = frame_unwanted.min(g);
                 if first_wanted.map_or(true, |w| b.id < w) {
                     unwanted_gap = unwanted_gap.min(g);
@@ -2718,16 +3185,19 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
                     // Toward the grab box's own side: the pivot grab's reach behind its facing.
                     Sends::Front => (tx - px) * lr * (b.forward + b.to.0 / 2.0).signum(),
                 };
-                first = Some((b, g, past, ti));
+                first = Some((b, g, past, ti, wants[i]));
             }
         }
+        probe_since!(3, t_near);
         if !any {
             continue;
         }
+        probe_count!(6, 1);
+        probe_count!(7, on_frame.len());
         if first.is_none() {
             early_unwanted = early_unwanted.min(early_gap(frame_unwanted));
         }
-        if let Some((b, g, _, ti)) = first {
+        if let Some((b, g, _, ti, _)) = first {
             if let Some(h) = kit.attack.unwanted_hold(b) {
                 let stun_left = if target.stun.is_empty() { 0.0 } else { target.stun.get(ti).copied().unwrap_or(0.0) };
                 let given = hold_stun(b, h, target.percent, target.weight);
@@ -2756,7 +3226,7 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
                 return Trial { hit: Some((offset, k, -g, Hit::WrongHitbox)), closest, window_on };
             }
         }
-        if let Some((b, g, ahead, ti)) = first {
+        if let Some((b, g, ahead, ti, _)) = first {
             let stun_left = target.stun.get(ti).copied().unwrap_or(0.0);
             // A short hop's aerial deals 0.85 of its damage, but its knockback still uses the move's own damage (only the percent it
             // adds is less: `knockback::HitState`), so the check is the same in a short hop. On Switch 1 (2026-11-14, `sh-without`
@@ -2934,6 +3404,95 @@ pub struct Cost {
     pub trials: [u32; 4],
     pub skipped: [u32; 4],
     pub checks: [u32; 4],
+    /// Plans searched (`plan_with_at` calls) into this cost.
+    pub calls: u32,
+    /// Ticks (`tick`) spent in each part of the search's inner loop, across every pass: building the arc (heights, path,
+    /// landing), the jostle push before it (`push_before`), the reach map (`reach_map`), and the attacks tried on it
+    /// (TAIGA-1-US-21: where the pre-hit searches' time goes).
+    pub part_ticks: [u64; 4],
+    /// The attacks part's ticks split: attacks the reach map answered (`out_of_reach`), attacks tried in full (`try_attack`), and
+    /// the robustness checks.
+    pub attack_ticks: [u64; 3],
+}
+
+impl Cost {
+    /// `part_ticks` in microseconds.
+    pub fn part_us(&self) -> [u32; 4] {
+        self.part_ticks.map(|t| (t as f64 / TICKS_PER_US) as u32)
+    }
+
+    /// `attack_ticks` in microseconds.
+    pub fn attack_us(&self) -> [u32; 3] {
+        self.attack_ticks.map(|t| (t as f64 / TICKS_PER_US) as u32)
+    }
+}
+
+/// A cheap clock for the search's inner loop, with the feature `costs` (the drill log's builds): on the Switch the system counter
+/// itself (19.2 MHz, read in user mode as libnx's armGetSystemTick does), a few nanoseconds a read; elsewhere nanoseconds since
+/// the first call (an OS call on Windows: it made the PC's plans about twice as slow, TAIGA-1-US-21). Without the feature it's 0,
+/// and the counters' reads and sums compile away.
+#[cfg(all(feature = "costs", target_arch = "aarch64"))]
+#[inline(always)]
+pub fn tick() -> u64 {
+    let t: u64;
+    unsafe { core::arch::asm!("mrs {}, cntpct_el0", out(reg) t, options(nostack)) };
+    t
+}
+#[cfg(all(feature = "costs", not(target_arch = "aarch64")))]
+pub fn tick() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+}
+#[cfg(not(feature = "costs"))]
+#[inline(always)]
+pub fn tick() -> u64 {
+    0
+}
+#[cfg(target_arch = "aarch64")]
+pub const TICKS_PER_US: f64 = 19.2;
+#[cfg(not(target_arch = "aarch64"))]
+pub const TICKS_PER_US: f64 = 1000.0;
+
+/// Where an attack trial's time goes (feature `probe`: host benches only, TAIGA-1-US-21). `SECTIONS` name the slots; the first
+/// five are cycles (the CPU's own counter on the PC, `tick` elsewhere), the rest counts.
+#[cfg(feature = "probe")]
+pub mod probe {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    pub const SECTIONS: [&str; 12] = [
+        "push",
+        "far frames (with their unwanted boxes)",
+        "far: unwanted boxes",
+        "near frames: boxes",
+        "whole trials",
+        "far frames",
+        "near frames",
+        "boxes measured near",
+        "trials",
+        "near: in Target::gap (cycles)",
+        "near: capsule hitboxes measured",
+        "near: gaps against shapes",
+    ];
+    static SLOTS: [AtomicU64; 12] = [
+        AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+        AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+    ];
+    #[inline(always)]
+    pub fn now() -> u64 {
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            core::arch::x86_64::_rdtsc()
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        super::tick()
+    }
+    #[inline(always)]
+    pub fn add(i: usize, v: u64) {
+        SLOTS[i].fetch_add(v, Relaxed);
+    }
+    /// The slots so far, and zero them.
+    pub fn take() -> [u64; 12] {
+        core::array::from_fn(|i| SLOTS[i].swap(0, Relaxed))
+    }
 }
 
 fn us_since(t: std::time::Instant) -> u32 {
@@ -3064,18 +3623,37 @@ pub fn plan_exhaustive(kit: &Kit, partner: Partner, lr: f32, target: &Target, ea
     plan_with(kit, partner, lr, target, earliest, MAX_WAIT, true, 0, 0, None, &mut Cost::default())
 }
 
+/// `plan_steps`' search kept to the tries whose jump is applied on offset `jump_on`: the same steps in the same order from the same
+/// `earliest`, so what one step found still decides how the next searches, as it did in the whole search. The two-calculation
+/// return (TAIGA-1-US-21) tries a plan made during the target's hitlag on its predicted flight again on the real flight this way
+/// (`two_calc::confirm`): with the same flight it gives back the same plan, and it costs one jump frame's tries, not 46.
+pub fn plan_steps_at(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, jump_on: u32, only: &[Step], cost: &mut Cost)
+                     -> Option<Planned> {
+    plan_with_at(kit, partner, lr, target, earliest, MAX_WAIT, false, 0, 0, Some(only), cost, Some(jump_on))
+}
+
 /// `wait`: how many frames past `earliest` a jump from the ground may come (`MAX_WAIT`, or 0 to go on `earliest`).
 fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, wait: u32, exhaustive: bool, not_before: u32, run_start: u32, only: Option<&[Step]>,
              cost: &mut Cost) -> Option<Planned> {
+    plan_with_at(kit, partner, lr, target, earliest, wait, exhaustive, not_before, run_start, only, cost, None)
+}
+
+/// `plan_with`, and with `jump_at` only the tries whose jump is applied on that offset.
+fn plan_with_at(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, wait: u32, exhaustive: bool, not_before: u32, run_start: u32,
+                only: Option<&[Step]>, cost: &mut Cost, jump_at: Option<u32>) -> Option<Planned> {
     let started = std::time::Instant::now();
+    cost.calls += 1;
+    let (mut share, motion) = take_share(kit);
     let lands = target.lands;
     // Switch 2, 2026-11-10: 95% of exchanges' slowest plan took 2.2 ms with the short hop and double jump passes, most of it trying
     // attacks with every frame out of reach. The map works that out once a frame of the arc instead of once an attack.
     let mut reach = Vec::new();
+    let mut raw_reach = Vec::new();
     let mut push = Vec::new();
     let boxes = Boxes::new(kit);
     let sorted_rises = SortedRises::new(kit);
     let bounds: Vec<Option<Bound>> = target.shapes.iter().map(|s| s.as_deref().map(bound)).collect();
+    let target_id = if motion.is_some() { share_target(&mut share, target, &bounds) } else { None };
     let earliest = earliest.max(1);
     let last_attack = kit.hop.len() as u32;
     let mut best: Option<(Plan, bool)> = None; // (plan, robust and deep)
@@ -3162,7 +3740,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
         Step::Double | Step::DoubleShort if grounded => (earliest..=earliest + DOUBLE_WAIT.min(wait)).map(|jump_on| (jump_on, 0, 0)).collect(),
         _ => jumps.clone().map(|jump_on| (jump_on, 0, 0)).collect(),
     };
-    tries.retain(|t| t.0 >= not_before && (run_start == 0 || t.0 - t.1 == run_start));
+    tries.retain(|t| t.0 >= not_before && (run_start == 0 || t.0 - t.1 == run_start) && jump_at.map_or(true, |j| t.0 == j));
     tries.sort_by_key(|t| t.0);
     // The jumps each try is made with: whether a short hop, its heights, and the airborne frames a double jump may show on (0 for
     // none). From the ground a double jump goes on a full hop or a short hop: a short hop's is low and quick, which a full hop's
@@ -3277,6 +3855,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                 falls.insert(0, 0);
             }
             for fast_fall_on in falls {
+            let t_arc = tick();
             if fast_fall_on > 0 {
                 with_fast_fall(kit, jumped, fast_fall_on, &mut heights);
             }
@@ -3297,11 +3876,25 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                 ..*kit
             };
             let kit = &vk;
-            arc(kit, arc_x, arc_vx, from, base_y, before, stick, stick_from, double_on, &mut path);
-            add_double_along(kit, lr, from, &mut path);
+            let key = motion.map(|m| ArcKey {
+                motion: m,
+                short,
+                double_on,
+                double_back,
+                fast_fall_on,
+                x: arc_x.to_bits(),
+                vx: arc_vx.to_bits(),
+                from,
+                base_y: base_y.to_bits(),
+                before,
+                stick,
+                stick_from,
+                lr: lr.to_bits(),
+            });
+            let landing = built_arc(&mut share, key, kit, arc_x, arc_vx, from, base_y, before, stick, stick_from, double_on, lr, &mut path);
             // On a stage with floors: it lands on the first it meets coming down, its arc and its attack's frames cut there.
             let landed;
-            let kit = match land_on(kit, base_y, from, &path) {
+            let kit = match landing {
                 Some(m) if m >= from && (m as usize) < kit.hop.len() => {
                     path.truncate((m + 1 - from) as usize);
                     landed = Kit { hop: &kit.hop[..m as usize], ..*kit };
@@ -3312,10 +3905,17 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
             };
             cost.arcs[pi] += 1;
             arcs_here += 1;
+            let t_push = tick();
             push_before(kit, lr, &path, from, path_offset, double_on, target, &mut push);
+            let t_reach = tick();
             if !exhaustive {
-                reach_map(kit, &boxes, &path, from, path_offset, target, &bounds, &sorted_rises, &mut reach);
+                let map_key = key.zip(target_id).map(|(arc, target)| MapKey { arc, target, path_offset });
+                reach_into(&mut share, map_key, kit, &boxes, &path, from, path_offset, target, &bounds, &sorted_rises, &mut raw_reach, &mut reach);
             }
+            let t_attack = tick();
+            cost.part_ticks[0] += t_push - t_arc;
+            cost.part_ticks[1] += t_reach - t_push;
+            cost.part_ticks[2] += t_attack - t_reach;
             for attack_on in attack_from.max(from).max(kit.first_attack)..=kit.hop.len() as u32 {
                 if first_box_on(attack_on) > horizon && earliest_window != u32::MAX {
                     break; // this attack and every later one come out after the target has landed
@@ -3335,13 +3935,17 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                 }
                 // The map has the hop's own heights, which an attack early in a full hop changes, and Kazuya's in his double jump.
                 let cuts = kit.cut_rise.iter().any(|&(a, _)| a == attack_on) || air_vy_cuts(kit, attack_on);
+                let t_short = tick();
                 let shortcut = if exhaustive || cuts { None } else { out_of_reach(kit, &boxes, &reach, from, path_offset, attack_on) };
+                let t_try = tick();
+                cost.attack_ticks[0] += t_try - t_short;
                 if shortcut.is_some() {
                     cost.skipped[pi] += 1;
                 } else {
                     cost.trials[pi] += 1;
                 }
                 let t = shortcut.unwrap_or_else(|| try_attack(kit, &boxes, lr, &path, from, path_offset, attack_on, target, &bounds, &push));
+                cost.attack_ticks[1] += tick() - t_try;
                 let candidate = |hit_on, hit_frame, margin| Plan {
                     jump_on, run, short, double_on, fast_fall_on, stick, attack_on, hit_on, hit_frame, margin, robust: false, deep: false,
                     sling,
@@ -3367,6 +3971,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                         };
                         let p = candidate(hit_on, hit_frame, margin);
                         // Each check costs another trial: only for a plan that could still win with it.
+                        let t_checks = tick();
                         let robust = beats(&Plan { robust: true, deep: true, ..p }) && {
                             cost.checks[pi] += 1;
                             good_with(HURT_ENVELOPE, SHAPE_SLACK)
@@ -3375,6 +3980,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                             cost.checks[pi] += 1;
                             good_with(HURT_CORE, -SHAPE_SLACK)
                         };
+                        cost.attack_ticks[2] += tick() - t_checks;
                         let p = Plan { robust, deep, ..p };
                         if beats(&p) {
                             best = Some((p, robust && deep));
@@ -3389,6 +3995,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
                     }
                 }
             }
+            cost.part_ticks[3] += tick() - t_attack;
             }
             }
             }
@@ -3508,6 +4115,65 @@ mod tests {
         ZELDA_KIT
     }
 
+    /// `wide_least` gives the number the fold over every rise did, bit for bit (TAIGA-1-US-21): Captain Falcon's 37 rises (his
+    /// kit's aerial_rise, 13.0.5), Link's, and random tables, against hurt capsules and partners all around, with grown and
+    /// shrunk hurtboxes and reaches from none to Ganondorf's.
+    #[test]
+    fn the_nearest_height_gives_the_folds_least_gap() {
+        let falcon: &[f32] = &[
+            0.0, 2.328, 3.104, 3.104, 3.103, 3.101, 3.098, 3.093, 3.085, 3.075, 3.061, 3.038, 3.004, 2.958, 2.901, 2.833, 2.755, 2.667,
+            2.569, 2.463, 2.347, 2.224, 2.092, 1.953, 1.808, 1.655, 1.497, 1.324, 1.134, 0.936, 0.737, 0.547, 0.372, 0.222, 0.104, 0.027,
+            0.0,
+        ];
+        let link: &[f32] = &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.452, 1.196, 1.64, 1.828, 1.8, 1.628, 1.38, 1.086, 0.777, 0.483];
+        let mut s = 0x2545_f491u32;
+        let mut rnd = move |lo: f32, hi: f32| {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            lo + (hi - lo) * (s >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let (mut cases, mut nearer) = (0u32, 0u32);
+        for round in 0..200_000 {
+            let random: Vec<f32> = (0..(round % 12)).map(|_| rnd(-4.0, 6.0)).collect();
+            let rises: &[f32] = match round % 3 {
+                0 => falcon,
+                1 => link,
+                _ => &random,
+            };
+            let path = [(rnd(-60.0, 60.0), rnd(-10.0, 80.0))];
+            let hurt = Hurt { low: rnd(-3.0, 4.0), high: rnd(4.0, 20.0), radius: rnd(1.0, 9.0) };
+            let target = Target {
+                path: &path,
+                lands: None,
+                you_x: 0.0,
+                stun: &[],
+                percent: 0.0,
+                weight: 100.0,
+                gravity: 0.1,
+                shapes: &[],
+                hurt,
+                grow: if round % 4 == 0 { rnd(-0.5, 1.0) } else { 0.0 },
+                jostle: &[],
+            };
+            // Partners near the capsule's height most of the time, where the choice of rise matters.
+            let py = path[0].1 + rnd(-25.0, 30.0);
+            let px = path[0].0 + rnd(-30.0, 30.0);
+            let reach = rnd(0.0, 25.0);
+            let fold = rises.iter().fold(far_gap(px, py, reach, &target, 0, &[]), |g, &r| g.min(far_gap(px, py + r, reach, &target, 0, &[])));
+            // As `SortedRises` keeps them: ascending, no rise among them, each once.
+            let mut sorted: Vec<f32> = core::iter::once(0.0).chain(rises.iter().copied()).collect();
+            sorted.sort_by(f32::total_cmp);
+            sorted.dedup_by(|a, b| a.to_bits() == b.to_bits());
+            let least = wide_least(px, py, reach, &target, 0, &[], &sorted);
+            assert_eq!(least.to_bits(), fold.to_bits(), "round {round}: {least} against the fold's {fold} (px {px} py {py} rises {rises:?})");
+            cases += 1;
+            nearer += (fold < far_gap(px, py, reach, &target, 0, &[])) as u32;
+        }
+        // The rises mattered in a good share of them: the test isn't only partners level with the capsule.
+        assert!(nearer > cases / 10, "{nearer} of {cases}");
+    }
+
     #[test]
     fn an_early_attack_cuts_the_rise_as_on_the_switch() {
         // Zelda on 13.0.5 with her forward air showing on airborne frame 2, then 3: heights on airborne frames 3 to 7.
@@ -3524,6 +4190,366 @@ mod tests {
 
     fn at(path: &[(f32, f32)], lands: Option<usize>) -> Target<'_> {
         Target { path, lands, you_x: -1000.0, stun: &[], percent: 40.0, weight: 98.0, gravity: 0.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0, jostle: &[] }
+    }
+
+    /// The share is one cache for the whole process, and the tests run on parallel threads: a test's share ending (or a new one
+    /// beginning) clears the other's cache mid-run. Its plans stay right (a plan without the cache builds its own arcs), but the
+    /// counts of arcs taken don't (2026-11-28: `no_kit_field_gets_past_the_share` saw none taken). The tests that begin a share
+    /// take turns.
+    fn share_test_turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Plans made while an `ArcShare` lasts are the plans made without one, bit for bit (TAIGA-1-US-21): partners standing and
+    /// walking, facing either way, each against nine flights as a search plans every DI's, on the Training stage and on
+    /// Battlefield's floors (arcs landing on platforms), every move step. Most of the arcs come from the share.
+    #[test]
+    fn plans_sharing_arcs_are_the_plans_without() {
+        let _turn = share_test_turn();
+        let floors: &[(f32, f32, f32)] = &[(0.0, -70.0, 70.0), (27.2, -46.4, -17.6), (27.2, 17.6, 46.4), (54.4, -14.4, 14.4)];
+        let kits = [kit(), Kit { floors, ..kit() }];
+        let mut cases = Vec::new();
+        for k in 0..kits.len() {
+            for start in 0..5 {
+                let x = -24.0 + 12.0 * start as f32;
+                for partner in [Partner::Standing { x, y: 0.0 }, Partner::Moving { x, y: 0.0, vx: 0.9, turning: false, run_room: 40.0 }] {
+                    for lr in [-1.0f32, 1.0] {
+                        for di in 0..9 {
+                            let (angle, speed) = ((40.0 + 5.0 * di as f32).to_radians(), 1.6 + 0.1 * (di % 4) as f32);
+                            let (x0, y0) = (x + 14.0 * lr, 12.0);
+                            let path: Vec<(f32, f32)> = (0..70)
+                                .map(|i| {
+                                    let t = i as f32;
+                                    (x0 + lr * speed * angle.cos() * t, y0 + speed * angle.sin() * t - 0.03 * t * t)
+                                })
+                                .collect();
+                            cases.push((k, partner, lr, path));
+                        }
+                    }
+                }
+            }
+        }
+        // Each flight planned for two moves, as a search plans each of the row's moves: their reach maps come from one shared map.
+        let moves = [FAIR_LATE, BAIR_LATE];
+        let run = |kits: &[Kit], share: bool| -> (Vec<String>, [u32; 4]) {
+            let mut stats = [0u32; 4];
+            let mut out = Vec::new();
+            // One share per partner start and facing, its nine flights in it: a search's.
+            for group in cases.chunks(9) {
+                let s = share.then(ArcShare::begin);
+                for attack in moves {
+                    for (k, partner, lr, path) in group {
+                        let kit = Kit { attack, ..kits[*k] };
+                        out.push(format!("{:?}", plan_steps(&kit, *partner, *lr, &at(path, None), 1, &PLAIN_STEPS, &mut Cost::default())));
+                    }
+                }
+                if let Some(s) = s {
+                    for (t, v) in stats.iter_mut().zip(s.stats()) {
+                        *t += v;
+                    }
+                }
+            }
+            (out, stats)
+        };
+        let (alone, _) = run(&kits, false);
+        let (shared, [taken, built, maps_taken, maps_made]) = run(&kits, true);
+        println!("{taken} arcs taken from the share, {built} built; {maps_taken} reach maps taken, {maps_made} made");
+        for (i, (a, b)) in alone.iter().zip(&shared).enumerate() {
+            assert_eq!(a, b, "case {i}");
+        }
+        assert!(alone.iter().filter(|p| p.contains("miss: None")).count() > 20, "too few plans reach to tell");
+        assert!(taken > built, "{taken} arcs taken from the share, {built} built");
+        assert!(maps_taken > maps_made / 2, "{maps_taken} reach maps taken, {maps_made} made");
+    }
+
+    /// The reach map as it was before TAIGA-1-US-21 (every rise folded for targets without shapes; `far_gap` and `gap` with their
+    /// steps written out): what `reach_map` and the shared maps (`reach_raw`, `finish_reach`) must give bit for bit.
+    fn reach_map_before(kit: &Kit, boxes: &Boxes, path: &[(f32, f32)], path_from: u32, path_offset: u32, target: &Target,
+                        bounds: &[Option<Bound>], sorted: &SortedRises, out: &mut Vec<f32>) {
+        let far_gap_before = |px: f32, py: f32, reach: f32, ti: usize| -> f32 {
+            let (tx, ty) = target.path[ti];
+            match (target.shapes.get(ti), bounds.get(ti).copied().flatten()) {
+                (Some(Some(shape)), _) if shape.is_empty() => f32::MAX,
+                (Some(Some(_)), Some((cx, cy, r))) => ((px - tx - cx).powi(2) + (py - ty - cy).powi(2)).sqrt() - r - reach - target.grow.max(0.0),
+                _ => {
+                    let hurt = &target.hurt;
+                    let wide = Hurt {
+                        low: hurt.low.min(HURT_ENVELOPE.low),
+                        high: hurt.high.max(HURT_ENVELOPE.high),
+                        radius: hurt.radius.max(HURT_ENVELOPE.radius) + target.grow.max(0.0),
+                    };
+                    let (hz, radius) = (0.0f32, reach);
+                    let nearest = py.clamp(ty + wide.low, ty + wide.high);
+                    let (dx, dy) = (px - tx, py - nearest);
+                    (dx * dx + dy * dy + hz * hz).sqrt() - (radius + wide.radius)
+                }
+            }
+        };
+        out.clear();
+        let root_reach = kit.attack.root_reach();
+        let rises = rises(kit);
+        let sorted = sorted.of(kit);
+        for n in path_from..=kit.hop.len() as u32 {
+            let ti = (path_offset + (n - path_from)) as usize - 1;
+            if ti >= target.path.len() || target.lands.map_or(false, |l| ti + LAND_MARGIN >= l) {
+                out.push(f32::NAN);
+                continue;
+            }
+            let (px, py) = path[(n - path_from) as usize];
+            let far = match (target.shapes.get(ti), bounds.get(ti).copied().flatten()) {
+                (Some(Some(shape)), Some((_, cy, _))) if !shape.is_empty() => {
+                    let ty = target.path[ti].1;
+                    let r = nearest_rise(sorted, |r| py + r - ty - cy);
+                    far_gap_before(px, py + r, boxes.reach, ti)
+                }
+                _ => {
+                    let far = far_gap_before(px, py, boxes.reach, ti);
+                    rises.iter().fold(far, |g, &r| g.min(far_gap_before(px, py + r, boxes.reach, ti)))
+                }
+            };
+            out.push(far - root_reach);
+        }
+    }
+
+    /// No kit number gets past the share's keys (TAIGA-1-US-21): for each of `Kit`'s fields, a kit with only it changed plans
+    /// the same cases right after the unchanged kit in one `ArcShare` (so every arc and reach map it could take is there), and the
+    /// plans are the ones it makes alone. A field the arcs or maps read but the keys don't would give it the other kit's arcs.
+    /// The cases: standing, walking and turning, running, and in the air with a double jump to come, facing either way, on
+    /// Battlefield's platforms, against flights with and without shapes and jostle boxes, every move step (slingshot on).
+    #[test]
+    fn no_kit_field_gets_past_the_share() {
+        let _turn = share_test_turn();
+        static FALCON_RISE: [f32; 8] = [0.0, 2.328, 3.104, 3.104, 3.1, 3.09, 3.06, 3.0];
+        static ALONG: [f32; 5] = [0.3, 0.8, 1.2, 1.4, 1.5];
+        static UP: [f32; 5] = [0.5, 1.4, 2.2, 2.6, 2.7];
+        static ROOT: [f32; 5] = [0.0, 0.4, 0.9, 1.1, 1.0];
+        static FLOORS: [(f32, f32, f32); 4] = [(0.0, -70.0, 70.0), (27.2, -46.4, -17.6), (27.2, 17.6, 46.4), (54.4, -14.4, 14.4)];
+        static JOSTLE_BOX: [[f32; 4]; 1] = [[-3.0, 3.0, 0.0, 12.0]];
+        let mut long_hop = Vec::new();
+        extend_fall(&ZELDA_FULL_HOP, ZELDA_KIT.gravity, ZELDA_KIT.fall_cap, 30.0, &mut long_hop);
+        let long_hop: &'static [f32] = Box::leak(long_hop.into_boxed_slice());
+        let other_hop: &'static [f32] = Box::leak(long_hop.iter().map(|h| h * 0.97 + 0.1).collect::<Vec<_>>().into_boxed_slice());
+        let other_short: &'static [f32] = Box::leak(ZELDA_SHORT_HOP.iter().map(|h| h * 1.03).collect::<Vec<_>>().into_boxed_slice());
+        let anim = DoubleAnim { up: [&UP, &UP[..3]], along: [&ALONG, &ALONG[..3]], lift: false, air_vy: 0.0, root: [&ROOT, &ROOT[..4]] };
+        let jostle = Jostle { jump: &JOSTLE_BOX, fall: &JOSTLE_BOX, double: &JOSTLE_BOX, attack: &JOSTLE_BOX, jump_from: 0.0, speed_now: 0.2, way_now: 1.0, double_on: 0 };
+        let base = Kit {
+            floors: &FLOORS,
+            hop: long_hop,
+            aerial_rise: &FALCON_RISE,
+            double_anim: anim,
+            jostle,
+            sling_room: 30.0,
+            sling_min_run: 3,
+            run_turn_brake: 0.2,
+            run_turn_speed: 0.8,
+            dive_speed: 2.8,
+            fast_fall: FastFall::Auto,
+            ..kit()
+        };
+        let f = |v: f32| v * 1.07 + 0.01;
+        let shift = |s: &'static [f32]| -> &'static [f32] { Box::leak(s.iter().map(|v| f(*v)).collect::<Vec<_>>().into_boxed_slice()) };
+        let variants: Vec<(&str, Kit)> = vec![
+            ("floors", Kit { floors: &FLOORS[..1], ..base }),
+            ("jump_squat", Kit { jump_squat: base.jump_squat + 1, ..base }),
+            ("hop", Kit { hop: other_hop, ..base }),
+            ("short_hop", Kit { short_hop: other_short, ..base }),
+            ("double_rise", Kit { double_rise: f(base.double_rise), ..base }),
+            ("air_gravity", Kit { air_gravity: f(base.air_gravity), ..base }),
+            ("double_speed", Kit { double_speed: f(base.double_speed), ..base }),
+            ("double_accel", Kit { double_accel: f(base.double_accel), ..base }),
+            ("double_after_full", Kit { double_after_full: base.double_after_full + 1, ..base }),
+            ("double_after_short", Kit { double_after_short: base.double_after_short + 1, ..base }),
+            ("allow", Kit { allow: Jumps::Short, ..base }),
+            ("attack", Kit { attack: BAIR_LATE, ..base }),
+            ("jostle", Kit { jostle: Jostle { speed_now: 0.0, way_now: -1.0, ..jostle }, ..base }),
+            ("drift.accel", Kit { drift: Drift { accel: f(base.drift.accel), ..base.drift }, ..base }),
+            ("drift.max", Kit { drift: Drift { max: f(base.drift.max), ..base.drift }, ..base }),
+            ("drift.brake", Kit { drift: Drift { brake: f(base.drift.brake), ..base.drift }, ..base }),
+            ("cut_rise", Kit { cut_rise: &[], ..base }),
+            ("gravity", Kit { gravity: f(base.gravity), ..base }),
+            ("fall_cap", Kit { fall_cap: f(base.fall_cap), ..base }),
+            ("sling_room", Kit { sling_room: 45.0, ..base }),
+            ("run_turn_brake", Kit { run_turn_brake: 0.35, ..base }),
+            ("run_turn_speed", Kit { run_turn_speed: 0.6, ..base }),
+            ("sling_min_run", Kit { sling_min_run: 5, ..base }),
+            ("first_attack", Kit { first_attack: base.first_attack + 2, ..base }),
+            ("short_first_attack", Kit { short_first_attack: base.short_first_attack + 2, ..base }),
+            ("ground_brake", Kit { ground_brake: f(base.ground_brake), ..base }),
+            ("jump_keeps", Kit { jump_keeps: f(base.jump_keeps) * 0.9, ..base }),
+            ("turn_brake", Kit { turn_brake: f(base.turn_brake), ..base }),
+            ("dash_speed", Kit { dash_speed: f(base.dash_speed), ..base }),
+            ("dash_holds", Kit { dash_holds: base.dash_holds + 2, ..base }),
+            ("run_speed", Kit { run_speed: f(base.run_speed), ..base }),
+            ("run_accel", Kit { run_accel: f(base.run_accel), ..base }),
+            ("turn_dash_lag", Kit { turn_dash_lag: base.turn_dash_lag + 1, ..base }),
+            ("dash_run", Kit { dash_run: base.dash_run + 2, ..base }),
+            ("turn_dash_run", Kit { turn_dash_run: base.turn_dash_run + 2, ..base }),
+            ("dash_len", Kit { dash_len: base.dash_len + 2, ..base }),
+            ("turn_dash_len", Kit { turn_dash_len: base.turn_dash_len + 2, ..base }),
+            ("turn_len", Kit { turn_len: base.turn_len + 2, ..base }),
+            ("lead_dashes", Kit { lead_dashes: !base.lead_dashes, ..base }),
+            ("run_accel_stick", Kit { run_accel_stick: f(base.run_accel_stick), ..base }),
+            ("dash_brake", Kit { dash_brake: f(base.dash_brake), ..base }),
+            ("dash_brake_from", Kit { dash_brake_from: base.dash_brake_from + 3, ..base }),
+            ("run_start", Kit { run_start: shift(&[1.2, 1.5, 1.7]), ..base }),
+            ("run_hold", Kit { run_hold: f(base.run_hold) + 0.2, ..base }),
+            ("run_lerp", Kit { run_lerp: 0.3, ..base }),
+            ("turn_run", Kit { turn_run: shift(&[1.5, 1.0, 0.5, 0.1]), ..base }),
+            ("turn_run_f", Kit { turn_run_f: shift(&[1.5, 1.0, 0.5, 0.1]), ..base }),
+            ("walk", Kit { walk: shift(&[0.6, 0.9, 1.1, 1.2]), ..base }),
+            ("dive_speed", Kit { dive_speed: f(base.dive_speed), ..base }),
+            ("fast_fall", Kit { fast_fall: FastFall::Only, ..base }),
+            ("aerial_rise", Kit { aerial_rise: &FALCON_RISE[..5], ..base }),
+            ("double_anim.up", Kit { double_anim: DoubleAnim { up: [&UP[..4], &UP[..3]], ..anim }, ..base }),
+            ("double_anim.along", Kit { double_anim: DoubleAnim { along: [&ALONG[..4], &ALONG[..3]], ..anim }, ..base }),
+            ("double_anim.lift", Kit { double_anim: DoubleAnim { lift: true, ..anim }, ..base }),
+            ("double_anim.air_vy", Kit { double_anim: DoubleAnim { air_vy: 1.5, ..anim }, ..base }),
+            ("double_anim.root", Kit { double_anim: DoubleAnim { root: [&ROOT[..3], &ROOT[..4]], ..anim }, ..base }),
+            ("double_shown", Kit { double_shown: 6, ..base }),
+            ("double_back", Kit { double_back: !base.double_back, ..base }),
+            ("depth_turns", Kit { depth_turns: !base.depth_turns, ..base }),
+        ];
+        let partners = [
+            Partner::Standing { x: 0.0, y: 0.0 },
+            Partner::Standing { x: 30.0, y: 27.2 },
+            Partner::Moving { x: -5.0, y: 0.0, vx: 0.8, turning: true, run_room: 40.0 },
+            Partner::Running { x: 4.0, y: 0.0, t: 6, run_room: 50.0 },
+            Partner::Airborne { x: 3.0, vx: 0.5, airborne: 5, base_y: 0.0, stick_now: 1, attacking_since: None, double_from: 4, double_near: 0 },
+        ];
+        let shapes: Vec<Option<Vec<Capsule>>> = (0..90)
+            .map(|i| (i % 6 != 0).then(|| vec![Capsule { ax: -1.0, ay: 2.0, bx: 1.0, by: 9.0, r: 2.5, az: 0.0, bz: 0.3 }]))
+            .collect();
+        let boxes: Vec<Option<[f32; 4]>> = (0..90).map(|i| (i % 5 != 2).then_some([-3.0, 3.0, 0.0, 11.0])).collect();
+        let flight = |x0: f32, y0: f32, vx: f32, vy: f32| -> Vec<(f32, f32)> {
+            (0..90).map(|i| (x0 + vx * i as f32, y0 + vy * i as f32 - 0.045 * (i * i) as f32)).collect()
+        };
+        let paths = [flight(14.0, 10.0, 0.9, 2.4), flight(-12.0, 25.0, -0.7, 1.8), flight(20.0, 4.0, 1.4, 2.9)];
+        let run = |k: &Kit| -> Vec<String> {
+            let mut out = Vec::new();
+            for &p in &partners {
+                for lr in [1.0f32, -1.0] {
+                    for (i, path) in paths.iter().enumerate() {
+                        let t = Target {
+                            shapes: if i == 1 { &shapes } else { &[] },
+                            jostle: if i != 0 { &boxes } else { &[] },
+                            stun: &[],
+                            ..at(path, None)
+                        };
+                        out.push(format!("{:?}", plan_steps(k, p, lr, &t, 1, &PLAIN_STEPS, &mut Cost::default())));
+                    }
+                }
+            }
+            out
+        };
+        let base_plans = run(&base);
+        let mut changed = 0;
+        for (name, v) in &variants {
+            let alone = run(v);
+            let share = ArcShare::begin();
+            let primed = run(&base);
+            let shared = run(v);
+            let [taken, ..] = share.stats();
+            drop(share);
+            assert_eq!(primed, base_plans, "{name}: the unchanged kit's plans in the share");
+            assert_eq!(shared, alone, "{name}: planned after the unchanged kit in one share, its plans aren't its own");
+            assert!(taken > 0, "{name}: nothing taken from the share");
+            changed += (alone != base_plans) as u32;
+        }
+        // Most changes move the plans, so a field the keys missed would show.
+        assert!(changed as usize > variants.len() / 2, "{changed} of {} changes moved a plan", variants.len());
+        println!("{changed} of {} field changes moved a plan; every kit's plans the same shared and alone", variants.len());
+    }
+
+    /// `reach_map`, and a map made once without the move's numbers then finished for each move (`reach_raw`, `finish_reach`), give
+    /// the map as it was before, bit for bit (TAIGA-1-US-21): Captain Falcon's 37 rises, Link's, none; flights with no shapes,
+    /// shapes (the circle around them), empty shapes, a mix; landing, grown and shrunk hurtboxes; moves reaching from none to far,
+    /// with and without a root that moves them.
+    #[test]
+    fn reach_maps_made_once_are_the_maps_as_before() {
+        let falcon: &[f32] = &[
+            0.0, 2.328, 3.104, 3.104, 3.103, 3.101, 3.098, 3.093, 3.085, 3.075, 3.061, 3.038, 3.004, 2.958, 2.901, 2.833, 2.755, 2.667,
+            2.569, 2.463, 2.347, 2.224, 2.092, 1.953, 1.808, 1.655, 1.497, 1.324, 1.134, 0.936, 0.737, 0.547, 0.372, 0.222, 0.104, 0.027,
+            0.0,
+        ];
+        let link: &[f32] = &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.452, 1.196, 1.64, 1.828, 1.8, 1.628, 1.38, 1.086, 0.777, 0.483];
+        let root_up: &[f32] = &[0.0, 0.8, 1.6, 2.1];
+        let root_along: &[f32] = &[0.3, 0.9, 1.2, 1.0];
+        let mut s = 0x6a09_e667u32;
+        let mut rnd = move |lo: f32, hi: f32| {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            lo + (hi - lo) * (s >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let (mut maps, mut frames, mut raw_skipped) = (0u32, 0u32, 0u32);
+        let (mut raw, mut a, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for round in 0..3000 {
+            let rises: &[f32] = [falcon, link, &[][..]][round % 3];
+            let attack = if round % 4 == 0 { Move { root_up, root_along, ..FAIR_LATE } } else { [FAIR_LATE, BAIR_LATE, NAIR, UAIR][round % 4] };
+            let k = Kit { aerial_rise: rises, attack, ..kit() };
+            let mut boxes = Boxes::new(&k);
+            let sorted = SortedRises::new(&k);
+            let path_from = 1 + (round as u32 % 4);
+            let path_offset = 1 + (round as u32 * 7 % 23);
+            let (x0, y0, vx) = (rnd(-40.0, 40.0), rnd(-5.0, 30.0), rnd(-1.2, 1.2));
+            let path: Vec<(f32, f32)> =
+                (path_from..=k.hop.len() as u32).map(|n| (x0 + vx * n as f32, y0 + k.hop[n as usize - 1])).collect();
+            let len = (rnd(10.0, 90.0)) as usize;
+            let (tx0, ty0, tvx, tvy) = (x0 + rnd(-25.0, 25.0), y0 + rnd(-15.0, 35.0), rnd(-2.0, 2.0), rnd(-1.0, 2.5));
+            let tpath: Vec<(f32, f32)> = (0..len).map(|i| (tx0 + tvx * i as f32, ty0 + tvy * i as f32 - 0.04 * (i * i) as f32)).collect();
+            let shapes: Vec<Option<Vec<Capsule>>> = match round % 5 {
+                0 | 1 => Vec::new(),
+                _ => (0..len - (round % 3))
+                    .map(|i| match (round + i) % 7 {
+                        0 => None,
+                        1 => Some(Vec::new()),
+                        _ => Some(
+                            (0..1 + (i % 4))
+                                .map(|_| {
+                                    let (ax, ay) = (rnd(-4.0, 4.0), rnd(0.0, 14.0));
+                                    Capsule { ax, ay, bx: ax + rnd(-3.0, 3.0), by: ay + rnd(-3.0, 3.0), r: rnd(0.5, 3.0), az: 0.0, bz: 0.0 }
+                                })
+                                .collect(),
+                        ),
+                    })
+                    .collect(),
+            };
+            let bounds: Vec<Option<Bound>> = shapes.iter().map(|s| s.as_deref().map(bound)).collect();
+            let target = Target {
+                path: &tpath,
+                lands: if round % 3 == 0 { Some((rnd(5.0, len as f32 + 5.0)) as usize) } else { None },
+                you_x: 0.0,
+                stun: &[],
+                percent: 0.0,
+                weight: 100.0,
+                gravity: 0.1,
+                shapes: &shapes,
+                hurt: Hurt { low: rnd(-3.0, 3.0), high: rnd(4.0, 18.0), radius: rnd(1.0, 8.0) },
+                grow: [0.0, rnd(-0.6, 1.2)][round % 2],
+                jostle: &[],
+            };
+            let kinds = target_kinds(&target, &bounds);
+            let made = reach_raw(&k, &path, path_from, path_offset, &target, &bounds, sorted.of(&k), &kinds, &mut raw);
+            // Each map for several reaches, from one raw map.
+            for reach in [boxes.reach, 0.0, rnd(0.0, 30.0)] {
+                boxes.reach = reach;
+                reach_map_before(&k, &boxes, &path, path_from, path_offset, &target, &bounds, &sorted, &mut a);
+                reach_map(&k, &boxes, &path, path_from, path_offset, &target, &bounds, &sorted, &mut b);
+                let bits = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+                assert_eq!(bits(&a), bits(&b), "round {round}, reach {reach}: reach_map");
+                if made {
+                    finish_reach(&raw, &kinds, path_offset, reach, k.attack.root_reach(), &target, &mut c);
+                    assert_eq!(bits(&a), bits(&c), "round {round}, reach {reach}: the shared map");
+                } else {
+                    raw_skipped += 1;
+                }
+                maps += 1;
+                frames += a.iter().filter(|g| !g.is_nan()).count() as u32;
+            }
+        }
+        assert!(frames > maps * 5, "{frames} frames in {maps} maps");
+        assert!(raw_skipped == 0, "{raw_skipped} maps not made once");
     }
 
     #[test]

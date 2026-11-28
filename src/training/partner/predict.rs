@@ -10,6 +10,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
+use smash::phx::Hash40;
+use training_mod_partner::knockback::{launch_motion_frames, launch_motion_rate};
 use training_mod_partner::predict::{predict, Contact, JostleParts, Launch, Point};
 
 use crate::training::frame_counter;
@@ -64,6 +66,28 @@ unsafe fn jostle_parts(jostle: *const u8, total_x: f32, total_y: f32) -> Option<
     })
 }
 
+/// The jostle energy's parts as its object holds them, whatever its speed reads: during the hitlag it reads 0 while the parts it
+/// will move the target with from the first frame out of it are already there (the two-calculation return, TAIGA-1-US-21; with them
+/// the flight predicted in the hitlag matched the launch-final one to 0.0026 over 138 logged reps). None if its brakes aren't brakes.
+pub unsafe fn held_jostle(boma: &mut BattleObjectModuleAccessor) -> Option<JostleParts> {
+    let jostle = KineticModule::get_energy(boma, *FIGHTER_KINETIC_ENERGY_ID_JOSTLE) as *const u8;
+    if jostle.is_null() {
+        return None;
+    }
+    let (nb, pb) = (read_f32(jostle, JOSTLE_NORMAL_BRAKE), read_f32(jostle, JOSTLE_PUSHED_BRAKE));
+    if !(0.0..1.0).contains(&nb) || !(0.0..1.0).contains(&pb) {
+        return None;
+    }
+    Some(JostleParts {
+        normal_x: read_f32(jostle, JOSTLE_NORMAL),
+        normal_y: read_f32(jostle, JOSTLE_NORMAL + 4),
+        normal_brake: nb,
+        pushed_x: read_f32(jostle, JOSTLE_PUSHED),
+        pushed_y: read_f32(jostle, JOSTLE_PUSHED + 4),
+        pushed_brake: pb,
+    })
+}
+
 static LAST_FRAME: [AtomicU32; NUM_ENTRIES] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 static WAS_LAUNCHED: [AtomicBool; NUM_ENTRIES] =
     [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
@@ -112,6 +136,67 @@ pub unsafe fn read_launch(boma: &mut BattleObjectModuleAccessor) -> Launch {
         jostle_y,
         jostle_parts: jostle_parts(jostle as *const u8, jostle_x, jostle_y),
     }
+}
+
+/// The animation a target in hitlag will play from the hitlag's end, and how (TAIGA-1-US-21). Its hurtboxes on the flight come from
+/// this animation, not the one it holds through the hitlag (a grounded `damage_n_3` or the like, then `wall_damage` in the air).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaunchMotion {
+    pub motion: u64,
+    /// The animation's frame on the hitlag's last frame, when the game switches to it.
+    pub start: f32,
+    pub rate: f32,
+    /// The facing it flies with.
+    pub lr: f32,
+}
+
+/// `FIGHTER_STATUS_DAMAGE_WORK_INT_MOTION_KIND` holds it as a 64-bit work value (the const-table slot read from a running 13.0.5).
+const DAMAGE_MOTION_KIND: i32 = 0x1100000F;
+/// The status float `leave_stop` turns the target to when it isn't 0 (`lr x it < 0` is what picks `wall_damage`).
+const DAMAGE_LR: i32 = 0x1000006;
+/// The flag `leave_stop` passes to `calc_damage_motion_rate` for another, fixed rate (skyline-smash names 0x20000087 TO_PIERCE).
+const DAMAGE_RATE_FIXED: i32 = 0x20000087;
+/// With it, a `damage_fly_roll` choice plays as `damage_fly_n` (skyline-smash names 0x2000009B FINISH_CAMERA_TARGET).
+const DAMAGE_ROLL_AS_N: i32 = 0x2000009B;
+
+/// In a launched target's hitlag: the animation the game switches it to on the hitlag's last frame, as 13.0.5 lua2cpp_common's
+/// `FighterStatusUniqProcessDamage_leave_stop` does it. The animation was chosen when the hit landed
+/// (`sub_ftStatusUniqProcessDamageFly_getMotionKind`: `damage_fly_top` in a launch-angle range, `wall_damage` when the target faces
+/// against the launch, else `damage_fly_lw`/`_n`/`_hi` by the hit's height) and kept as a work value. It starts on
+/// `common.wall_damage_start_frame` (one less for an animation that starts on frame 1) for `wall_damage`, else on 0; its rate is
+/// `knockback::launch_motion_rate`. It keeps the facing for `wall_damage` and otherwise turns to the stored one. None: no stored
+/// animation (it keeps the one it holds), a status this doesn't cover (only the air damage statuses take this rate: `DAMAGE_AIR`,
+/// `DAMAGE_FLY`, `DAMAGE_FLY_METEOR`), or the fixed-rate flag. Checked on logs: start 3.0 on all 1,477 logged `wall_damage` launches,
+/// the rate on every distinct hitstun and speed-up case (`training_mod_partner::knockback` tests).
+pub unsafe fn launch_motion(boma: &mut BattleObjectModuleAccessor, on_hit: &Launch) -> Option<LaunchMotion> {
+    let status = StatusModule::status_kind(boma);
+    if ![*FIGHTER_STATUS_KIND_DAMAGE_AIR, *FIGHTER_STATUS_KIND_DAMAGE_FLY, *FIGHTER_STATUS_KIND_DAMAGE_FLY_METEOR].contains(&status) {
+        return None;
+    }
+    let mut motion = WorkModule::get_int64(boma, DAMAGE_MOTION_KIND);
+    if motion == 0 || motion == hash40("invalid") || WorkModule::is_flag(boma, DAMAGE_RATE_FIXED) {
+        return None;
+    }
+    if motion == hash40("damage_fly_roll") && WorkModule::is_flag(boma, DAMAGE_ROLL_AS_N) {
+        motion = hash40("damage_fly_n");
+    }
+    let hash = Hash40::new_raw(motion);
+    let wall = motion == hash40("wall_damage");
+    let mut start = 0.0;
+    if wall {
+        start = WorkModule::get_param_float(boma, hash40("common"), hash40("wall_damage_start_frame"));
+        if MotionModule::is_flag_start_1_frame_from_motion_kind(boma, hash) {
+            start -= 1.0;
+        }
+    }
+    let cancel = FighterMotionModuleImpl::get_cancel_frame(boma, hash, true);
+    let length = if 0.0 < cancel { cancel } else { MotionModule::end_frame_from_hash(boma, hash) };
+    let speed_up = WorkModule::is_flag(boma, *FIGHTER_INSTANCE_WORK_ID_FLAG_DAMAGE_SPEED_UP);
+    let frames = launch_motion_frames(on_hit.hitstun_left, on_hit.hitstun, on_hit.speed_up_max, speed_up);
+    let rate = launch_motion_rate(length, frames, start, WorkModule::get_param_float(boma, hash40("common"), hash40("damage_motion_rate")));
+    let stored = WorkModule::get_float(boma, DAMAGE_LR);
+    let lr = if !wall && stored != 0.0 { stored.signum() } else { PostureModule::lr(boma) };
+    Some(LaunchMotion { motion, start, rate, lr })
 }
 
 /// Whether moving between two points meets the stage: the game's own ground ray, floor if the surface faces up. Its vectors are

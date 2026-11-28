@@ -267,6 +267,31 @@ pub unsafe fn ahead_from(boma: &mut BattleObjectModuleAccessor, ahead: usize, ho
     Source::Memory
 }
 
+/// `ahead` for an animation the fighter isn't playing yet, from its hurtbox file only: `motion` on frames `frame + rate * k`
+/// (k = 1..=`ahead`), facing `lr`. For a target in hitlag, whose flight plays another animation than the one it holds
+/// (`predict::launch_motion`, TAIGA-1-US-21): with `frame` its frame on the launch's final frame, these line up with what `ahead`
+/// reads there. False (and nothing filled in) without a file that has the animation.
+pub unsafe fn ahead_in(boma: &mut BattleObjectModuleAccessor, motion: u64, frame: f32, rate: f32, lr: f32, ahead: usize,
+                       frames: &mut Vec<Option<Vec<Capsule>>>, jostle: &mut Vec<Option<[f32; 4]>>) -> bool {
+    frames.clear();
+    jostle.clear();
+    let kind = app::utility::get_kind(boma);
+    let end = MotionModule::end_frame_from_hash(boma, smash::phx::Hash40::new_raw(motion));
+    let Ok(mut files) = FILES.lock() else { return false };
+    let file = files.entry(kind).or_insert_with(|| file_for(kind));
+    let Some(file) = file.as_ref().filter(|f| f.animation(motion).is_some()) else { return false };
+    let size = PostureModule::scale(boma);
+    let off = unhittable(boma, file);
+    for k in 1..=ahead {
+        let later = frame + rate * k as f32;
+        let (mut caps, mut box_) = (Vec::new(), None);
+        let known = later <= end && file.pose(motion, later, lr, size, &mut caps, Some(&mut box_), off);
+        frames.push(known.then_some(caps));
+        jostle.push(box_);
+    }
+    true
+}
+
 /// Bit 0 of a hurtbox shape's mask (its word at +0xc): whether attacks are tested against it. The game's hit test (13.0.5
 /// `FUN_71003e65d0`) passes a pair only if each shape's category meets the other's mask in every field (`FUN_710051d6b0`); every
 /// attack's category has just bit 0 in the lowest field (`FUN_71003dc180`), so a hurtbox whose mask lacks bit 0 is never hit.
