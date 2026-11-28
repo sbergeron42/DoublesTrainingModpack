@@ -500,6 +500,9 @@ impl AirPhys {
     }
 }
 
+/// Dealt over a box's damage in Training's doubles (the 1.05 the box reps read: Mario's air up special's 5% hold dealt 5.25).
+pub const HOLD_DEALT: f32 = 1.05;
+
 /// A box that holds the target (`Move::holds`), by its frame and id, with what its launch needs besides the box: its fixed
 /// knockback (0 for none), angle and send mode.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -527,9 +530,17 @@ impl Move<'_> {
     }
 
     /// The damage a hold deals and isn't the hit: below the wanted range, from a move that has holds. The mod waits past it for
-    /// the last hit (`returns.rs`).
+    /// the last hit (`returns.rs`). Or above it, when it is one of the holds' own damage (TAIGA-1-US-31: Mario's air up special
+    /// opens with a 5% fixed-knockback hold before its 3% launch, 5.25 dealt in 14 of 14 box reps).
     pub fn holds_with(&self, dealt: f32) -> bool {
-        !self.holds.is_empty() && dealt < self.wanted_from
+        if self.holds.is_empty() {
+            return false;
+        }
+        dealt < self.wanted_from
+            || (dealt >= self.wanted_below
+                && self.holds.iter().any(|h| {
+                    self.boxes.iter().any(|b| b.frame == h.frame && b.id == h.id && b.damage > 0.0 && (dealt / b.damage - HOLD_DEALT).abs() < 0.2)
+                }))
     }
 
     /// How far along its facing and how much higher its root has moved the partner `k` frames after the aerial showed.

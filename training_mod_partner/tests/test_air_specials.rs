@@ -30,6 +30,20 @@ fn air_kits_load() {
 }
 
 #[test]
+fn a_hold_stronger_than_the_wanted_hit_is_still_a_hold() {
+    use training_mod_partner::knockback::Lr;
+    use training_mod_partner::plan::{Hitbox, Hold, Move, Sends};
+    // Mario's air up special: a 5% fixed-knockback hold (frame 3), 0.6% holds (frame 7), its 3% launch (frame 17), wanted 1.8-4.
+    let b = |frame, damage| Hitbox { frame, id: 0, forward: 0.0, up: 6.5, radius: 3.0, damage, kbg: 100.0, bkb: 0.0, to: (0.0, 0.0), depth: (0.0, 0.0) };
+    let boxes = [b(3, 5.0), b(7, 0.6), b(17, 3.0)];
+    let holds = [Hold { frame: 3, id: 0, fkb: 160.0, angle: 60, lr: Lr::Forward }, Hold { frame: 7, id: 0, fkb: 180.0, angle: 60, lr: Lr::Forward }];
+    let mv = Move { boxes: &boxes, wanted_from: 1.8, wanted_below: 4.0, sends: Sends::Away, root_up: &[], root_along: &[], holds: &holds, chosen: &[], through: false, then_clear: false, phys: None, flips: [&[], &[]], depth_flips: false };
+    assert!(mv.holds_with(5.25) && mv.holds_with(0.63));
+    assert!(!mv.holds_with(3.15), "the launch is the hit");
+    assert!(!mv.holds_with(8.0), "a stronger box that isn't a hold is a wrong hitbox");
+}
+
+#[test]
 fn an_air_special_that_keeps_the_jump_moves_as_the_jump() {
     // Mario's air Fireball (capture sp10): it keeps his jump, gravity 0.087, fall cap 1.5. From 1.03 up its 10th frame is 5.51 up
     // (captured 5.56); falling at the cap it drops 1.5 a frame.
