@@ -370,6 +370,9 @@ fn replay_picked(pi: &str, fk: &'static FighterKit, f: &Flight, mut choice: Opti
         })
         .collect();
     let shift = (now.saturating_sub(lf) as usize).min(f.path.len());
+    // `STRIP=1`: the flight without its hurtbox shapes and jostle boxes, as the searches before the hit plan (TAIGA-1-US-21: a
+    // bench for them; its plans aren't the logged ones).
+    let strip = std::env::var("STRIP").is_ok();
     let target = Target {
         path: &f.path[shift..],
         lands: f.lands.map(|l| l.saturating_sub(shift)),
@@ -378,10 +381,10 @@ fn replay_picked(pi: &str, fk: &'static FighterKit, f: &Flight, mut choice: Opti
         percent: f.percent,
         weight: f.weight,
         gravity: f.gravity,
-        shapes: &f.shapes[shift.min(f.shapes.len())..],
+        shapes: if strip { &[] } else { &f.shapes[shift.min(f.shapes.len())..] },
         hurt: DEFAULT_HURT,
         grow: 0.0,
-        jostle: &f.jostle[shift.min(f.jostle.len())..],
+        jostle: if strip { &[] } else { &f.jostle[shift.min(f.jostle.len())..] },
     };
     let other_rest = Kit { jostle: NO_JOSTLE, ..ZELDA_KIT };
     let base = fk.kit(NO_MOVE, &other_rest);
@@ -662,6 +665,16 @@ fn replay_logged_planning_frames() {
     }
     println!("{frames} planning frames replayed in {:.1} s: {same} the same as logged; skipped {skipped:?}", t.elapsed().as_secs_f64());
     print_cost();
+    #[cfg(feature = "probe")]
+    {
+        use training_mod_partner::plan::probe;
+        let p = probe::take();
+        for (i, (name, v)) in probe::SECTIONS.iter().zip(p).enumerate() {
+            // The first five are cycles: each as a share of the whole trials'.
+            let share = if i < 5 { format!(" cycles ({:.1}%)", 100.0 * v as f64 / p[4].max(1) as f64) } else { String::new() };
+            println!("PROBE {name}: {v}{share}");
+        }
+    }
     if two_calc.is_some() {
         tc.report();
     }

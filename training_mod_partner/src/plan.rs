@@ -26,6 +26,36 @@
 
 use crate::knockback::{self, Lr};
 
+/// `probe::now()` with the feature `probe`, else 0 (TAIGA-1-US-21: host benches of the attack trial).
+macro_rules! probe_now {
+    () => {{
+        #[cfg(feature = "probe")]
+        {
+            probe::now()
+        }
+        #[cfg(not(feature = "probe"))]
+        {
+            0u64
+        }
+    }};
+}
+/// Cycles since `t` into slot `i` (feature `probe`; nothing without it).
+macro_rules! probe_since {
+    ($i:expr, $t:expr) => {
+        #[cfg(feature = "probe")]
+        probe::add($i, probe::now().wrapping_sub($t));
+        #[cfg(not(feature = "probe"))]
+        let _ = $t;
+    };
+}
+/// `n` into slot `i` (feature `probe`; nothing without it).
+macro_rules! probe_count {
+    ($i:expr, $n:expr) => {
+        #[cfg(feature = "probe")]
+        probe::add($i, $n as u64);
+    };
+}
+
 /// One hitbox of an attack on one attack frame, as an offset from the attacker (forward along its facing, up).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hitbox {
@@ -2597,6 +2627,12 @@ struct Boxes {
     wanted: Vec<bool>,
     wanted_reach: f32,
     cut_hops: Vec<(u32, Vec<f32>)>,
+    /// `Move::wants` for each box of `frames`, in the same places.
+    wants: Vec<Vec<bool>>,
+    /// For each box of `frames[k]`, where in `frames[k - 1]` the round box with its id is (the first such), for the sweep.
+    prev_round: Vec<Vec<Option<u16>>>,
+    /// The attack frames with boxes out, in order (from 1).
+    active: Vec<u32>,
 }
 
 impl Boxes {
@@ -2612,6 +2648,21 @@ impl Boxes {
         let counts = |b: &Hitbox| kit.attack.wants(b) || kit.attack.unwanted_hold(b).is_some();
         let wanted_reach = kit.attack.boxes.iter().filter(|b| counts(b)).map(far).fold(0.0, f32::max);
         let wanted = frames.iter().map(|f| f.iter().any(|b| counts(b))).collect();
+        // Per box, worked out once a plan, not again for every attack timing (TAIGA-1-US-21): whether the move wants it (`wants`:
+        // a binary search over the chosen boxes), and the same round box on the frame before, which the sweep starts from.
+        let wants = frames.iter().map(|f| f.iter().map(|b| kit.attack.wants(b)).collect()).collect();
+        let prev_round = frames
+            .iter()
+            .enumerate()
+            .map(|(k, f)| {
+                f.iter()
+                    .map(|b| {
+                        let before = if k >= 1 { &frames[k - 1] } else { &frames[0][..0] };
+                        before.iter().position(|p| p.id == b.id && p.to == (0.0, 0.0)).map(|j| j as u16)
+                    })
+                    .collect()
+            })
+            .collect();
         let cut_hops = kit
             .cut_rise
             .iter()
@@ -2625,7 +2676,8 @@ impl Boxes {
                 (a, hop)
             })
             .collect();
-        Boxes { frames, reach, wanted, wanted_reach, cut_hops }
+        let active = (1..frames.len() as u32).filter(|&k| !frames[k as usize].is_empty()).collect();
+        Boxes { frames, reach, wanted, wanted_reach, cut_hops, wants, prev_round, active }
     }
 
     /// The hop's height on each airborne frame with an attack showing on airborne frame `attack_on`. Only the full hop's rise is
@@ -2935,6 +2987,14 @@ fn air_vy_cuts(kit: &Kit, attack_on: u32) -> bool {
 /// offset `path_offset`).
 fn try_attack(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from: u32, path_offset: u32, attack_on: u32,
               target: &Target, bounds: &[Option<Bound>], push: &[Push]) -> Trial {
+    let t_trial = probe_now!();
+    let t = try_attack_in(kit, boxes, lr, path, path_from, path_offset, attack_on, target, bounds, push);
+    probe_since!(4, t_trial);
+    t
+}
+
+fn try_attack_in(kit: &Kit, boxes: &Boxes, lr: f32, path: &[(f32, f32)], path_from: u32, path_offset: u32, attack_on: u32,
+                 target: &Target, bounds: &[Option<Bound>], push: &[Push]) -> Trial {
     // The path has the uncut hop's heights: an early attack changes them.
     let hop = boxes.hop(kit, attack_on);
     let rise = aerial_rise(kit, attack_on);
@@ -2970,6 +3030,8 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
     // The push between the fighters on each attack frame (`Jostle`): carried on from the push coming into the attack, with the
     // attack's own boxes.
     let mut shifts = [0.0f32; PUSH_FRAMES];
+    probe_count!(8, 1);
+    let t_push = probe_now!();
     if let Some(&start) = push.get((attack_on - path_from) as usize) {
         let mut p = start;
         for k in 1..(boxes.frames.len() as u32).min(PUSH_FRAMES as u32) {
@@ -2984,6 +3046,7 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
             p = p.step(b, px, py, lr, target, (path_offset + (n - path_from)) as usize - 1);
         }
     }
+    probe_since!(0, t_push);
     // Past the frames the push is followed through it stays where it got to: an attack can outlast them (Young Link's down air
     // from high up, against Donkey Kong: the index ran to 64 and the mod panicked; box, 2026-11-18).
     let shift_on = |k: u32| shifts[(k as usize).min(PUSH_FRAMES - 1)];
@@ -3001,11 +3064,12 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
     // from between). SSBU Reversing Agent memory/docs: found on Switch 1, 2026-11-14 (a meteor-run hit 0.89 "away"); left out of the
     // planner until 2026-11-23, when Toon Link's down tilt (PC lane dpA/dpB) hit 8 reps the boxes' own spots stayed 0.02 to 0.66 clear
     // of: with the sweep the logged boxes and the hurt files agree on 161 of 163 reps.
-    let swept = |k: u32, b: &Hitbox, hx: f32, hy: f32, z: f32, g: f32| -> f32 {
+    let swept = |k: u32, i: usize, b: &Hitbox, hx: f32, hy: f32, z: f32, g: f32| -> f32 {
         if k < 2 || b.to != (0.0, 0.0) {
             return g;
         }
-        let Some(p) = boxes.frames[k as usize - 1].iter().find(|p| p.id == b.id && p.to == (0.0, 0.0)) else { return g };
+        let Some(j) = boxes.prev_round[k as usize][i] else { return g };
+        let p = &boxes.frames[k as usize - 1][j as usize];
         let n = attack_on + k - 1;
         let ti = (path_offset + (n - path_from)) as usize - 1;
         let (qx, qy) = at(n - 1);
@@ -3021,8 +3085,12 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
     };
     // A hold met the target before the hit and was too weak to change its launch: a plan through a hold (`held_margin`).
     let mut passed_hold = false;
-    for k in 1..boxes.frames.len() as u32 {
+    // Only the frames with boxes out (`Boxes::active`): one without changes nothing below, no gap to take, no window to open, no
+    // hit (TAIGA-1-US-21: most of an aerial's frames have none, and on the PC they were about a third of a trial's time). Past the
+    // hop's end on one of them, every later one is past it too, as it was stopping on the first frame past it.
+    for &k in &boxes.active {
         let on_frame = &boxes.frames[k as usize];
+        let wants = &boxes.wants[k as usize];
         let n = attack_on + k - 1;
         // Nothing hits on its last airborne frame, the one before it's down: on the Switch, 4 of 4 up airs planned there missed,
         // with 0.5 to 0.9 to spare, and every return planned before it connected (SSBU Reversing Agent docs/PARTNER_AIRS.md).
@@ -3032,8 +3100,9 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
         let offset = path_offset + (n - path_from);
         let ti = offset as usize - 1;
         let landed = |ti: usize| lands.map_or(false, |l| ti + LAND_MARGIN >= l);
-        if ti < target.path.len() && !landed(ti) && !on_frame.is_empty() {
+        if ti < target.path.len() && !landed(ti) {
             // Too far for any box: skip checking each (most of the search).
+            let t_far = probe_now!();
             let (px, py) = at(n);
             let px = px + shift_on(k);
             let far = far_gap(px, py, boxes.reach, target, ti, bounds);
@@ -3042,28 +3111,35 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
                 closest = closest.min(far);
                 // The reach bound is coarse: only within the preferred margin is an unwanted box's own gap worth working out.
                 if far < early_reach {
-                    for b in on_frame.iter().filter(|b| !kit.attack.wants(b)) {
+                    let t_unwanted = probe_now!();
+                    for (i, b) in on_frame.iter().enumerate().filter(|&(i, _)| !wants[i]) {
                         let hx = px + lr * b.forward;
                         let (z, dz) = box_depth(kit, lr, b);
                         let to = (lr * b.to.0, b.to.1, dz);
-                        let g = swept(k, b, hx, py + b.up, z, target.gap(ti, hx, py + b.up, z, to, b.radius, bounds));
+                        let g = swept(k, i, b, hx, py + b.up, z, target.gap(ti, hx, py + b.up, z, to, b.radius, bounds));
                         early_unwanted = early_unwanted.min(early_gap(g));
                     }
+                    probe_since!(2, t_unwanted);
                 }
+                probe_since!(1, t_far);
+                probe_count!(5, 1);
                 continue;
             }
+            probe_since!(1, t_far);
         }
+        let t_near = probe_now!();
         let mut any = false;
         // The lowest-id box meeting the target, and how far the boxes that would win over every wanted one stay clear: an unwanted
         // box with a lower id than they have (the forward air's sweet spot, against its late hit). For the sweet spot, the late
         // boxes have higher ids and can't take the hit from it.
-        let mut first: Option<(&Hitbox, f32, f32, usize)> = None; // the box, gap, how far the target is past it the way it sends, index
+        // the box, gap, how far the target is past it the way it sends, index, whether the move wants it
+        let mut first: Option<(&Hitbox, f32, f32, usize, bool)> = None;
         let (px, py) = at(n);
         let px = px + shift_on(k);
         let mut unwanted_gap = f32::MAX;
         let mut frame_unwanted = f32::MAX;
-        let first_wanted = on_frame.iter().filter(|w| kit.attack.wants(w)).map(|w| w.id).min();
-        for b in on_frame.iter() {
+        let first_wanted = on_frame.iter().zip(wants).filter(|&(_, &w)| w).map(|(w, _)| w.id).min();
+        for (i, b) in on_frame.iter().enumerate() {
             any = true;
             window_on = window_on.min(offset);
             let ti = offset as usize - 1;
@@ -3073,8 +3149,8 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
             let (tx, _) = target.path[ti];
             let hx = px + lr * b.forward;
             let (z, dz) = box_depth(kit, lr, b);
-            let g = swept(k, b, hx, py + b.up, z, target.gap(ti, hx, py + b.up, z, (lr * b.to.0, b.to.1, dz), b.radius, bounds));
-            if !kit.attack.wants(b) {
+            let g = swept(k, i, b, hx, py + b.up, z, target.gap(ti, hx, py + b.up, z, (lr * b.to.0, b.to.1, dz), b.radius, bounds));
+            if !wants[i] {
                 frame_unwanted = frame_unwanted.min(g);
                 if first_wanted.map_or(true, |w| b.id < w) {
                     unwanted_gap = unwanted_gap.min(g);
@@ -3091,16 +3167,19 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
                     // Toward the grab box's own side: the pivot grab's reach behind its facing.
                     Sends::Front => (tx - px) * lr * (b.forward + b.to.0 / 2.0).signum(),
                 };
-                first = Some((b, g, past, ti));
+                first = Some((b, g, past, ti, wants[i]));
             }
         }
+        probe_since!(3, t_near);
         if !any {
             continue;
         }
+        probe_count!(6, 1);
+        probe_count!(7, on_frame.len());
         if first.is_none() {
             early_unwanted = early_unwanted.min(early_gap(frame_unwanted));
         }
-        if let Some((b, g, _, ti)) = first {
+        if let Some((b, g, _, ti, _)) = first {
             if let Some(h) = kit.attack.unwanted_hold(b) {
                 let stun_left = if target.stun.is_empty() { 0.0 } else { target.stun.get(ti).copied().unwrap_or(0.0) };
                 let given = hold_stun(b, h, target.percent, target.weight);
@@ -3129,7 +3208,7 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
                 return Trial { hit: Some((offset, k, -g, Hit::WrongHitbox)), closest, window_on };
             }
         }
-        if let Some((b, g, ahead, ti)) = first {
+        if let Some((b, g, ahead, ti, _)) = first {
             let stun_left = target.stun.get(ti).copied().unwrap_or(0.0);
             // A short hop's aerial deals 0.85 of its damage, but its knockback still uses the move's own damage (only the percent it
             // adds is less: `knockback::HitState`), so the check is the same in a short hop. On Switch 1 (2026-11-14, `sh-without`
@@ -3348,6 +3427,45 @@ pub fn tick() -> u64 {
 }
 #[cfg(not(target_arch = "aarch64"))]
 pub const TICKS_PER_US: f64 = 1000.0;
+
+/// Where an attack trial's time goes (feature `probe`: host benches only, TAIGA-1-US-21). `SECTIONS` name the slots; the first
+/// five are cycles (the CPU's own counter on the PC, `tick` elsewhere), the rest counts.
+#[cfg(feature = "probe")]
+pub mod probe {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    pub const SECTIONS: [&str; 9] = [
+        "push",
+        "far frames (with their unwanted boxes)",
+        "far: unwanted boxes",
+        "near frames: boxes",
+        "whole trials",
+        "far frames",
+        "near frames",
+        "boxes measured near",
+        "trials",
+    ];
+    static SLOTS: [AtomicU64; 9] = [
+        AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+        AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+    ];
+    #[inline(always)]
+    pub fn now() -> u64 {
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            core::arch::x86_64::_rdtsc()
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        super::tick()
+    }
+    #[inline(always)]
+    pub fn add(i: usize, v: u64) {
+        SLOTS[i].fetch_add(v, Relaxed);
+    }
+    /// The slots so far, and zero them.
+    pub fn take() -> [u64; 9] {
+        core::array::from_fn(|i| SLOTS[i].swap(0, Relaxed))
+    }
+}
 
 fn us_since(t: std::time::Instant) -> u32 {
     t.elapsed().as_micros().min(u32::MAX as u128) as u32

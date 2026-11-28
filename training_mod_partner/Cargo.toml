@@ -7,3 +7,7 @@ edition = "2021"
 doctest = false
 
 [dependencies]
+
+[features]
+# TAIGA-1-US-21: timers inside the attack trial (`plan::probe`), for host benches only; never in a plugin build.
+probe = []
