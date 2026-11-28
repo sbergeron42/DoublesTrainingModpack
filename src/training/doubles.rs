@@ -4039,6 +4039,29 @@ pub unsafe fn radar_marker_team_colors(root_pane: &Pane) {
     }
 }
 
+/// P3/P4's costumes after the CSS restoration loop (TAIGA-1-US-48): the game keeps a panel's costume (its selection
+/// slot's +0x48) only for entries 0/1, so P3/P4 came back in the default costume, the same as a human with that fighter's
+/// default, and kept it into the match (Switch 1, 2026-11-28: P3's saved costume 1, its slot's 0; P2's 2 and 2). The
+/// saved costume goes on the panel (+0x210, what `clone_write_hook` gives the match) when the panel still has the saved
+/// fighter. Not through the slot: the portrait then looks for that costume's art, which P3/P4's panels don't have, and
+/// stays blank; set here the portrait shows the default costume, as on the first visit.
+unsafe fn restore_panel_costumes(saved_count: usize) {
+    for i in 2..saved_count.min(4) {
+        let panel = CSS_PANEL_PTRS[i].load(Ordering::Relaxed) as *mut u8;
+        if panel.is_null() {
+            continue;
+        }
+        let saved_hash = SAVED_CSS_HASH[i].load(Ordering::Relaxed);
+        let panel_hash = core::ptr::read_volatile(panel.add(0x200) as *const u64);
+        if saved_hash == 0 || panel_hash != saved_hash {
+            continue;
+        }
+        let saved_costume = SAVED_CSS_COSTUME[i].load(Ordering::Relaxed) as u8;
+        core::ptr::write_volatile(panel.add(0x210), saved_costume);
+        costume_probe(&format!("restore_panel_costumes entry={} costume={}", i, saved_costume));
+    }
+}
+
 /// Called from dtm_handle_draw for every layout each frame.
 /// During training CSS on `chara_select_base`: polls the team mode toggle, restores saved CPU levels, hides
 /// the team flags and restores the panel colours in solo mode (team mode is drawn by the game's Team
@@ -4062,6 +4085,7 @@ pub unsafe fn css_btn_rule_draw(root_pane: &Pane, layout_name: &str) {
     // the game's CSS restoration loop has finished resetting them to default.
     if DEFERRED_CPU_LEVEL_RESTORE.swap(false, Ordering::Relaxed) {
         let saved_count = saved_restore_count();
+        restore_panel_costumes(saved_count);
         let text_base = skyline::hooks::getRegionAddress(
             skyline::hooks::Region::Text,
         ) as usize;
@@ -4982,11 +5006,9 @@ pub unsafe fn css_restore_loop_hook(ctx: &mut skyline::hooks::InlineCtx) {
             // Use secondary hash if saved, otherwise fall back to primary.
             let secondary = if saved_secondary != 0 { saved_secondary } else { saved_hash };
             core::ptr::write_volatile(main_bss.add(0x40) as *mut u64, secondary);
-            // Costume at +0x48 (u8; the panel's +0x210), with its fighter (TAIGA-1-US-48). The game keeps it only for
-            // entries 0/1, so without this P3/P4 came back in the default costume, the same as a human with that
-            // fighter's default (Switch 1, 2026-11-28: P3's saved costume 1, its slot's +0x48 0; P2's 2 and 2).
-            let saved_costume = SAVED_CSS_COSTUME[entry_idx].load(Ordering::Relaxed) as u8;
-            core::ptr::write_volatile(main_bss.add(0x48), saved_costume);
+            // Not the costume (+0x48, u8): P3/P4's panels have no portrait art but the default costume's, and a
+            // restored costume left the portrait blank (Switch 1, 2026-11-28). `restore_panel_costumes` sets it on
+            // the panel after the loop instead (TAIGA-1-US-48).
         }
 
         // Team color at +0x34.
