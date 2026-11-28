@@ -665,6 +665,8 @@ struct Rep {
     ah_key: Option<String>,
     ah_you: f32,
     ah_rooms: [f32; 4],
+    /// The target's x on contact + 1, for where its slide will end (`ah_send`).
+    ah_x1: Option<f32>,
     /// The hitlag check made a frame ahead (`pc_send`), for the frame it's for.
     pc: Option<std::sync::Arc<PcAhead>>,
 }
@@ -875,6 +877,7 @@ impl Rep {
             ah_key: None,
             ah_you: 0.0,
             ah_rooms: [0.0; 4],
+            ah_x1: None,
             pc: None,
         }
     }
@@ -3394,17 +3397,41 @@ unsafe fn ah_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
     if now + 1 >= gate {
         return;
     }
+    // The target slides out of your body in the hitlag (Switch 1: 0.76 units, the run room with it, and the plans differed). Where
+    // the slide ends comes from its x on contact + 1 and + 2 (`knockback::slide_end`): the rooms are gathered with it there. The
+    // `Track` still checks them against the rooms on E_hit's frame, so a wrong guess only loses the head start.
+    let (Some(c), Some(t)) = (r.contact, r.target) else { return };
+    let Some(tx) = entry_x(t) else { return };
+    if now <= c + 1 {
+        r.ah_x1 = Some(tx);
+        return;
+    }
+    let Some(x1) = r.ah_x1 else { return };
     r.ah_sent = true;
     let for_f = gate - 1;
     let started = Instant::now();
     let mut snap = Box::new(r.clone());
-    let e = match early_gather(&mut snap, boma, for_f, x, vx, lr, status) {
+    let mut e = match early_gather(&mut snap, boma, for_f, x, vx, lr, status) {
         Ok(e) => e,
         Err(_) => {
             hs_log(now, format!("AH none for_f={for_f}"));
             return;
         }
     };
+    let x_end = slide_end(x1, tx, r.hitlag_read.max(0) as u32 + 1);
+    let grounded = entry_grounded(t);
+    let room_at = |facing: f32, st: i32| {
+        let room = run_room_skipping(r.partner, Some(t), x, facing, st);
+        let ahead = (x_end - x) * facing;
+        if st == *FIGHTER_STATUS_KIND_WAIT && grounded && ahead > 0.0 {
+            room.min((ahead - RUN_CLEARANCE).max(0.0))
+        } else {
+            room
+        }
+    };
+    let wait = *FIGHTER_STATUS_KIND_WAIT;
+    e.room = [room_at(lr, status), room_at(-lr, status)];
+    e.room_wait = [room_at(lr, wait), room_at(-lr, wait)];
     let key = early_key_masked(&mut snap, &e);
     let gather_us = us_since(started);
     let id = HS_NEXT.fetch_add(1, Relaxed);
@@ -3434,8 +3461,20 @@ unsafe fn ah_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
     if sent {
         r.ah_job = Some(id);
     }
-    hs_log(now, format!("AH sent job={id} for_f={for_f} gather_us={gather_us} keylen={keylen} ok={} you={} rooms={:?}", sent as u8, r.ah_you,
-                        r.ah_rooms));
+    hs_log(now, format!("AH sent job={id} for_f={for_f} gather_us={gather_us} keylen={keylen} ok={} you={} rooms={:?} slide={x1}->{tx}->{x_end}",
+                        sent as u8, r.ah_you, r.ah_rooms));
+}
+
+/// A fighter's x by its entry, if it's in the match.
+unsafe fn entry_x(entry: i32) -> Option<f32> {
+    let fighter = [FighterId::Player, FighterId::CPU, FighterId::CPU2, FighterId::CPU3].get(entry as usize)?;
+    try_get_module_accessor(*fighter).map(|b| PostureModule::pos_x(b))
+}
+
+/// Whether a fighter is on the ground, by its entry.
+unsafe fn entry_grounded(entry: i32) -> bool {
+    let Some(fighter) = [FighterId::Player, FighterId::CPU, FighterId::CPU2, FighterId::CPU3].get(entry as usize) else { return false };
+    try_get_module_accessor(*fighter).map_or(false, |b| StatusModule::situation_kind(b) == *SITUATION_KIND_GROUND)
 }
 
 /// E_hit's inputs as text (`early_key`) with your position and the run rooms left out: the head start at the hit checks those by
