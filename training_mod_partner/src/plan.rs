@@ -500,6 +500,10 @@ impl AirPhys {
     }
 }
 
+/// Set for a test rep that asks for the up special jump-canceled out of a run (`jc=1`, TAIGA-1-US-31): `plan_ground` takes only
+/// jump-cancel plans. Off in play.
+pub static ONLY_JC: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// Dealt over a box's damage in Training's doubles (the 1.05 the box reps read: Mario's air up special's 5% hold dealt 5.25).
 pub const HOLD_DEALT: f32 = 1.05;
 
@@ -1928,6 +1932,10 @@ pub fn plan_ground(kit: &Kit, m: &GroundMotion, x: f32, y: f32, facing: f32, roo
     // Whether `best` is robust and deep yet (`best` itself is borrowed by `attack`).
     let good = core::cell::Cell::new(false);
     let mut attack = |p: GroundPlan, x1: f32, v1: f32, mm: &GroundMotion| {
+        // A test rep that asks for the jump-cancel (`jc=1`, TAIGA-1-US-31) takes only those plans.
+        if ONLY_JC.load(core::sync::atomic::Ordering::Relaxed) && !p.jc {
+            return;
+        }
         // Its motion's frame k shows on applied + k: a status that skips motion frames (`GroundMotion::skip`) is pressed later.
         let applied = p.start_on + p.press - mm.skip;
         if applied + first_box > horizon && earliest_window != u32::MAX {

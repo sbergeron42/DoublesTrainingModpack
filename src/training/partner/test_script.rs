@@ -2476,6 +2476,8 @@ struct ListRep {
     grab_facing: Option<PartnerGrabFacing>,
     /// `air=1` (TAIGA-1-US-31): the special asked goes to its air version at once (`returns::TEST_AIR`).
     air: bool,
+    /// `jc=1` (TAIGA-1-US-31): the up special only jump-canceled out of a run (`plan::ONLY_JC`).
+    jc: bool,
 }
 
 static REP_LIST: Mutex<Vec<ListRep>> = Mutex::new(Vec::new());
@@ -2492,7 +2494,7 @@ fn parse_rep(line: &str) -> Option<ListRep> {
     }
     let mut rep =
         ListRep { start: 0, phase: 0, moves: PartnerMove::AUTO, percent: None, smash: false, up: false, react: Delay::D15, di: Direction::empty(), di_name: "none",
-                  grab_test: 0, grab_facing: None, air: false };
+                  grab_test: 0, grab_facing: None, air: false, jc: false };
     for kv in line.split_whitespace() {
         let (k, v) = kv.split_once('=')?;
         match k {
@@ -2551,6 +2553,7 @@ fn parse_rep(line: &str) -> Option<ListRep> {
                 }
             }
             "air" => rep.air = v == "1",
+            "jc" => rep.jc = v == "1",
             "p1" => {
                 rep.smash = v == "smash";
                 rep.up = v == "utilt";
@@ -2842,6 +2845,7 @@ fn apply_list_rep(index: u32) {
     P1_UP.store(rep.map_or(false, |r| r.up), Relaxed);
     super::returns::TEST_GRAB.store(rep.map_or(0, |r| r.grab_test), Relaxed);
     super::returns::TEST_AIR.store(rep.map_or(false, |r| r.air), Relaxed);
+    training_mod_partner::plan::ONLY_JC.store(rep.map_or(false, |r| r.jc), Relaxed);
     if let Some(rep) = rep {
         let mut profiles = lock_write(&training_mod_consts::PROFILES);
         for p in profiles.iter_mut() {
