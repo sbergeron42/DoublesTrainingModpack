@@ -75,7 +75,7 @@ outside_training_mode = []
 layout_arc_from_file = []
 doubles_debug_log = []
 # The practice partner's test script, driven by P1's D-pad. Never in a release build.
-partner_test = ["rand", "rand_chacha"]
+partner_test = ["rand", "rand_chacha", "training_mod_partner/costs"]
 # The mod menu close timing lines (tui_close_times.log) in a build without the test script (TAIGA-1-US-25).
 menu_timing = []
 # Return decides from the hit, before the DI shows, but only logs what it would have done (`early`) and goes as before.
@@ -87,7 +87,7 @@ partner_jostle = []
 # Test builds: each fighter's jostle team and the teammate push rate about once a second, in every mode (jostle_probe.log).
 jostle_probe = []
 # The drill log (partner_reps.log) on from the start, with no test script: for finding out why a hand-played return missed.
-partner_log = []
+partner_log = ["training_mod_partner/costs"]
 # Opt-in pane/material probes; completes on hardware but can stall Eden.
 doubles_ui_diagnostics = ["doubles_debug_log"]
 # DTM-2 research: dumps player 2's character select panel panes (any mode) to sd:/ultimate/TrainingModpack/dtm2_panes.log.

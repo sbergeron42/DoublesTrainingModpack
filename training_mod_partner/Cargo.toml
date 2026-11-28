@@ -11,3 +11,6 @@ doctest = false
 [features]
 # TAIGA-1-US-21: timers inside the attack trial (`plan::probe`), for host benches only; never in a plugin build.
 probe = []
+# The search's own timing counters (`plan::tick`: `Cost::part_ticks`, `attack_ticks`), read only by the drill log: the mod turns
+# them on with partner_test or partner_log. Without it `tick` is 0 and the reads compile away.
+costs = []

@@ -1053,6 +1053,11 @@ static ARC_SHARE: std::sync::Mutex<Option<ArcCache>> = std::sync::Mutex::new(Non
 /// The live `ArcShare`'s number (0: none), and the last one given.
 static SHARE_LIVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static SHARE_LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// This crate's unit tests only: the thread whose test began the share. The tests run on parallel threads and the share is one
+/// cache for the process, so the other tests' plans took it out mid-plan and the share tests' counts read 0 (2026-11-28). Plans
+/// on other threads don't take it here. The plugin and the integration tests are built without this.
+#[cfg(test)]
+static SHARE_OWNER: std::sync::Mutex<Option<std::thread::ThreadId>> = std::sync::Mutex::new(None);
 
 /// While this lasts, plans share their arcs (`ArcCache`). Plans on another thread at the same time share them too or, when the
 /// cache is in use, build their own: either way the same arcs. A plan still holding the cache when the share ends drops it.
@@ -1063,6 +1068,10 @@ impl ArcShare {
         use std::sync::atomic::Ordering::SeqCst;
         // try_lock only (the game thread never waits on the plan worker): if the worker has the old cache, no share this time.
         let n = SHARE_LAST.fetch_add(1, SeqCst).wrapping_add(1).max(1);
+        #[cfg(test)]
+        {
+            *SHARE_OWNER.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::thread::current().id());
+        }
         if let Ok(mut s) = ARC_SHARE.try_lock() {
             *s = Some(ArcCache { share: n, ..ArcCache::default() });
             SHARE_LIVE.store(n, SeqCst);
@@ -1165,6 +1174,10 @@ fn share_target(share: &mut TakenShare, target: &Target, bounds: &[Option<Bound>
 
 /// The share for one plan, and the kit's movement's place in it (None: this plan builds its own arcs).
 fn take_share(kit: &Kit) -> (TakenShare, Option<u16>) {
+    #[cfg(test)]
+    if *SHARE_OWNER.lock().unwrap_or_else(|e| e.into_inner()) != Some(std::thread::current().id()) {
+        return (TakenShare(None), None);
+    }
     let Some(mut c) = ARC_SHARE.try_lock().ok().and_then(|mut s| s.take()) else { return (TakenShare(None), None) };
     if c.share != SHARE_LIVE.load(std::sync::atomic::Ordering::SeqCst) {
         return (TakenShare(None), None); // left over from a share that ended: dropped here
@@ -3149,7 +3162,12 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
             let (tx, _) = target.path[ti];
             let hx = px + lr * b.forward;
             let (z, dz) = box_depth(kit, lr, b);
-            let g = swept(k, i, b, hx, py + b.up, z, target.gap(ti, hx, py + b.up, z, (lr * b.to.0, b.to.1, dz), b.radius, bounds));
+            let t_gap = probe_now!();
+            let raw = target.gap(ti, hx, py + b.up, z, (lr * b.to.0, b.to.1, dz), b.radius, bounds);
+            probe_since!(9, t_gap);
+            probe_count!(10, (b.to != (0.0, 0.0)) as u64);
+            probe_count!(11, matches!(target.shapes.get(ti), Some(Some(_))) as u64);
+            let g = swept(k, i, b, hx, py + b.up, z, raw);
             if !wants[i] {
                 frame_unwanted = frame_unwanted.min(g);
                 if first_wanted.map_or(true, |w| b.id < w) {
@@ -3409,22 +3427,29 @@ impl Cost {
     }
 }
 
-/// A cheap clock for the search's inner loop: on the Switch the system counter itself (19.2 MHz, read in user mode as libnx's
-/// armGetSystemTick does), a few nanoseconds a read; elsewhere nanoseconds since the first call.
-#[cfg(target_arch = "aarch64")]
+/// A cheap clock for the search's inner loop, with the feature `costs` (the drill log's builds): on the Switch the system counter
+/// itself (19.2 MHz, read in user mode as libnx's armGetSystemTick does), a few nanoseconds a read; elsewhere nanoseconds since
+/// the first call (an OS call on Windows: it made the PC's plans about twice as slow, TAIGA-1-US-21). Without the feature it's 0,
+/// and the counters' reads and sums compile away.
+#[cfg(all(feature = "costs", target_arch = "aarch64"))]
 #[inline(always)]
 pub fn tick() -> u64 {
     let t: u64;
     unsafe { core::arch::asm!("mrs {}, cntpct_el0", out(reg) t, options(nostack)) };
     t
 }
-#[cfg(target_arch = "aarch64")]
-pub const TICKS_PER_US: f64 = 19.2;
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(all(feature = "costs", not(target_arch = "aarch64")))]
 pub fn tick() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
 }
+#[cfg(not(feature = "costs"))]
+#[inline(always)]
+pub fn tick() -> u64 {
+    0
+}
+#[cfg(target_arch = "aarch64")]
+pub const TICKS_PER_US: f64 = 19.2;
 #[cfg(not(target_arch = "aarch64"))]
 pub const TICKS_PER_US: f64 = 1000.0;
 
@@ -3433,7 +3458,7 @@ pub const TICKS_PER_US: f64 = 1000.0;
 #[cfg(feature = "probe")]
 pub mod probe {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    pub const SECTIONS: [&str; 9] = [
+    pub const SECTIONS: [&str; 12] = [
         "push",
         "far frames (with their unwanted boxes)",
         "far: unwanted boxes",
@@ -3443,10 +3468,13 @@ pub mod probe {
         "near frames",
         "boxes measured near",
         "trials",
+        "near: in Target::gap (cycles)",
+        "near: capsule hitboxes measured",
+        "near: gaps against shapes",
     ];
-    static SLOTS: [AtomicU64; 9] = [
+    static SLOTS: [AtomicU64; 12] = [
         AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
-        AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+        AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
     ];
     #[inline(always)]
     pub fn now() -> u64 {
@@ -3462,7 +3490,7 @@ pub mod probe {
         SLOTS[i].fetch_add(v, Relaxed);
     }
     /// The slots so far, and zero them.
-    pub fn take() -> [u64; 9] {
+    pub fn take() -> [u64; 12] {
         core::array::from_fn(|i| SLOTS[i].swap(0, Relaxed))
     }
 }
@@ -4164,11 +4192,21 @@ mod tests {
         Target { path, lands, you_x: -1000.0, stun: &[], percent: 40.0, weight: 98.0, gravity: 0.0, shapes: &[], hurt: DEFAULT_HURT, grow: 0.0, jostle: &[] }
     }
 
+    /// The share is one cache for the whole process, and the tests run on parallel threads: a test's share ending (or a new one
+    /// beginning) clears the other's cache mid-run. Its plans stay right (a plan without the cache builds its own arcs), but the
+    /// counts of arcs taken don't (2026-11-28: `no_kit_field_gets_past_the_share` saw none taken). The tests that begin a share
+    /// take turns.
+    fn share_test_turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Plans made while an `ArcShare` lasts are the plans made without one, bit for bit (TAIGA-1-US-21): partners standing and
     /// walking, facing either way, each against nine flights as a search plans every DI's, on the Training stage and on
     /// Battlefield's floors (arcs landing on platforms), every move step. Most of the arcs come from the share.
     #[test]
     fn plans_sharing_arcs_are_the_plans_without() {
+        let _turn = share_test_turn();
         let floors: &[(f32, f32, f32)] = &[(0.0, -70.0, 70.0), (27.2, -46.4, -17.6), (27.2, 17.6, 46.4), (54.4, -14.4, 14.4)];
         let kits = [kit(), Kit { floors, ..kit() }];
         let mut cases = Vec::new();
@@ -4281,6 +4319,7 @@ mod tests {
     /// Battlefield's platforms, against flights with and without shapes and jostle boxes, every move step (slingshot on).
     #[test]
     fn no_kit_field_gets_past_the_share() {
+        let _turn = share_test_turn();
         static FALCON_RISE: [f32; 8] = [0.0, 2.328, 3.104, 3.104, 3.1, 3.09, 3.06, 3.0];
         static ALONG: [f32; 5] = [0.3, 0.8, 1.2, 1.4, 1.5];
         static UP: [f32; 5] = [0.5, 1.4, 2.2, 2.6, 2.7];
