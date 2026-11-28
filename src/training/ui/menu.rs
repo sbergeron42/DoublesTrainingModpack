@@ -373,7 +373,7 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
                 }
                 if unused {
                     // Greyed: the hit is None or its move is from the ground (TAIGA-1-US-39). Still opens, as any button does.
-                    title_text.set_color(104, 116, 124, 255);
+                    title_text.set_color(58, 66, 72, 255);
                 }
                 menu_button.set_visible(true);
                 // A checkbox setting (Grab on Reset) shows its box, ticked when on, as a toggle page's buttons do
