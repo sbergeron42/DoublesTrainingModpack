@@ -123,19 +123,21 @@ pub struct TrainingModpackMenu {
     // and the plain specials were added (TAIGA-1-US-6, saved as partner_return_move_set). Playtest Build 2 (TAIGA-1-US-13) has both,
     // under partner_return_move_list: training_mod_tui::migrate_return_move_row converts all three older rows. Renamed
     // partner_return_move_menu when Zelda's four entries went (TAIGA-1-US-41, a row of 26): her specials are the four Specials.
-    pub partner_return_move_menu: PartnerMove,
+    // Renamed partner_hit_1_attack when Fair Sweet Spot, Bair Sweet Spot and Dair Meteor went (TAIGA-1-US-45, a row of 23): the
+    // hit is chosen on the aerial's page (X).
+    pub partner_hit_1_attack: PartnerMove,
     // Added 2026-11-22 under its own key: a settings file without it loads with Off (serde(default)).
     pub partner_follow_through: PartnerFollowThrough,
     // Added 2026-11-25 (TAIGA-1-US-9) under its own key: a settings file without it loads with Facing Toward (serde(default)). Not
     // a row of the Partner tab: Grab's own page (X on Grab) sets it, and common::menu carries it into the saved menu.
     pub partner_grab_facing: PartnerGrabFacing,
     // Return hit sequences (TAIGA-1-US-24, 2026-11-26), each under its own key: a settings file without them loads with None and
-    // End Exchange (serde(default)), today's single Return Move. Hit 1 is partner_return_move_menu. Saved as partner_hit_N_move
-    // since TAIGA-1-US-41 (Zelda's four entries gone: a row of 27).
-    pub partner_hit_2_move: PartnerStep,
-    pub partner_hit_3_move: PartnerStep,
-    pub partner_hit_4_move: PartnerStep,
-    pub partner_hit_5_move: PartnerStep,
+    // End Exchange (serde(default)), today's single Return Move. Hit 1 is partner_hit_1_attack. Saved as partner_hit_N_move
+    // since TAIGA-1-US-41 (Zelda's four entries gone: a row of 27), partner_hit_N_attack since TAIGA-1-US-45 (a row of 24).
+    pub partner_hit_2_attack: PartnerStep,
+    pub partner_hit_3_attack: PartnerStep,
+    pub partner_hit_4_attack: PartnerStep,
+    pub partner_hit_5_attack: PartnerStep,
     pub partner_after_last_hit: PartnerAfterLastHit,
     // Each hit's Jump and Fast Fall (TAIGA-1-US-39, 2026-11-28): the Partner tab's Return Jump (partner_jump) and Fast Fall
     // (partner_ff_use) rows became these, one pair per hit of the Return Moves page, under their own keys. A settings file without
@@ -293,13 +295,13 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_takeover: PartnerTakeover::WHOLE_DRILL,
     partner_stimulus: PartnerStimulus::MOVE_START,
     partner_reaction: Delay::D15,
-    partner_return_move_menu: PartnerMove::AUTO,
+    partner_hit_1_attack: PartnerMove::AUTO,
     partner_follow_through: PartnerFollowThrough::OFF,
     partner_grab_facing: PartnerGrabFacing::TOWARD,
-    partner_hit_2_move: PartnerStep::NONE,
-    partner_hit_3_move: PartnerStep::NONE,
-    partner_hit_4_move: PartnerStep::NONE,
-    partner_hit_5_move: PartnerStep::NONE,
+    partner_hit_2_attack: PartnerStep::NONE,
+    partner_hit_3_attack: PartnerStep::NONE,
+    partner_hit_4_attack: PartnerStep::NONE,
+    partner_hit_5_attack: PartnerStep::NONE,
     partner_after_last_hit: PartnerAfterLastHit::END_EXCHANGE,
     partner_hit_1_jump: PartnerJump::AUTO,
     partner_hit_2_jump: PartnerJump::AUTO,
@@ -554,7 +556,7 @@ pub fn profile_from_menu() -> CpuProfile {
 }
 
 /// Hit 1 of the Return Moves page (TAIGA-1-US-24): the Return Move row's help, for the first return of an exchange.
-const HIT1_HELP: &str = "Hit 1 (Return): The partner's first return in an exchange (alone: every return, as before). X on a move: which hits (Knee...).
+const HIT1_HELP: &str = "Hit 1 (Return): The partner's first return in an exchange (alone: every return, as before). X on a move: which hits (sweet spot, meteor).
 Auto: an aerial that sends the opponent your way. Grab: X for its facing. Specials: from the ground; Zelda's are hers (X: which hit).";
 /// Hits 2 to 5 of the Return Moves page (TAIGA-1-US-24).
 const STEP_HELP: [&str; 4] = [
@@ -1334,12 +1336,12 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     let mut return_moves_submenus: Vec<SubMenu> = Vec::new();
     return_moves_submenus.push(PartnerMove::to_submenu(
         "Hit 1",
-        "partner_return_move_menu",
+        "partner_hit_1_attack",
         HIT1_HELP,
         ToggleSingle,
         false,
     ));
-    for (i, (title, id)) in [("Hit 2", "partner_hit_2_move"), ("Hit 3", "partner_hit_3_move"), ("Hit 4", "partner_hit_4_move"), ("Hit 5", "partner_hit_5_move")]
+    for (i, (title, id)) in [("Hit 2", "partner_hit_2_attack"), ("Hit 3", "partner_hit_3_attack"), ("Hit 4", "partner_hit_4_attack"), ("Hit 5", "partner_hit_5_attack")]
         .into_iter()
         .enumerate()
     {

@@ -903,15 +903,15 @@ byteflags! {
         pub AUTO = "Auto",
         pub FORWARD_AIR = "Forward Air",
         pub BACK_AIR = "Back Air",
-        pub FAIR_SWEET_SPOT = "Fair Sweet Spot",
-        pub BAIR_SWEET_SPOT = "Bair Sweet Spot",
+        // Fair Sweet Spot and Bair Sweet Spot (after Back Air) and Dair Meteor (after Down Air) were here until TAIGA-1-US-45
+        // (2026-11-28): the sweet spot or meteor is a hit chosen on the aerial's page (X), Zelda's too. A row of 23, saved as
+        // partner_hit_1_attack (training_mod_tui::migrate_return_move_row converts the row of 26).
         pub NEUTRAL_AIR = "Neutral Air",
         pub UP_AIR = "Up Air",
         pub DOWN_AIR = "Down Air",
-        pub DAIR_METEOR = "Dair Meteor",
         // Din's Fire, Phantom Slash, Farore's Wind and Nayru's Love were here until TAIGA-1-US-41 (2026-11-28): Zelda's are her
-        // Side, Down, Up and Neutral Special now, as every fighter's (`returns.rs` `forced_special`). A row of 26, saved as
-        // partner_return_move_menu (training_mod_tui::migrate_return_move_row converts the row of 30).
+        // Side, Down, Up and Neutral Special now, as every fighter's (`returns.rs` `forced_special`). A row of 26 then, saved as
+        // partner_return_move_menu.
         pub JAB = "Jab",
         pub DASH_ATTACK = "Dash Attack",
         pub FORWARD_TILT = "Forward Tilt",
@@ -942,7 +942,8 @@ impl_submenutrait!(PartnerMove);
 
 // Return hit sequences (TAIGA-1-US-24, story #29): Hit 2 to Hit 5 of the Return Moves page. None, then every Return Move entry in
 // the same order (Hit 1 is the Return Move row itself, `partner_return_move_menu`). None ends the sequence there. Saved as
-// partner_hit_N_move since TAIGA-1-US-41 dropped Zelda's four entries (partner_hit_N before, a row of 31).
+// partner_hit_N_attack since TAIGA-1-US-45 dropped the Sweet Spot and Meteor entries (partner_hit_N_move before, a row
+// of 27; partner_hit_N before TAIGA-1-US-41, a row of 31).
 // `PartnerStep::to_move` maps an entry to its Return Move by position; a test checks the names line up.
 byteflags! {
     pub struct PartnerStep {
@@ -950,12 +951,9 @@ byteflags! {
         pub AUTO = "Auto",
         pub FORWARD_AIR = "Forward Air",
         pub BACK_AIR = "Back Air",
-        pub FAIR_SWEET_SPOT = "Fair Sweet Spot",
-        pub BAIR_SWEET_SPOT = "Bair Sweet Spot",
         pub NEUTRAL_AIR = "Neutral Air",
         pub UP_AIR = "Up Air",
         pub DOWN_AIR = "Down Air",
-        pub DAIR_METEOR = "Dair Meteor",
         pub JAB = "Jab",
         pub DASH_ATTACK = "Dash Attack",
         pub FORWARD_TILT = "Forward Tilt",

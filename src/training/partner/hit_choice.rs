@@ -27,22 +27,56 @@ fn loaded_hits(kind: i32) -> Arc<Hits> {
         return hits.clone();
     }
     let mut cache = lock_write(&HITS);
-    cache
-        .entry(kind)
-        .or_insert_with(|| {
-            let mut hits = Hits::default();
-            for ext in ["hits", "ghits"] {
-                if let Ok(text) = fs::read_to_string(format!("{ROOT}/hits/{kind}.{ext}")) {
-                    if let Ok(part) = Hits::parse(&text) {
-                        hits.windows.extend(part.windows);
-                        hits.hits.extend(part.hits);
-                        hits.unreachable.extend(part.unreachable);
-                    }
+    cache.entry(kind).or_insert_with(|| Arc::new(read_hits(kind))).clone()
+}
+
+/// A fighter's hits files (air and ground), uncached.
+fn read_hits(kind: i32) -> Hits {
+    let mut hits = Hits::default();
+    for ext in ["hits", "ghits"] {
+        if let Ok(text) = fs::read_to_string(format!("{ROOT}/hits/{kind}.{ext}")) {
+            if let Ok(part) = Hits::parse(&text) {
+                hits.windows.extend(part.windows);
+                hits.hits.extend(part.hits);
+                hits.unreachable.extend(part.unreachable);
+            }
+        }
+    }
+    hits
+}
+
+/// The old Fair / Bair Sweet Spot and Dair Meteor entries a settings file had chosen, as its rows were converted
+/// (`training_mod_tui::migrate_menu`, TAIGA-1-US-45): for every fighter with a hits file, that hit chosen on the aerial's page for
+/// that hit of Return Moves (`hit_choice::old_entry_hit`), where nothing is chosen there yet. So the partner plans the hit it did.
+/// Saves the choices if any changed. Runs once, on the boot that converts the file (the hits files are read then, not kept).
+pub fn carry_old_picks(picks: &[training_mod_tui::CarriedPick]) {
+    if picks.is_empty() {
+        return;
+    }
+    let mut changed = false;
+    {
+        let mut choices = lock_write(&CHOSEN);
+        for kind in (0..=93).filter(|&k| training_mod_partner::hit_choice::known_kind(k)) {
+            let hits = read_hits(kind);
+            if hits.hits.is_empty() {
+                continue;
+            }
+            for p in picks {
+                let Some(mv) = HitMove::parse(p.aerial) else { continue };
+                if !choices.get_at(kind, p.step, mv).is_empty() {
+                    continue;
+                }
+                let meteor = p.pick == training_mod_tui::OldPick::Meteor;
+                if let Some(name) = training_mod_partner::hit_choice::old_entry_hit(&hits, mv, meteor) {
+                    choices.set_at(kind, p.step, mv, vec![name]);
+                    changed = true;
                 }
             }
-            Arc::new(hits)
-        })
-        .clone()
+        }
+    }
+    if changed {
+        save();
+    }
 }
 
 /// Empty means Auto. Stale names and hits with no reachable boxes are ignored. The choices of the hit of the Return Moves page the

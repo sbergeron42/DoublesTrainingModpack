@@ -2462,6 +2462,9 @@ struct ListRep {
     /// either way, as before), and the facing `grab_toward` or `grab_away` sets.
     grab_test: u8,
     grab_facing: Option<PartnerGrabFacing>,
+    /// `move=fair_sweet`, `bair_sweet` or `dair_meteor`: the plain aerial with `returns::TEST_PICK` (the menu entries those were
+    /// until TAIGA-1-US-45).
+    pick: u8,
 }
 
 static REP_LIST: Mutex<Vec<ListRep>> = Mutex::new(Vec::new());
@@ -2478,7 +2481,7 @@ fn parse_rep(line: &str) -> Option<ListRep> {
     }
     let mut rep =
         ListRep { start: 0, phase: 0, moves: PartnerMove::AUTO, percent: None, smash: false, up: false, react: Delay::D15, di: Direction::empty(), di_name: "none",
-                  grab_test: 0, grab_facing: None };
+                  grab_test: 0, grab_facing: None, pick: 0 };
     for kv in line.split_whitespace() {
         let (k, v) = kv.split_once('=')?;
         match k {
@@ -2492,9 +2495,18 @@ fn parse_rep(line: &str) -> Option<ListRep> {
                     "bair" => PartnerMove::BACK_AIR,
                     "uair" => PartnerMove::UP_AIR,
                     "dair" => PartnerMove::DOWN_AIR,
-                    "dair_meteor" => PartnerMove::DAIR_METEOR,
-                    "fair_sweet" => PartnerMove::FAIR_SWEET_SPOT,
-                    "bair_sweet" => PartnerMove::BAIR_SWEET_SPOT,
+                    "dair_meteor" => {
+                        rep.pick = super::returns::PICK_METEOR;
+                        PartnerMove::DOWN_AIR
+                    }
+                    "fair_sweet" => {
+                        rep.pick = super::returns::PICK_SWEET;
+                        PartnerMove::FORWARD_AIR
+                    }
+                    "bair_sweet" => {
+                        rep.pick = super::returns::PICK_SWEET;
+                        PartnerMove::BACK_AIR
+                    }
                     // Milestone 3's ground attacks.
                     "jab" => PartnerMove::JAB,
                     "dash_attack" => PartnerMove::DASH_ATTACK,
@@ -2826,6 +2838,7 @@ fn apply_list_rep(index: u32) {
     P1_SMASH.store(rep.map_or(false, |r| r.smash), Relaxed);
     P1_UP.store(rep.map_or(false, |r| r.up), Relaxed);
     super::returns::TEST_GRAB.store(rep.map_or(0, |r| r.grab_test), Relaxed);
+    super::returns::TEST_PICK.store(rep.map_or(0, |r| r.pick), Relaxed);
     if let Some(rep) = rep {
         let mut profiles = lock_write(&training_mod_consts::PROFILES);
         for p in profiles.iter_mut() {
@@ -2913,7 +2926,7 @@ fn watch_sweep() {
                 menu.partner_reaction = reaction;
                 menu.save_state_slot = slot;
                 if STARTS_SWEEPING.load(Relaxed) && LIST_ON.load(Relaxed) {
-                    menu.partner_return_move_menu = list_rep(step).map_or(PartnerMove::AUTO, |r| r.moves);
+                    menu.partner_hit_1_attack = list_rep(step).map_or(PartnerMove::AUTO, |r| r.moves);
                     if let Some(f) = list_rep(step).and_then(|r| r.grab_facing) {
                         menu.partner_grab_facing = f;
                     }
@@ -3139,24 +3152,23 @@ fn handle_dpad(p1: &Controller, frame: u32) {
         keep_line(format!("K f={} jump={}", frame, next));
     } else if p1.just_down.dpad_right() && SCENARIO.load(Relaxed) == MOVE_ROW {
         let mut menu = lock_write(&MENU);
-        menu.partner_return_move_menu = match menu.partner_return_move_menu {
+        menu.partner_hit_1_attack = match menu.partner_hit_1_attack {
             PartnerMove::AUTO => PartnerMove::FORWARD_AIR,
             PartnerMove::FORWARD_AIR => PartnerMove::BACK_AIR,
-            PartnerMove::BACK_AIR => PartnerMove::FAIR_SWEET_SPOT,
-            PartnerMove::FAIR_SWEET_SPOT => PartnerMove::BAIR_SWEET_SPOT,
-            PartnerMove::BAIR_SWEET_SPOT => PartnerMove::NEUTRAL_AIR,
+            // Fair Sweet Spot and Bair Sweet Spot came here, and Dair Meteor after Down Air, until TAIGA-1-US-45: the hit is chosen on
+            // the aerial's page now.
+            PartnerMove::BACK_AIR => PartnerMove::NEUTRAL_AIR,
             PartnerMove::NEUTRAL_AIR => PartnerMove::UP_AIR,
             PartnerMove::UP_AIR => PartnerMove::DOWN_AIR,
-            PartnerMove::DOWN_AIR => PartnerMove::DAIR_METEOR,
             // Zelda's specials are her four Specials since TAIGA-1-US-41: Side (Din's Fire), Down (Phantom Slash), Up (Farore's
             // Wind), Neutral (Nayru's Love), in the order the four entries had.
-            PartnerMove::DAIR_METEOR => PartnerMove::SIDE_SPECIAL,
+            PartnerMove::DOWN_AIR => PartnerMove::SIDE_SPECIAL,
             PartnerMove::SIDE_SPECIAL => PartnerMove::DOWN_SPECIAL,
             PartnerMove::DOWN_SPECIAL => PartnerMove::UP_SPECIAL,
             PartnerMove::UP_SPECIAL => PartnerMove::NEUTRAL_SPECIAL,
             _ => PartnerMove::AUTO,
         };
-        keep_line(format!("K f={} move={}", frame, menu.partner_return_move_menu));
+        keep_line(format!("K f={} move={}", frame, menu.partner_hit_1_attack));
     } else if p1.just_down.dpad_right() && [RETURN_SWEEP, TWO_OPPONENT_SWEEP, SPECIAL_SWEEP].contains(&SCENARIO.load(Relaxed)) {
         SWEEP_TABLE.store(
             match SCENARIO.load(Relaxed) {

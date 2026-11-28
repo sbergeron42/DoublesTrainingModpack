@@ -69,11 +69,16 @@ fn deserialize_menu_file() -> bool {
             return false;
         }
     };
+    // The old Sweet Spot and Meteor entries the menu's rows had chosen (TAIGA-1-US-45), to choose on the aerials' pages.
+    let mut carried = Vec::new();
     for part in ["menu", "defaults_menu"] {
         if let Some(m) = v.get_mut(part).and_then(|m| m.as_object_mut()) {
             // The Return Move row from before TAIGA-1-US-9 (Dash Grab and Pivot Grab) and the Mode row from before TAIGA-1-US-11
             // (Throw Feeder / Return) load as their new rows.
-            training_mod_tui::migrate_menu(m);
+            let picks = training_mod_tui::migrate_menu(m);
+            if part == "menu" {
+                carried = picks;
+            }
         }
     }
 
@@ -92,6 +97,7 @@ fn deserialize_menu_file() -> bool {
             .unwrap_or(menu);
 
     assign(&MENU, menu);
+    crate::training::partner::hit_choice::carry_old_picks(&carried);
     assign(&DEFAULTS_MENU, defaults_menu);
 
     // Deserialize profiles one at a time to minimize stack usage
