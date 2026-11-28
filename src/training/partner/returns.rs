@@ -2652,8 +2652,8 @@ unsafe fn hs_line(r: &Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f
     f.o(r.launch_final);
     let mut s = H::new();
     s.s(&format!("{:?}", r.jumps));
-    s.w(r.moves.bits() as u32);
-    s.w(r.stimulus.bits() as u32);
+    s.s(&format!("{:?}", r.moves));
+    s.s(&format!("{:?}", r.stimulus));
     s.w(r.reaction);
     s.w(r.partner as u32);
     s.w(r.short as u32);
