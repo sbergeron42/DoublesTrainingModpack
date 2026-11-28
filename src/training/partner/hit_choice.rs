@@ -126,6 +126,12 @@ pub struct Chosen {
     /// Its windows' first and last attack frames. Empty for a hit through holds or a "Full" one, whose last hit's frame moves
     /// with the hitlag before it: told by its damage alone.
     pub windows: Vec<(u32, u32)>,
+    /// No other hit of the move deals damage it could be told from (`NamedHit::damage_range`'s `damage_clear`): the drill's result
+    /// tells it by its damage alone, not its windows' attack frames (TAIGA-1-US-45). Zelda's Lightning Kick's window is its one
+    /// frame 6: on MORTALITY (2026-11-28) all 8 of its hits (17.85% and 21%) were logged "Wrong hitbox: the late hit", the attack
+    /// frame read at the hit outside that frame give or take one. The windows tell hits of one damage apart (Captain Falcon's up
+    /// air: the knee and the Tipman's leg, both 9%).
+    pub by_damage: bool,
     /// Its boxes, sorted (frame, id).
     pub pairs: Vec<(u32, u32)>,
     /// A "Full" hit's boxes before its last window (Captain Falcon's neutral air: the 4% kick): the planner plans through them as
@@ -154,9 +160,11 @@ pub fn chosen_boxes(kind: i32, mv: HitMove) -> Option<(Vec<(u32, u32)>, Vec<Chos
         .map(|h| {
             let pairs = h.chosen(&hits);
             let last = hits.windows.iter().filter(|w| w.mv == h.mv && h.windows.contains(&w.index)).map(|w| w.from).max().unwrap_or(0);
+            let by_damage = hits.of_move(h.mv).find(|x| x.name == h.name).map_or(false, |x| x.damage_range(&hits).damage_clear);
             Chosen {
                 name: h.name.clone(),
                 damage: (if h.how == How::Full { 0.0 } else { h.damage.0 }, h.damage.1),
+                by_damage,
                 windows: if h.how == How::Alone {
                     hits.windows.iter().filter(|w| w.mv == h.mv && h.windows.contains(&w.index)).map(|w| (w.from, w.to)).collect()
                 } else {

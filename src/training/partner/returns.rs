@@ -4998,7 +4998,7 @@ fn chosen_landed(choice: &[super::hit_choice::Chosen], dealt: f32, air: bool, k:
         .find(|c| {
             (c.full_early.is_empty() || holds_landed > 0)
                 && factors.iter().any(|f| dealt / f >= c.damage.0 - 0.03 && dealt / f <= c.damage.1 + 0.03)
-                && (c.windows.is_empty() || k.map_or(true, |k| c.windows.iter().any(|&(a, b)| k + 1 >= a && k <= b + 1)))
+                && (c.by_damage || c.windows.is_empty() || k.map_or(true, |k| c.windows.iter().any(|&(a, b)| k + 1 >= a && k <= b + 1)))
         })
         .map(|c| c.name.clone())
 }

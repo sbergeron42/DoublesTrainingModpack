@@ -64,3 +64,18 @@ hit bair windows=0,1 boxes=0,1 dmg=11 does=sends_back how=full name=Full
     assert_eq!(old_entry_hit(&hits, air(Aerial::Fair), true), None);
     assert_eq!(old_entry_hit(&hits, air(Aerial::Uair), false), None);
 }
+
+/// The drill's result tells a chosen hit by its damage alone when no other hit of the move deals damage it could be confused with
+/// (`hit_choice::Chosen::by_damage`, from `damage_range`'s `damage_clear`): Zelda's Lightning Kick (20%) is; her sour spot and late
+/// hit (both 4%) aren't, and keep their windows.
+#[test]
+fn zeldas_lightning_kick_is_told_by_damage_alone() {
+    let hits = Hits::parse(ZELDA).unwrap();
+    let clear = |mv: HitMove, name: &str| hits.of_move(mv).find(|h| h.name == name).unwrap().damage_range(&hits).damage_clear;
+    assert!(clear(air(Aerial::Fair), "Lightning kick"));
+    assert!(clear(air(Aerial::Bair), "Lightning kick"));
+    assert!(!clear(air(Aerial::Fair), "Late"));
+    assert!(!clear(air(Aerial::Fair), "Clean, sour spot"));
+    // Her down air's meteor (16%) too.
+    assert!(clear(air(Aerial::Dair), "Clean"));
+}
