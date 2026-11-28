@@ -2934,7 +2934,39 @@ pub struct Cost {
     pub trials: [u32; 4],
     pub skipped: [u32; 4],
     pub checks: [u32; 4],
+    /// Plans searched (`plan_with_at` calls) into this cost.
+    pub calls: u32,
+    /// Ticks (`tick`) spent in each part of the search's inner loop, across every pass: building the arc (heights, path,
+    /// landing), the jostle push before it (`push_before`), the reach map (`reach_map`), and the attacks tried on it
+    /// (TAIGA-1-US-21: where the pre-hit searches' time goes).
+    pub part_ticks: [u64; 4],
 }
+
+impl Cost {
+    /// `part_ticks` in microseconds.
+    pub fn part_us(&self) -> [u32; 4] {
+        self.part_ticks.map(|t| (t as f64 / TICKS_PER_US) as u32)
+    }
+}
+
+/// A cheap clock for the search's inner loop: on the Switch the system counter itself (19.2 MHz, read in user mode as libnx's
+/// armGetSystemTick does), a few nanoseconds a read; elsewhere nanoseconds since the first call.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+pub fn tick() -> u64 {
+    let t: u64;
+    unsafe { core::arch::asm!("mrs {}, cntpct_el0", out(reg) t, options(nostack)) };
+    t
+}
+#[cfg(target_arch = "aarch64")]
+pub const TICKS_PER_US: f64 = 19.2;
+#[cfg(not(target_arch = "aarch64"))]
+pub fn tick() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+}
+#[cfg(not(target_arch = "aarch64"))]
+pub const TICKS_PER_US: f64 = 1000.0;
 
 fn us_since(t: std::time::Instant) -> u32 {
     t.elapsed().as_micros().min(u32::MAX as u128) as u32
@@ -3083,6 +3115,7 @@ fn plan_with(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u3
 fn plan_with_at(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest: u32, wait: u32, exhaustive: bool, not_before: u32, run_start: u32,
                 only: Option<&[Step]>, cost: &mut Cost, jump_at: Option<u32>) -> Option<Planned> {
     let started = std::time::Instant::now();
+    cost.calls += 1;
     let lands = target.lands;
     // Switch 2, 2026-11-10: 95% of exchanges' slowest plan took 2.2 ms with the short hop and double jump passes, most of it trying
     // attacks with every frame out of reach. The map works that out once a frame of the arc instead of once an attack.
@@ -3292,6 +3325,7 @@ fn plan_with_at(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest:
                 falls.insert(0, 0);
             }
             for fast_fall_on in falls {
+            let t_arc = tick();
             if fast_fall_on > 0 {
                 with_fast_fall(kit, jumped, fast_fall_on, &mut heights);
             }
@@ -3327,10 +3361,16 @@ fn plan_with_at(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest:
             };
             cost.arcs[pi] += 1;
             arcs_here += 1;
+            let t_push = tick();
             push_before(kit, lr, &path, from, path_offset, double_on, target, &mut push);
+            let t_reach = tick();
             if !exhaustive {
                 reach_map(kit, &boxes, &path, from, path_offset, target, &bounds, &sorted_rises, &mut reach);
             }
+            let t_attack = tick();
+            cost.part_ticks[0] += t_push - t_arc;
+            cost.part_ticks[1] += t_reach - t_push;
+            cost.part_ticks[2] += t_attack - t_reach;
             for attack_on in attack_from.max(from).max(kit.first_attack)..=kit.hop.len() as u32 {
                 if first_box_on(attack_on) > horizon && earliest_window != u32::MAX {
                     break; // this attack and every later one come out after the target has landed
@@ -3404,6 +3444,7 @@ fn plan_with_at(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest:
                     }
                 }
             }
+            cost.part_ticks[3] += tick() - t_attack;
             }
             }
             }

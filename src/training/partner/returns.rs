@@ -337,7 +337,7 @@ fn base_kit() -> Kit<'static> {
         kit.kit(NO_MOVE, &OTHER_REST)
     }
 }
-const NO_COST: Cost = Cost { us: [0; 4], setup_us: 0, arcs: [0; 4], trials: [0; 4], skipped: [0; 4], checks: [0; 4] };
+const NO_COST: Cost = Cost { us: [0; 4], setup_us: 0, arcs: [0; 4], trials: [0; 4], skipped: [0; 4], checks: [0; 4], calls: 0, part_ticks: [0; 4] };
 
 /// One DI's flight, from the frame after the hit: the target where it was through the rest of the hitlag, then flying. Hitstun
 /// left on the same frames, and the index it lands on.
@@ -1107,6 +1107,31 @@ fn us_since(start: Instant) -> u32 {
     start.elapsed().as_micros().min(u32::MAX as u128) as u32
 }
 
+/// A pre-hit search's cost for its drill-log note (TAIGA-1-US-21, where their time goes), in microseconds:
+/// `cost=` plans searched / their setup / the four parts of the passes' inner loop (building arcs, the jostle push, the reach map,
+/// the attacks tried) / the rest of the passes / the search's time outside the planner (flights, kits, floors); then `work=` arcs,
+/// attacks tried in full, attacks the reach map answered and robustness checks, summed over the passes.
+fn cost_note(c: &Cost, total_us: u32) -> String {
+    let parts = c.part_us();
+    let passes: u32 = c.us.iter().sum();
+    let in_parts: u32 = parts.iter().sum();
+    format!(
+        "cost={}/{}/{}/{}/{}/{}/{}/{}:work={}/{}/{}/{}",
+        c.calls,
+        c.setup_us,
+        parts[0],
+        parts[1],
+        parts[2],
+        parts[3],
+        passes.saturating_sub(in_parts),
+        total_us.saturating_sub(passes + c.setup_us),
+        c.arcs.iter().sum::<u32>(),
+        c.trials.iter().sum::<u32>(),
+        c.skipped.iter().sum::<u32>(),
+        c.checks.iter().sum::<u32>()
+    )
+}
+
 fn opt(v: Option<u32>) -> i64 {
     v.map_or(-1, |v| v as i64)
 }
@@ -1220,8 +1245,7 @@ fn prepos_cands(kit: &Kit, x: f32, lr: f32, n: u32) -> Vec<PreCand> {
 /// Each place planned from as the launch frame would plan it (`options`: the row's moves and whether each turns): the surest
 /// chosen hit there. Where it is, and the best of the rest.
 unsafe fn prepos_pick(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, options: &[(Hit, bool)], cands: &[PreCand], y: f32, target: &Target,
-                      platform: Option<(f32, f32)>) -> (Option<f32>, Option<(PreCand, f32)>) {
-    let mut cost = NO_COST;
+                      platform: Option<(f32, f32)>, cost: &mut Cost) -> (Option<f32>, Option<(PreCand, f32)>) {
     let stay_plan: core::cell::Cell<Option<(bool, Plan)>> = core::cell::Cell::new(None);
     let mut score = |r: &mut Rep, c: &PreCand| -> Option<f32> {
         let mut best: Option<f32> = None;
@@ -1233,7 +1257,7 @@ unsafe fn prepos_pick(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, option
             let f = if turns { -c.facing } else { c.facing };
             let room = run_room(r.partner, c.x, f, *FIGHTER_STATUS_KIND_WAIT);
             let from = Partner::Moving { x: c.x, y, vx: c.vx, turning: turn_here > 0, run_room: room };
-            let p = plan_steps(&kit, from, f, target, turn_here + 1, &PLAIN_STEPS, &mut cost);
+            let p = plan_steps(&kit, from, f, target, turn_here + 1, &PLAIN_STEPS, &mut *cost);
             if let Some(m) = p.filter(|p| p.miss.is_none()).map(|p| p.plan.margin) {
                 if first && best.map_or(true, |b| m > b) {
                     stay_plan.set(p.map(|p| (turns, p.plan)));
@@ -1253,7 +1277,7 @@ unsafe fn prepos_pick(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, option
                 let p = {
                     let kit = r.kit();
                     let f = if turns { -c.facing } else { c.facing };
-                    plan_steps(&kit, Partner::Standing { x: c.x, y }, f, target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut cost)
+                    plan_steps(&kit, Partner::Standing { x: c.x, y }, f, target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut *cost)
                 };
                 r.drop = false;
                 if let Some(m) = p.filter(|p| p.miss.is_none()).map(|p| p.plan.margin) {
@@ -1293,11 +1317,13 @@ unsafe fn prepos_pick(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, option
 }
 
 /// Takes the chosen place if it beats waiting where it is (`PREPOS_GAIN`), and notes either way. `tag`: which decision.
-fn prepos_take(r: &mut Rep, now: u32, until: u32, stay: Option<f32>, chosen: Option<(PreCand, f32)>, n_cands: usize, took: u32, tag: &str, more: String) {
+fn prepos_take(r: &mut Rep, now: u32, until: u32, stay: Option<f32>, chosen: Option<(PreCand, f32)>, n_cands: usize, took: u32, tag: &str, more: String,
+               cost: &Cost) {
     let note = format!(
-        "{tag}:f={now}:until={until}:{more}:stay={}:best={}:cands={n_cands}:us={took}",
+        "{tag}:f={now}:until={until}:{more}:stay={}:best={}:cands={n_cands}:us={took}:{}",
         stay.map_or("none".to_string(), |m| format!("{m:.2}")),
         chosen.map_or("none".to_string(), |(c, m)| format!("{}/{}/{}/{}/{:.2}", c.turn as u8, c.dash as u8, c.hold, c.facing, m)),
+        cost_note(cost, took),
     );
     r.pp_note = if r.pp_note.is_empty() { note } else { format!("{}|{note}", r.pp_note) };
     let Some((c, m)) = chosen else { return };
@@ -1434,9 +1460,10 @@ unsafe fn preposition(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u
             cands.insert(0, first);
         }
     }
-    let (stay, chosen) = prepos_pick(r, boma, &options, &cands, y, &target, platform);
+    let mut cost = NO_COST;
+    let (stay, chosen) = prepos_pick(r, boma, &options, &cands, y, &target, platform, &mut cost);
     let more = format!("{mv:?}:frame={}:id={}:dmg={:.2}:lag={}:tx={:.2}", h.frame, h.id, h.damage, h.hitlag, o.x);
-    prepos_take(r, now, until, stay, chosen, cands.len(), us_since(timer), "g", more);
+    prepos_take(r, now, until, stay, chosen, cands.len(), us_since(timer), "g", more, &cost);
 }
 
 /// Pre-positioning decided again at the hit (`preposition`), on the launch the game holds during the hitlag (`r.fan`, read on the
@@ -1491,8 +1518,9 @@ unsafe fn prepos_at_hit(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now:
             cands.insert(0, first);
         }
     }
-    let (stay, chosen) = prepos_pick(r, boma, &options, &cands, y, &target, platform);
-    prepos_take(r, now, until, stay, chosen, cands.len(), us_since(timer), "h", format!("tx={:.2}", path.first().map_or(0.0, |p| p.0)));
+    let mut cost = NO_COST;
+    let (stay, chosen) = prepos_pick(r, boma, &options, &cands, y, &target, platform, &mut cost);
+    prepos_take(r, now, until, stay, chosen, cands.len(), us_since(timer), "h", format!("tx={:.2}", path.first().map_or(0.0, |p| p.0)), &cost);
 }
 
 /// Each DI's flight from now on as the planner takes it (`Target`'s path, hitstun, landing index, hurtboxes, jostle boxes), for the
@@ -1804,11 +1832,12 @@ unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         best = moving;
         best_drop = false;
     }
+    let took = us_since(timer);
     let note = format!(
-        "{tag}:{what}:f={now}:{}{}:{marks}:us={}",
+        "{tag}:{what}:f={now}:{}{}:{marks}:us={took}:{}",
         if move_only { "move:" } else { "" },
         best.map_or("none".to_string(), |b| format!("turn={}:jump={}:run={}:short={}:drop={}:least={:.2}", b.1 as u8, b.4.jump_on, b.4.run, b.4.short as u8, best_drop as u8, b.5)),
-        us_since(timer)
+        cost_note(&cost, took)
     );
     r.pp_note = if r.pp_note.is_empty() { note } else { format!("{}|{note}", r.pp_note) };
     let (hit, _, turn_here, facing, plan, _) = best?;
