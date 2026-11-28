@@ -92,28 +92,47 @@ fn serve() {
     let listener = loop {
         match TcpListener::bind(("0.0.0.0", NAV_PORT)) {
             Ok(l) => break l,
-            Err(_) => std::thread::sleep(Duration::from_secs(2)), // sockets come up with the game
+            Err(e) => {
+                crate::logging::info!("nav: bind {NAV_PORT}: {e}; retrying");
+                std::thread::sleep(Duration::from_secs(2)); // sockets come up with the game
+            }
         }
     };
     crate::logging::info!("nav: listening on {NAV_PORT}");
-    for stream in listener.incoming() {
-        if let Ok(stream) = stream {
-            let _ = client(stream); // one client at a time; a dropped connection just ends here
+    loop {
+        match listener.accept() {
+            Ok((stream, peer)) => {
+                crate::logging::info!("nav: client {peer}");
+                // One client at a time; a dropped connection just ends here.
+                if let Err(e) = client(&stream) {
+                    crate::logging::info!("nav: client {peer} ended: {e}");
+                }
+            }
+            Err(e) => {
+                crate::logging::info!("nav: accept: {e}");
+                std::thread::sleep(Duration::from_millis(200));
+            }
         }
     }
 }
 
-fn client(stream: TcpStream) -> std::io::Result<()> {
-    stream.set_nodelay(true)?;
-    let mut out = stream.try_clone()?;
-    let reader = BufReader::new(stream);
-    for line in reader.lines() {
-        let line = line?;
+/// Reads and writes through `&TcpStream` (no try_clone: the Switch's sockets have no dup).
+fn client(stream: &TcpStream) -> std::io::Result<()> {
+    let _ = stream.set_nodelay(true);
+    let mut reader = BufReader::new(stream);
+    let mut out = stream;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
         let answer = handle(line.trim());
         out.write_all(answer.as_bytes())?;
-        out.write_all(b"\n")?;
+        out.write_all(b"
+")?;
+        out.flush()?;
     }
-    Ok(())
 }
 
 fn err(msg: &str) -> String {
