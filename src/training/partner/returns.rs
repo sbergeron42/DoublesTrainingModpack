@@ -3478,7 +3478,10 @@ unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
 /// inputs are the same text and your position and each room now fall on the same side of everything compared. Once a rep.
 #[allow(clippy::too_many_arguments)]
 unsafe fn ah_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, status: i32) {
-    if *HS_MODE == HS_OFF || r.ah_sent || r.ground_move.is_some() || r.early_hit_tried || r.fan.is_empty() || r.launch_final.is_some() {
+    // With the helpers only (`PAR_MODE`, test builds for now): it was measured with them, and builds without them stay as playtest is.
+    if *HS_MODE == HS_OFF || *PAR_MODE == PAR_OFF || r.ah_sent || r.ground_move.is_some() || r.early_hit_tried || r.fan.is_empty()
+        || r.launch_final.is_some()
+    {
         return;
     }
     let Some(gate) = r.gate() else { return };
