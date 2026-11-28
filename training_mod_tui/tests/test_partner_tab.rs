@@ -185,7 +185,7 @@ fn a_preset_sets_both_rows_and_a_hand_change_picks_custom() {
     app.on_a();
     assert_eq!(app.selected_submenu().id, PRESET_ROW);
     app.on_a(); // its page
-    app.on_left(); // from Human to Instant
+    app.on_right(); // the page opens on its first choice (Custom): Instant
     app.on_a();
     assert_eq!(chosen(&app, PRESET_ROW), ["Instant"]);
     assert_eq!((chosen(&app, STIMULUS_ROW), chosen(&app, FRAMES_ROW)), (vec!["Contact"], vec!["0"]));
