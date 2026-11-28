@@ -2174,6 +2174,9 @@ struct EarlyMemo {
     tasks: usize,
     plain: Vec<Option<Made1>>,
     drop: Vec<Option<Made1>>,
+    /// The run started before the launch (`plan_run_at`), by (option, start, DI): each start's first DI (`hard` starts at 0 and
+    /// stays there while starts fail on it, as they did in every E_pre on Switch 1).
+    run: Vec<((usize, u32, usize), Made1)>,
 }
 
 impl EarlyMemo {
@@ -2183,8 +2186,11 @@ impl EarlyMemo {
     fn drop(&self, k: usize, j: usize) -> Option<Made1> {
         self.drop.get(k * self.flights + j).copied().flatten()
     }
+    fn run(&self, k: usize, at: u32, di: usize) -> Option<Made1> {
+        self.run.iter().find(|(key, _)| *key == (k, at, di)).map(|(_, m)| *m)
+    }
     fn made(&self) -> usize {
-        self.plain.iter().chain(self.drop.iter()).filter(|m| m.is_some()).count()
+        self.plain.iter().chain(self.drop.iter()).filter(|m| m.is_some()).count() + self.run.len()
     }
 }
 
@@ -2229,8 +2235,20 @@ fn early_memo(rr: &Rep, e: &EarlyIn) -> EarlyMemo {
             tasks.push((false, k, j));
         }
     }
+    // Then the run started before the launch, each start's first DI (`early_run`'s order: the latest start first), for every
+    // option: wasted for an option whose jumps all agree (the search doesn't get there).
+    let mut runs: Vec<(usize, u32)> = Vec::new();
+    if let (false, Some(l)) = (e.at_hit, e.launch_in) {
+        for k in (0..n_o).filter(|&k| usable[k]) {
+            let turn_here = turn_of(e.options[k].1);
+            for at in (l.saturating_sub(MAX_RUN).max(turn_here + 1)..l).rev() {
+                runs.push((k, at));
+            }
+        }
+    }
+    let n_dis = tasks.len();
     let failed: Vec<AtomicUsize> = (0..2 * n_o).map(|_| AtomicUsize::new(usize::MAX)).collect();
-    let slots: Vec<Mutex<Option<Made1>>> = (0..tasks.len()).map(|_| Mutex::new(None)).collect();
+    let slots: Vec<Mutex<Option<Made1>>> = (0..n_dis + runs.len()).map(|_| Mutex::new(None)).collect();
     let target_of = |j: usize| {
         let (path, stun, lands, shapes, jostle) = &e.flights[j];
         Target {
@@ -2247,7 +2265,32 @@ fn early_memo(rr: &Rep, e: &EarlyIn) -> EarlyMemo {
             jostle,
         }
     };
-    super::plan_pool::run(tasks.len(), &|t| {
+    super::plan_pool::run(n_dis + runs.len(), &|t| {
+        if t >= n_dis {
+            let (k, at) = runs[t - n_dis];
+            let turns = e.options[k].1;
+            let turn_here = turn_of(turns);
+            let facing = if turns { -lr } else { lr };
+            let kit = &kits[k];
+            let from = if start == Start::Run {
+                Partner::Running { x, y, t: run_frame_for(kit, vx.abs(), e.dash), run_room: e.room_wait[turns as usize] }
+            } else {
+                Partner::Moving { x, y, vx, turning: turn_here > 0, run_room: e.room[turns as usize] }
+            };
+            let run_from = match from {
+                Partner::Moving { x, y, turning, .. } if status == *FIGHTER_STATUS_KIND_WALK => {
+                    Partner::Moving { x, y, vx: 0.0, turning, run_room: e.room_wait[turns as usize] }
+                }
+                other => other,
+            };
+            let Some(l) = e.launch_in else { return };
+            let mut c = NO_COST;
+            let p = plan_run_at(kit, run_from, facing, &target_of(0), turn_here + 1, l, at, &mut c);
+            if let Ok(mut slot) = slots[t].lock() {
+                *slot = Some((p, c));
+            }
+            return;
+        }
         let (drop, k, j) = tasks[t];
         let fail = &failed[2 * k + drop as usize];
         if fail.load(core::sync::atomic::Ordering::SeqCst) < j {
@@ -2279,15 +2322,17 @@ fn early_memo(rr: &Rep, e: &EarlyIn) -> EarlyMemo {
     });
     let mut plain = vec![None; n_o * n_f];
     let mut dropped = vec![None; n_o * n_f];
-    for (&(drop, k, j), m) in tasks.iter().zip(slots) {
-        let m = m.into_inner().ok().flatten();
+    let mut slots = slots.into_iter().map(|m| m.into_inner().ok().flatten());
+    for &(drop, k, j) in &tasks {
+        let m = slots.next().flatten();
         if drop {
             dropped[k * n_f + j] = m;
         } else {
             plain[k * n_f + j] = m;
         }
     }
-    EarlyMemo { flights: n_f, tasks: tasks.len(), plain, drop: dropped }
+    let run = runs.iter().zip(slots).filter_map(|(&(k, at), m)| m.map(|m| ((k, at, 0), m))).collect();
+    EarlyMemo { flights: n_f, tasks: n_dis + runs.len(), plain, drop: dropped, run }
 }
 
 /// `early_compute`'s search; with `memo`, each plan against a DI's flight taken from it where it has one (`early_memo`).
@@ -2453,6 +2498,7 @@ fn early_run(rr: &mut Rep, e: &EarlyIn, memo: Option<&EarlyMemo>) -> EarlyOut {
             let mut found: Option<(u32, Plan, f32)> = None;
             let (mut hard, mut tried) = (0usize, 0u32);
             let n = flights.len();
+            let option = k;
             for at in (l.saturating_sub(MAX_RUN).max(turn_here + 1)..l).rev() {
                 let mut least = f32::MAX;
                 let mut keep: Option<Plan> = None;
@@ -2474,7 +2520,14 @@ fn early_run(rr: &mut Rep, e: &EarlyIn, memo: Option<&EarlyMemo>) -> EarlyOut {
                         jostle,
                     };
                     tried += 1;
-                    let got = plan_run_at(&kit, run_from, facing, &target, turn_here + 1, l, at, &mut cost).filter(|p| p.miss.is_none()).map(|p| p.plan);
+                    let planned = match memo.and_then(|m| m.run(option, at, di)) {
+                        Some((p, c)) => {
+                            cost.add(&c);
+                            p
+                        }
+                        None => plan_run_at(&kit, run_from, facing, &target, turn_here + 1, l, at, &mut cost),
+                    };
+                    let got = planned.filter(|p| p.miss.is_none()).map(|p| p.plan);
                     let Some(p) = got.filter(|p| found.map_or(true, |f| p.margin > f.2)) else {
                         hard = di;
                         all = false;
