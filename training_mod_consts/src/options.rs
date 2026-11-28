@@ -909,10 +909,9 @@ byteflags! {
         pub UP_AIR = "Up Air",
         pub DOWN_AIR = "Down Air",
         pub DAIR_METEOR = "Dair Meteor",
-        pub DINS_FIRE = "Din's Fire",
-        pub PHANTOM_SLASH = "Phantom Slash",
-        pub FARORES_WIND = "Farore's Wind",
-        pub NAYRUS_LOVE = "Nayru's Love",
+        // Din's Fire, Phantom Slash, Farore's Wind and Nayru's Love were here until TAIGA-1-US-41 (2026-11-28): Zelda's are her
+        // Side, Down, Up and Neutral Special now, as every fighter's (`returns.rs` `forced_special`). A row of 26, saved as
+        // partner_return_move_menu (training_mod_tui::migrate_return_move_row converts the row of 30).
         pub JAB = "Jab",
         pub DASH_ATTACK = "Dash Attack",
         pub FORWARD_TILT = "Forward Tilt",
@@ -931,7 +930,7 @@ byteflags! {
         // the standing, dash or pivot grab that has it. Dash Grab and Pivot Grab were the two after it (a row of 28).
         pub GRAB = "Grab",
         // Plain hitbox specials from the ground (TAIGA-1-US-6, 2026-11-25), for any fighter whose special is plain. Merged after the
-        // one Grab in Playtest Build 2 (TAIGA-1-US-13): a row of 30, saved as partner_return_move_list.
+        // one Grab in Playtest Build 2 (TAIGA-1-US-13). With Zelda as the partner, hers (TAIGA-1-US-41).
         pub NEUTRAL_SPECIAL = "Neutral Special",
         pub SIDE_SPECIAL = "Side Special",
         pub UP_SPECIAL = "Up Special",
@@ -942,7 +941,8 @@ byteflags! {
 impl_submenutrait!(PartnerMove);
 
 // Return hit sequences (TAIGA-1-US-24, story #29): Hit 2 to Hit 5 of the Return Moves page. None, then every Return Move entry in
-// the same order (Hit 1 is the Return Move row itself, `partner_return_move_list`, unchanged). None ends the sequence there.
+// the same order (Hit 1 is the Return Move row itself, `partner_return_move_menu`). None ends the sequence there. Saved as
+// partner_hit_N_move since TAIGA-1-US-41 dropped Zelda's four entries (partner_hit_N before, a row of 31).
 // `PartnerStep::to_move` maps an entry to its Return Move by position; a test checks the names line up.
 byteflags! {
     pub struct PartnerStep {
@@ -956,10 +956,6 @@ byteflags! {
         pub UP_AIR = "Up Air",
         pub DOWN_AIR = "Down Air",
         pub DAIR_METEOR = "Dair Meteor",
-        pub DINS_FIRE = "Din's Fire",
-        pub PHANTOM_SLASH = "Phantom Slash",
-        pub FARORES_WIND = "Farore's Wind",
-        pub NAYRUS_LOVE = "Nayru's Love",
         pub JAB = "Jab",
         pub DASH_ATTACK = "Dash Attack",
         pub FORWARD_TILT = "Forward Tilt",

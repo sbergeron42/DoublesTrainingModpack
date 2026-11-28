@@ -3,6 +3,7 @@ use std::{collections::HashMap, fs, sync::Arc};
 use training_mod_partner::{
     hit_choice::{button_summary, HitChoices, HIT_MENU_MOVES},
     hits::{HitMove, Hits, NamedHit},
+    specials::{self, Special},
 };
 use training_mod_consts::{PartnerGrabFacing, MENU};
 use training_mod_sync::*;
@@ -54,6 +55,33 @@ pub fn chosen_hits(kind: i32, mv: HitMove) -> Vec<NamedHit> {
     let hits = loaded_hits(kind);
     let choices = lock_read(&CHOSEN);
     choices.resolve_at(kind, step, mv, &hits)
+}
+
+/// Zelda's fighter kind: her Specials are her own specials (TAIGA-1-US-41).
+const ZELDA: i32 = 17;
+
+/// The special Zelda plays for this move of the hit pages, if the partner is Zelda and the move is one of the four Specials.
+fn zelda_special(kind: Option<i32>, mv: HitMove) -> Option<Special> {
+    match (kind, mv) {
+        (Some(ZELDA), HitMove::Ground(g)) => Special::of_slot(g),
+        _ => None,
+    }
+}
+
+/// The hits chosen on a Zelda Special's page for the hit of the Return Moves page the next return is on, as a bit per
+/// `specials::hit_index` (`specials::with_wanted`): 0 for any (nothing chosen, Auto, or another fighter).
+pub fn special_mask(kind: i32, special: Special) -> u32 {
+    let step = super::sequence::choice_step();
+    if kind != ZELDA || step == 0 {
+        return 0;
+    }
+    let choices = lock_read(&CHOSEN);
+    let chosen = choices.get_at(kind, step, HitMove::Ground(special.slot()));
+    specials::hit_names(special)
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| chosen.iter().any(|c| c == *n))
+        .fold(0, |mask, (i, _)| mask | 1 << i)
 }
 
 /// A chosen hit as the drill's result tells it: by its damage and the attack frames of its windows.
@@ -203,31 +231,45 @@ pub fn refresh(app: &mut App<'static>, force: bool) {
     let hits = kind.map(loaded_hits).unwrap_or_default();
     let choices = lock_read(&CHOSEN);
     for cell in HIT_MENU_MOVES {
-        let named: Vec<_> = hits
-            .of_move(cell.mv)
-            .filter(|h| !h.chosen(&hits).is_empty())
-            .collect();
+        // (name, label) of each hit the page lists: Zelda's Specials list her special's (TAIGA-1-US-41), the rest the hits files'.
+        let named: Vec<(String, String)> = match zelda_special(kind, cell.mv) {
+            Some(sp) => specials::hit_names(sp)
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    let label = specials::hit_damage(sp, i).map_or(n.to_string(), |d| format!("{} {}%", n, d));
+                    (n.to_string(), label)
+                })
+                .collect(),
+            None => hits
+                .of_move(cell.mv)
+                .filter(|h| !h.chosen(&hits).is_empty())
+                .map(|h| {
+                    let damage = if h.damage.0 == h.damage.1 {
+                        format!("{}%", h.damage.0)
+                    } else {
+                        format!("{}-{}%", h.damage.0, h.damage.1)
+                    };
+                    let detailed = format!("{} {} {}", h.name, damage, h.does);
+                    let label = if detailed.chars().count() <= 38 {
+                        detailed
+                    } else {
+                        format!("{} {}", h.name, damage)
+                    };
+                    (h.name.clone(), label)
+                })
+                .collect(),
+        };
         let selected = kind.map(|k| choices.get_at(k, step, cell.mv)).unwrap_or(&[]);
         let mut data = RuntimeSubMenu::default();
         let toggles: Vec<_> = named
             .iter()
-            .map(|h| {
-                data.names.push(h.name.clone());
-                let damage = if h.damage.0 == h.damage.1 {
-                    format!("{}%", h.damage.0)
-                } else {
-                    format!("{}-{}%", h.damage.0, h.damage.1)
-                };
-                let detailed = format!("{} {} {}", h.name, damage, h.does);
-                let label = if detailed.chars().count() <= 38 {
-                    detailed
-                } else {
-                    format!("{} {}", h.name, damage)
-                };
-                data.labels.push(label);
+            .map(|(name, label)| {
+                data.names.push(name.clone());
+                data.labels.push(label.clone());
                 Toggle {
                     title: "",
-                    value: u8::from(selected.contains(&h.name)),
+                    value: u8::from(selected.contains(name)),
                     max: 1,
                 }
             })
@@ -237,8 +279,8 @@ pub fn refresh(app: &mut App<'static>, force: bool) {
             toggles.is_empty() || toggles.len() > NX_SUBMENU_ROWS * NX_SUBMENU_COLUMNS;
         let selected: Vec<_> = named
             .iter()
-            .filter(|h| selected.contains(&h.name))
-            .map(|h| h.name.clone())
+            .filter(|(name, _)| selected.contains(name))
+            .map(|(name, _)| name.clone())
             .collect();
         data.summary = if data.disabled {
             "-".into()

@@ -1,7 +1,7 @@
 //! Return hit sequences (TAIGA-1-US-24, story #29): the partner's returns within one exchange follow the Return Moves page, Hit 1 to
 //! Hit 5. You hit the opponent, the partner returns it with Hit 1; you hit it again, the partner returns it with Hit 2; and so on.
 //!
-//! - Hit 1 is the Return Move row (`partner_return_move_list`); Hits 2 to 5 (`partner_hit_2`..`_5`) end the sequence at the first
+//! - Hit 1 is the Return Move row (`partner_return_move_menu`); Hits 2 to 5 (`partner_hit_2_move`..`_5_move`) end the sequence at the first
 //!   None.
 //! - Only a return that lands (the result `hit`) moves the exchange on. Anything else (a miss, no pass, a timeout) ends it, and the
 //!   next exchange starts at Hit 1, as does every reset, load, menu and change of partner (`reset`).
@@ -30,8 +30,8 @@ fn set_step(step: Step) {
 /// The page's hits in order, up to the first None.
 fn hits() -> Vec<PartnerMove> {
     read_with(&MENU, |m| {
-        let mut hits = vec![m.partner_return_move_list];
-        for step in [m.partner_hit_2, m.partner_hit_3, m.partner_hit_4, m.partner_hit_5] {
+        let mut hits = vec![m.partner_return_move_menu];
+        for step in [m.partner_hit_2_move, m.partner_hit_3_move, m.partner_hit_4_move, m.partner_hit_5_move] {
             match step.to_move() {
                 Some(mv) => hits.push(mv),
                 None => break,

@@ -58,7 +58,7 @@ use training_mod_partner::prepos::{predict_hit, Scene as PreScene};
 use training_mod_partner::knockback::{hitlag_end_from_hit, DI_FAN};
 use training_mod_partner::predict::{predict, Contact, Point};
 use training_mod_partner::specials::{plan_best_air, plan_best_moving, plan_best_over, plan_best_over_air, plan_best_over_moving, plan_one,
-    plan_one_air, Aloft, 
+    plan_one_air, with_wanted, Aloft, 
     hit_name, last_box_on, plan_best, plan_dins, plan_farores, plan_nayru, plan_phantom, Special, SpecialPlan, FW_STICK_UNTIL,
 };
 use training_mod_partner::zelda::*;
@@ -1862,8 +1862,9 @@ pub fn begin() {
         r.stimulus = if stimulus == PartnerStimulus::empty() { PartnerStimulus::MOVE_START } else { stimulus };
         r.reaction = reaction.into_delay();
         r.planning = PLANNING.load(Relaxed);
+        // Zelda's Specials as the fighter seen last; `sync_forced_special` checks once the partner's frames run.
         r.special = forced_special(moves);
-        r.ground_move = ground_move_of(moves);
+        r.ground_move = if r.special.is_some() { None } else { ground_move_of(moves) };
     }
 }
 
@@ -1914,15 +1915,33 @@ fn grab_plan_set() -> (&'static [GroundMove], i8) {
     }
 }
 
-/// The special the Return Move row forces, if it's one.
+/// The special the Return Move row forces, if it's one: with Zelda as the partner, her Neutral, Side, Up or Down Special is her own
+/// (TAIGA-1-US-41: Nayru's Love, Din's Fire, Farore's Wind, Phantom Slash), planned by `training_mod_partner::specials`. Another
+/// fighter's are plain ground moves (`ground_move_of`).
 fn forced_special(moves: PartnerMove) -> Option<Special> {
-    match moves {
-        PartnerMove::DINS_FIRE => Some(Special::DinsFire),
-        PartnerMove::PHANTOM_SLASH => Some(Special::Phantom),
-        PartnerMove::FARORES_WIND => Some(Special::FaroresWind),
-        PartnerMove::NAYRUS_LOVE => Some(Special::NayrusLove),
-        _ => None,
+    if !partner_is_zelda() {
+        return None;
     }
+    ground_move_of(moves).and_then(Special::of_slot)
+}
+
+/// Once the partner's fighter is known (`on_partner_frame`, before anything is planned): Zelda's Specials are her specials, and
+/// another fighter's plain ground moves, whichever fighter `begin` saw last.
+fn sync_forced_special(r: &mut Rep) {
+    if r.taken.is_some() || r.special_plan.is_some() || r.ground_plan.is_some() {
+        return;
+    }
+    let forced = forced_special(r.moves);
+    // At The Hit keeps `special` unset until it takes one (`watch`).
+    if !r.watch {
+        r.special = forced;
+    }
+    r.ground_move = if forced.is_some() { None } else { ground_move_of(r.moves) };
+}
+
+/// The menu's hit choice for a forced special (X on the Special, TAIGA-1-US-41), for `specials::with_wanted`: 0 for any.
+fn special_mask(special: Special) -> u32 {
+    super::hit_choice::special_mask(PARTNER_KIND.load(Relaxed), special)
 }
 
 /// The scene is reset and everyone is at rest: the rep is on.
@@ -2829,7 +2848,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
             if aloft {
                 let al = Aloft { path: &r.air_path, floor_y };
                 match (forced, air) {
-                    (Some(f), _) => plan_one_air(f, &al, lr, &target, 1, r.floor, facing_you),
+                    (Some(f), _) => with_wanted(special_mask(f), || plan_one_air(f, &al, lr, &target, 1, r.floor, facing_you)),
                     (None, Some(a)) => plan_best_over_air(&al, lr, &target, 1, r.floor, facing_you, &a),
                     (None, None) => plan_best_air(&al, lr, &target, 1, r.floor, facing_you),
                 }
@@ -2838,7 +2857,7 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
                 // her AI stopped, it brakes from offset 1.
                 let vx = if r.held { vx.signum() * (vx.abs() - base_kit().ground_brake).max(0.0) } else { vx };
                 match (forced, air) {
-                    (Some(f), _) => plan_one(f, x, y, vx, lr, &target, 1, r.floor, facing_you),
+                    (Some(f), _) => with_wanted(special_mask(f), || plan_one(f, x, y, vx, lr, &target, 1, r.floor, facing_you)),
                     (None, Some(a)) => plan_best_over_moving(x, y, vx, lr, &target, 1, r.floor, facing_you, &a),
                     (None, None) => plan_best_moving(x, y, vx, lr, &target, 1, r.floor, facing_you),
                 }
@@ -3828,6 +3847,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         Some(true) if r.taken.is_none() => r.set_hit(fallback_hit()),
         Some(_) => {}
     }
+    sync_forced_special(r);
     if r.watch && r.taken.is_none() {
         match watch_step(r, boma, now, x, vx, lr, vy, vy_was) {
             Watched::Wait => return None,
@@ -4520,10 +4540,13 @@ pub fn detail() -> String {
             PartnerMove::UP_AIR => "uair",
             PartnerMove::DOWN_AIR => "dair",
             PartnerMove::DAIR_METEOR => "dair_meteor",
-            PartnerMove::DINS_FIRE => "dins_fire",
-            PartnerMove::PHANTOM_SLASH => "phantom_slash",
-            PartnerMove::FARORES_WIND => "farores_wind",
-            PartnerMove::NAYRUS_LOVE => "nayrus_love",
+            // Zelda's Specials by her special's name, as the four entries were logged before TAIGA-1-US-41.
+            m if forced_special(m).is_some() => match forced_special(m) {
+                Some(Special::DinsFire) => "dins_fire",
+                Some(Special::Phantom) => "phantom_slash",
+                Some(Special::FaroresWind) => "farores_wind",
+                _ => "nayrus_love",
+            },
             m => ground_move_of(m).map_or("auto", |g| g.name()),
         },
         if r.fan.is_empty() { -1 } else { r.fan_hit as i64 },
@@ -5311,12 +5334,13 @@ unsafe fn special_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now:
             let tick = system_tick();
             let planned = {
                 let target = r.target_from(now);
-                match special {
+                // The hits chosen on its Special's page (TAIGA-1-US-41), any if none.
+                with_wanted(special_mask(special), || match special {
                     Special::DinsFire => plan_dins(x, y, facing, &target, earliest),
                     Special::Phantom => plan_phantom(x, y, facing, &target, earliest),
                     Special::FaroresWind => plan_farores(x, y, facing, &target, earliest, r.floor),
                     Special::NayrusLove => plan_nayru(x, y, facing, &target, earliest),
-                }
+                })
             };
             r.plan_us = us_since(start);
             r.plan_tick = tick;

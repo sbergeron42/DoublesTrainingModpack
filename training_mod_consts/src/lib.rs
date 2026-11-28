@@ -123,8 +123,9 @@ pub struct TrainingModpackMenu {
     // ground attacks were (milestone 3): a saved row of the old length would fail to load and take the whole file with it. Renamed
     // from partner_return_moves when Dash Grab and Pivot Grab became Grab's facing (TAIGA-1-US-9, saved as partner_return_move_row)
     // and the plain specials were added (TAIGA-1-US-6, saved as partner_return_move_set). Playtest Build 2 (TAIGA-1-US-13) has both,
-    // under partner_return_move_list: training_mod_tui::migrate_return_move_row converts all three older rows.
-    pub partner_return_move_list: PartnerMove,
+    // under partner_return_move_list: training_mod_tui::migrate_return_move_row converts all three older rows. Renamed
+    // partner_return_move_menu when Zelda's four entries went (TAIGA-1-US-41, a row of 26): her specials are the four Specials.
+    pub partner_return_move_menu: PartnerMove,
     // Added 2026-11-20 as partner_fast_fall (Auto/Always); Auto/Yes/No under its own key since 2026-11-21: a settings file
     // without it loads with Auto (serde(default)).
     pub partner_ff_use: PartnerFastFall,
@@ -134,11 +135,12 @@ pub struct TrainingModpackMenu {
     // a row of the Partner tab: Grab's own page (X on Grab) sets it, and common::menu carries it into the saved menu.
     pub partner_grab_facing: PartnerGrabFacing,
     // Return hit sequences (TAIGA-1-US-24, 2026-11-26), each under its own key: a settings file without them loads with None and
-    // End Exchange (serde(default)), today's single Return Move. Hit 1 is partner_return_move_list.
-    pub partner_hit_2: PartnerStep,
-    pub partner_hit_3: PartnerStep,
-    pub partner_hit_4: PartnerStep,
-    pub partner_hit_5: PartnerStep,
+    // End Exchange (serde(default)), today's single Return Move. Hit 1 is partner_return_move_menu. Saved as partner_hit_N_move
+    // since TAIGA-1-US-41 (Zelda's four entries gone: a row of 27).
+    pub partner_hit_2_move: PartnerStep,
+    pub partner_hit_3_move: PartnerStep,
+    pub partner_hit_4_move: PartnerStep,
+    pub partner_hit_5_move: PartnerStep,
     pub partner_after_last_hit: PartnerAfterLastHit,
     #[serde(default)]
     pub cpu_profile_assign: [u8; MAX_CPU_SLOTS],
@@ -284,14 +286,14 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     partner_stimulus: PartnerStimulus::MOVE_START,
     partner_reaction: Delay::D15,
     partner_jump: PartnerJump::AUTO,
-    partner_return_move_list: PartnerMove::AUTO,
+    partner_return_move_menu: PartnerMove::AUTO,
     partner_ff_use: PartnerFastFall::AUTO,
     partner_follow_through: PartnerFollowThrough::OFF,
     partner_grab_facing: PartnerGrabFacing::TOWARD,
-    partner_hit_2: PartnerStep::NONE,
-    partner_hit_3: PartnerStep::NONE,
-    partner_hit_4: PartnerStep::NONE,
-    partner_hit_5: PartnerStep::NONE,
+    partner_hit_2_move: PartnerStep::NONE,
+    partner_hit_3_move: PartnerStep::NONE,
+    partner_hit_4_move: PartnerStep::NONE,
+    partner_hit_5_move: PartnerStep::NONE,
     partner_after_last_hit: PartnerAfterLastHit::END_EXCHANGE,
     cpu_profile_assign: [0; MAX_CPU_SLOTS],
 };
@@ -537,7 +539,7 @@ pub fn profile_from_menu() -> CpuProfile {
 
 /// Hit 1 of the Return Moves page (TAIGA-1-US-24): the Return Move row's help, for the first return of an exchange.
 const HIT1_HELP: &str = "Hit 1 (Return): The partner's first return in an exchange (alone: every return, as before). X on a move: which hits (Knee...).
-Auto: an aerial that sends the opponent your way. Grab: X for its facing. Specials: plain ones from the ground. Zelda: her four.";
+Auto: an aerial that sends the opponent your way. Grab: X for its facing. Specials: from the ground; Zelda's are hers (X: which hit).";
 /// Hits 2 to 5 of the Return Moves page (TAIGA-1-US-24).
 const STEP_HELP: [&str; 4] = [
     "Hit 2 (Return): The partner's return after Hit 1 lands and you hit the opponent back to it. None: the sequence ends at Hit 1.
@@ -1302,12 +1304,12 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     let mut return_moves_submenus: Vec<SubMenu> = Vec::new();
     return_moves_submenus.push(PartnerMove::to_submenu(
         "Hit 1",
-        "partner_return_move_list",
+        "partner_return_move_menu",
         HIT1_HELP,
         ToggleSingle,
         false,
     ));
-    for (i, (title, id)) in [("Hit 2", "partner_hit_2"), ("Hit 3", "partner_hit_3"), ("Hit 4", "partner_hit_4"), ("Hit 5", "partner_hit_5")]
+    for (i, (title, id)) in [("Hit 2", "partner_hit_2_move"), ("Hit 3", "partner_hit_3_move"), ("Hit 4", "partner_hit_4_move"), ("Hit 5", "partner_hit_5_move")]
         .into_iter()
         .enumerate()
     {
