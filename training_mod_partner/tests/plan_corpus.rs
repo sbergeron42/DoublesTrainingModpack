@@ -20,7 +20,7 @@ use training_mod_partner::zelda::ZELDA_KIT;
 
 const NO_JOSTLE: Jostle<'static> = Jostle { jump: &[], fall: &[], double: &[], attack: &[], jump_from: 0.0, speed_now: 0.0, way_now: 0.0, double_on: 0 };
 const NO_MOVE: Move<'static> =
-    Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, depth_flips: false };
+    Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, phys: None, flips: [&[], &[]], depth_flips: false };
 const BATTLEFIELD: [(f32, f32, f32); 4] = [(0.0, -70.0, 70.0), (27.2, -46.4, -17.6), (27.2, 17.6, 46.4), (54.4, -14.4, 14.4)];
 
 struct Rng(u32);

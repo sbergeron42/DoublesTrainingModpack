@@ -56,3 +56,4 @@ gbox special_s f=29 mf=4 id=8 x=64.99 y=4 to=0,0 z=0,0 r=4 dmg=8 ang=85 kbg=110 
 gdetach special_s=25
 gmotion special_s=0
 gcheck special_s=0
+gjc special_hi first=0.9521 mul=0.66 brake=0.198

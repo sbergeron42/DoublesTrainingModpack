@@ -292,7 +292,7 @@ fn partner_air_jostle(motion: u64) -> &'static [[f32; 4]] {
         .map_or(&[], |(_, t)| k.jostle_table(t))
 }
 // Before a rep's move is chosen.
-const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, depth_flips: false };
+const NO_MOVE: Move<'static> = Move { boxes: &[], wanted_from: 0.0, wanted_below: f32::MAX, sends: Sends::Ahead, root_up: &[], root_along: &[], holds: &[], chosen: &[], through: false, then_clear: false, phys: None, flips: [&[], &[]], depth_flips: false };
 const NO_HIT: Hit = Hit {
     aerial: Aerial::Fair,
     sends: Sends::Ahead,
@@ -523,6 +523,8 @@ struct Rep {
     attack_frame: Option<u32>,
     // The first frame the partner was in its aerial: the attack's first frame, if it came out when planned.
     attack_seen: Option<u32>,
+    // The partner's facing when an air special was pressed (TAIGA-1-US-31): a B-reverse's or wavebounce's stick is set from it.
+    press_lr: f32,
     first_input: Option<u32>,
     replans: u32,
     /// Plans again in the air that missed and were left out (the plan under way kept).
@@ -782,6 +784,7 @@ impl Rep {
             last_x: 0.0,
             attack_frame: None,
             attack_seen: None,
+            press_lr: 0.0,
             first_input: None,
             replans: 0,
             replans_missed: 0,
@@ -2389,6 +2392,10 @@ const GRAB_MOTIONS: [GroundMove; 3] = [GroundMove::Grab, GroundMove::DashGrab, G
 /// A test rep's grab (`test_script`'s `dash_grab`, `pivot_grab`, `grab_any`): 0 none (the menu's facing, all three grabs), else
 /// 1 + the one grab of `GRAB_MOTIONS` (or 4 for all three) planned facing either way, as before TAIGA-1-US-9.
 pub static TEST_GRAB: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// A test rep's `air=1` (`test_script`, TAIGA-1-US-31): a special on the Return Move row goes to its air version at once
+/// (`hand_to_air`), not only when its ground version has no plan, so the lane measures the air specials themselves.
+pub static TEST_AIR: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The grabs to plan and the facing they must have (+1 facing you, -1 away, 0 either) for a Grab return.
 fn grab_plan_set() -> (&'static [GroundMove], i8) {
@@ -4656,7 +4663,7 @@ fn forced_plan(tag: u32) -> Option<(bool, Plan)> {
                 }
                 let plan = Plan {
                     jump_on: v[0] as u32, run: v[1] as u32, short: v[2] != 0, double_on: v[3] as u32, fast_fall_on: v[4] as u32,
-                    stick: v[5] as i8, attack_on: v[6] as u32, hit_on: 0, hit_frame: 0, margin: 0.0, robust: false, deep: false, sling: 0,
+                    stick: v[5] as i8, attack_on: v[6] as u32, hit_on: 0, hit_frame: 0, margin: 0.0, robust: false, deep: false, sling: 0, flip: 0,
                 };
                 Some((w.first()?.parse().ok()?, *w.get(1)? == "1", plan))
             })
@@ -4747,6 +4754,12 @@ fn choices(moves: PartnerMove, away: bool) -> [Option<(Hit, bool)>; CHOICES] {
         PartnerMove::UP_AIR => asked(Aerial::Uair),
         PartnerMove::DOWN_AIR => asked(Aerial::Dair),
         PartnerMove::DAIR_METEOR => two(with_turn(meteor(Aerial::Dair)), None),
+        // A special on the Return Move row whose ground version made no plan (`watch_ground` hands it on, TAIGA-1-US-31): its air
+        // version, any of its hits.
+        PartnerMove::NEUTRAL_SPECIAL if !partner_is_zelda() => any_of(Aerial::SpN, away),
+        PartnerMove::SIDE_SPECIAL if !partner_is_zelda() => any_of(Aerial::SpS, away),
+        PartnerMove::UP_SPECIAL if !partner_is_zelda() => any_of(Aerial::SpHi, away),
+        PartnerMove::DOWN_SPECIAL if !partner_is_zelda() => any_of(Aerial::SpLw, away),
         _ if !partner_is_zelda() => auto_any(away),
         _ if away => two(with_turn(weakest(Aerial::Bair)), with_turn(weakest(Aerial::Fair))),
         _ => two(with_turn(weakest(Aerial::Fair)), None),
@@ -5040,15 +5053,58 @@ fn air_string_press(boma: *mut BattleObjectModuleAccessor, r: &mut Rep) -> bool 
     }
 }
 
-/// The aerial the move is, for the attack input.
-unsafe fn air_kind(hit: &Hit) -> i32 {
-    match hit.aerial {
+/// The aerial the move is, for the attack input. None for an air special (TAIGA-1-US-31): it's pressed with the special button and
+/// its stick (`air_special_press`), no aerial command.
+unsafe fn air_kind(hit: &Hit) -> Option<i32> {
+    Some(match hit.aerial {
         Aerial::Fair => *FIGHTER_COMMAND_ATTACK_AIR_KIND_F,
         Aerial::Bair => *FIGHTER_COMMAND_ATTACK_AIR_KIND_B,
         Aerial::Nair => *FIGHTER_COMMAND_ATTACK_AIR_KIND_N,
         Aerial::Uair => *FIGHTER_COMMAND_ATTACK_AIR_KIND_HI,
         Aerial::Dair => *FIGHTER_COMMAND_ATTACK_AIR_KIND_LW,
+        Aerial::SpN | Aerial::SpS | Aerial::SpHi | Aerial::SpLw => return None,
+    })
+}
+
+/// An air special's press (TAIGA-1-US-31): the special button, the stick as the capture pressed it (sp10: neutral, toward the facing
+/// `lr`, up, down). Wavebounced (`Plan::flip` 2), as sp12 pressed it: the stick back (the neutral special at `AIR_TURN_PRESS_X`, a
+/// turnaround; the side special full back).
+fn air_special_press(hit: &Hit, held: Buttons, lr: f32, flip: u8) -> MappedInputs {
+    let buttons = Buttons::from_bits_truncate(SPECIAL.bits() | held.bits());
+    let back = -(lr.signum() as i8);
+    match hit.aerial {
+        Aerial::SpN if flip == 2 => pad_xy(buttons, back * AIR_TURN_PRESS_X, 0),
+        Aerial::SpS if flip == 2 => pad_xy(buttons, back * STICK, 0),
+        Aerial::SpS => pad_xy(buttons, lr.signum() as i8 * STICK, 0),
+        Aerial::SpHi => pad_xy(buttons, 0, STICK),
+        Aerial::SpLw => pad_xy(buttons, 0, -STICK),
+        _ => pad_xy(buttons, 0, 0),
     }
+}
+
+/// The stick under an air move once it's out: the plan's drift, except under an air special, whose path (`Move::phys`) the capture
+/// measured with the stick let go; B-reversed (`Plan::flip` 1) the stick back, wavebounced (2) forward, for `REV_HOLD` frames after
+/// its press (`since`: frames since it), against or along the facing it was pressed with (`press_lr`), as sp11 and sp12 held it.
+fn under_attack_stick(hit: &Hit, stick: i8, flip: u8, since: u32, press_lr: f32) -> i8 {
+    if !hit.aerial.is_special() {
+        return stick;
+    }
+    let way = press_lr.signum() as i8;
+    match flip {
+        1 if since >= 1 && since <= training_mod_partner::plan::REV_HOLD => -way * STICK,
+        2 if since >= 1 && since <= training_mod_partner::plan::REV_HOLD => way * STICK,
+        _ => 0,
+    }
+}
+
+/// The neutral special's turnaround press in the air (sp12; story 32's ground `TURN_PRESS_X`: 40 to 76 turns it, 88 on is the side
+/// special).
+const AIR_TURN_PRESS_X: i8 = 52;
+
+/// Whether the partner shows the air move it pressed: the aerial's status, or for an air special any status but a jump's or a fall's
+/// (the specials' own, each fighter's).
+fn in_air_move(hit: &Hit, status: i32) -> bool {
+    if hit.aerial.is_special() { !free_in_air(status) && status != *FIGHTER_STATUS_KIND_JUMP_SQUAT } else { status == *FIGHTER_STATUS_KIND_ATTACK_AIR }
 }
 
 /// Where a move stands among its aerial's.
@@ -5078,6 +5134,10 @@ fn move_name(hit: &Hit) -> (&'static str, &'static str) {
         Aerial::Bair => [("bair", "Back air"), ("bair", "Late back air"), ("bair_sweet", "Back air sweet spot"), ("bair_meteor", "Back air meteor")],
         Aerial::Uair => [("uair", "Up air"), ("uair", "Late up air"), ("uair_sweet", "Up air sweet spot"), ("uair_meteor", "Up air meteor")],
         Aerial::Dair => [("dair", "Down air"), ("dair", "Late down air"), ("dair_sweet", "Down air sweet spot"), ("dair_meteor", "Down air meteor")],
+        Aerial::SpN => [("sp_air_n", "Air neutral special"); 4],
+        Aerial::SpS => [("sp_air_s", "Air side special"); 4],
+        Aerial::SpHi => [("sp_air_hi", "Air up special"); 4],
+        Aerial::SpLw => [("sp_air_lw", "Air down special"); 4],
     };
     // A split hit (`Hit::split`): the meteor, or the aerial's other boxes, doing as much.
     if hit.split {
@@ -5269,6 +5329,13 @@ unsafe fn stage_floors(boma: &mut BattleObjectModuleAccessor) -> Vec<(f32, f32, 
 
 /// Sets the rep's floors and its hops falling on to the lowest of them, for a jump from `y` (its takeoff height) at `x`.
 unsafe fn set_floors(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, x: f32, y: f32) {
+    // The floor either side for a helpless air special (`plan::set_stage_x`, TAIGA-1-US-31): unbounded where it runs past the
+    // probe's reach.
+    let (lo, hi) = floor_span(boma, x, y);
+    training_mod_partner::plan::set_stage_x(
+        if lo - FLOOR_STEP < x - FLOOR_REACH { f32::NEG_INFINITY } else { lo },
+        if hi + FLOOR_STEP > x + FLOOR_REACH { f32::INFINITY } else { hi },
+    );
     r.floors = stage_floors(boma);
     r.hop_ext.clear();
     r.short_ext.clear();
@@ -5455,7 +5522,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             let stick = r.plan.map_or(0, |p| p.stick) * STICK;
             let airborne = r.plan.map_or(0, |p| p.attack_on) + MotionModule::frame(boma).floor() as u32;
             let down = fast_fall_flick(r, airborne + 2);
-            publish(pad_xy(NEUTRAL, stick, down), Some(air_kind(&r.chosen)), r, now);
+            publish(pad_xy(NEUTRAL, under_attack_stick(&r.chosen, stick, 0, 0, r.press_lr), down), air_kind(&r.chosen), r, now);
         }
         if !later && (r.sent_x.is_some() || now.wrapping_sub(hit_frame) > SENT_WAIT_FRAMES) {
             return Some(outcome(r));
@@ -5591,7 +5658,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
             let gate_open = r.gate().map_or(false, |g| now + 1 >= g);
             let straight_up = Some(Plan {
                 jump_on: 1, run: 0, short: false, double_on: 0, fast_fall_on: 0, stick: 0, attack_on: base_kit().first_attack, hit_on: 0, hit_frame: 0, margin: 0.0,
-                robust: false, deep: false, sling: 0,
+                robust: false, deep: false, sling: 0, flip: 0,
             });
             // In an exchange that goes on (`continued`), a swing of yours that whiffs isn't the end: the opponent is still in play
             // and the next swing may be the pass (the feeder ends the exchange once it's free).
@@ -5676,21 +5743,29 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     let held = if !r.from_air && !r.short && !r.drop && now + 1 < jumped + jump_hold_frames() { JUMP } else { NEUTRAL };
 
     if let Some(attacked) = r.attack_frame {
-        if r.attack_seen.is_none() && StatusModule::status_kind(boma) == *FIGHTER_STATUS_KIND_ATTACK_AIR {
+        if r.attack_seen.is_none() && in_air_move(&r.chosen, StatusModule::status_kind(boma)) {
             r.attack_seen = Some(now);
         }
+        // An air special's statuses (each fighter's own after the first) restart its motion: its frames are counted from the press,
+        // less its hitlag, as a string's.
+        let special = r.chosen.aerial.is_special();
         let stick = r.plan.map_or(0, |p| p.stick) * STICK;
         let kind = air_kind(&r.chosen);
         // Motion time also accounts for the attacker's hitlag slowdown, which need not
         // set StopModule::is_stop (h3full: motion 6.0..6.2 over eight real frames).
-        let attack_age = MotionModule::frame(boma).floor().max(0.0) as u32;
+        let attack_age = if special {
+            r.attack_seen.map_or(0, |s| now.saturating_sub(s + r.attack_stopped))
+        } else {
+            MotionModule::frame(boma).floor().max(0.0) as u32
+        };
         let planned_airborne = if r.attack_seen.is_some() {
             r.plan.map_or(airborne.max(0) as u32, |p| p.attack_on + attack_age)
         } else { airborne.max(0) as u32 };
         let down = fast_fall_flick(r, planned_airborne + 2);
         // An aerial string's next part (follow-through): attack again in the part's window.
         let buttons = if air_string_press(boma, r) { Buttons::from_bits_truncate(ATTACK.bits() | held.bits()) } else { held };
-        publish(pad_xy(buttons, stick, down), Some(kind), r, now);
+        let flip = r.plan.map_or(0, |p| p.flip);
+        publish(pad_xy(buttons, under_attack_stick(&r.chosen, stick, flip, now + 1 - attacked, r.press_lr), down), kind, r, now);
         r.last_stick = stick.signum();
         let last_box = r.attack.boxes.iter().map(|b| b.frame).max().unwrap_or(0);
         if StopModule::is_stop(boma) {
@@ -5699,7 +5774,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         // Counted in the aerial's own frames: each hit's hitlag holds it (Pit's neutral air's holds put its last hit some 30
         // frames later).
         // A string's parts each start their motion over: its frames are counted from the attack's press, less its hitlag.
-        let shown = if r.chosen.string {
+        let shown = if r.chosen.string || special {
             (now + 1).saturating_sub(attacked + r.attack_stopped) as f32
         } else if r.attack_seen.is_some() {
             MotionModule::frame(boma) + 1.0
@@ -5708,7 +5783,7 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         };
         let in_string = r.chosen.string
             && partner_kit().air_string(r.chosen.aerial).map_or(false, |s| s.parts.iter().any(|(m, _)| hash40(m) == MotionModule::motion_kind(boma)));
-        let left_attack = r.attack_seen.is_some() && StatusModule::status_kind(boma) != *FIGHTER_STATUS_KIND_ATTACK_AIR && !in_string;
+        let left_attack = r.attack_seen.is_some() && !special && StatusModule::status_kind(boma) != *FIGHTER_STATUS_KIND_ATTACK_AIR && !in_string;
         if shown >= (last_box + ATTACK_DONE_AFTER) as f32 || left_attack || (!in_air && now > attacked + 1) {
             partner::publish(MappedInputs::empty(), None);
             return Some(outcome(r));
@@ -5809,9 +5884,14 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     let stick = if r.drop && now + 1 < jumped + DROP_HOLD { 0 } else { stick };
     if shows_on >= p.attack_on {
         r.attack_frame = Some(now + 1);
+        if r.chosen.aerial.is_special() {
+            r.press_lr = lr;
+            publish(air_special_press(&r.chosen, held, lr, p.flip), None, r, now);
+            return None;
+        }
         let buttons = Buttons::from_bits_truncate(ATTACK.bits() | held.bits());
         let kind = air_kind(&r.chosen);
-        publish(pad_xy(buttons, stick, down), Some(kind), r, now);
+        publish(pad_xy(buttons, stick, down), kind, r, now);
     } else {
         publish(pad_xy(held, stick, down), None, r, now);
     }
@@ -6108,7 +6188,13 @@ pub fn detail() -> String {
             (Some(p), _) => hit_name(&p, r.hit.map_or(0.0, |h| h.1)).0,
             (None, Some(gh)) => gh.mv.name(),
             (None, None) => move_name(&r.chosen).0,
-        },
+        }
+        .to_string()
+            + match r.plan.map_or(0, |p| p.flip) {
+                1 if r.ground_hit.is_none() && r.special_plan.is_none() => "_brev",
+                2 if r.ground_hit.is_none() && r.special_plan.is_none() => "_wave",
+                _ => "",
+            },
         if r.ground_hit.is_some() { wanted_range(r.attack.wanted_from, r.attack.wanted_below) } else { wanted(&r.chosen) },
         match r.moves {
             PartnerMove::FORWARD_AIR => "fair",
@@ -6328,6 +6414,25 @@ fn ground_with_tiers_above(hit: GroundHit) -> GroundHit {
     out
 }
 
+/// A special on the Return Move row whose ground version has no plan (or no hit) now: if the kit has hits for its air version, the
+/// rep goes on as an air move (`choices` gives the air special), its jump and press planned by the aerial planner. True if handed on.
+fn hand_to_air(r: &mut Rep, mv: GroundMove) -> bool {
+    let air = match mv {
+        GroundMove::SpecialN => Aerial::SpN,
+        GroundMove::SpecialS => Aerial::SpS,
+        GroundMove::SpecialHi => Aerial::SpHi,
+        GroundMove::SpecialLw => Aerial::SpLw,
+        _ => return false,
+    };
+    if partner_is_zelda() || partner_kit().hits_of(air).next().is_none() || partner_kit().air_phys[air.index()].is_none() {
+        return false;
+    }
+    r.ground_move = None;
+    #[cfg(feature = "partner_test")]
+    rep::note(format!("AIRSP handed {} to {}", mv.name(), air.name()));
+    true
+}
+
 /// At The Hit with a ground attack on the Return Move row (milestone 3): once the launch is final and the reaction time has passed,
 /// with the partner standing (its AI held until it is), plans the attack where it stands or out of a dash (`plan_ground`), within the
 /// floor either side and short of the other fighters on the ground. The first of its hits (`ground_options`) that lands well is taken;
@@ -6335,6 +6440,9 @@ fn ground_with_tiers_above(hit: GroundHit) -> GroundHit {
 unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, status: i32, mv: GroundMove)
                        -> Watched {
     let Some(contact) = r.contact else { return Watched::Wait };
+    if TEST_AIR.load(core::sync::atomic::Ordering::Relaxed) && hand_to_air(r, mv) {
+        return Watched::Wait;
+    }
     let toward = if r.p1_x >= x { 1.0 } else { -1.0 };
     // Grab (TAIGA-1-US-9): the standing, dash and pivot grab, each facing the way the menu asks (toward you or away), the best that
     // lands taken (`best_ground`). The throw then goes toward you either way (`ground_frame`): forward facing you, back facing away.
@@ -6348,6 +6456,9 @@ unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         ground_options(mv, toward)
     };
     if options.is_empty() {
+        if hand_to_air(r, mv) {
+            return Watched::Wait;
+        }
         return Watched::Over("no_move", ground_no_move(mv));
     }
     let Some(launched) = r.launch_final else {
@@ -6436,6 +6547,10 @@ unsafe fn watch_ground(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
         chosen.map(|(_, p)| p.miss).or(tried.first().and_then(|(_, p)| p.map(|p| p.miss))).flatten()
     ));
     let Some((hit, planned)) = chosen else {
+        // A special whose air version is in the kit: planned from here on as an air move, a jump and the special (TAIGA-1-US-31).
+        if hand_to_air(r, mv) {
+            return Watched::Wait;
+        }
         // Kept held, standing, to plan again as the target comes down: let go, its AI walked it off and it never stood again in
         // time (PC lane m3a, Mario vs Fox, 2026-11-19: 44 of 80 reps "busy", each after one plan out of reach).
         hold(r, boma, now, status, false, in_time);
@@ -6619,14 +6734,21 @@ unsafe fn ground_frame(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     };
     // A jump-canceled up smash (`GroundPlan::jc`): the jump with the stick against the dash, then the C-stick up in the jump squat (the
     // game's mapping of it: Attack | Smash | CStickOn with the main stick up; the main stick held sideways read as a jump, jc4).
-    let input = if p.jc && on == press_on - JC_SQUAT {
+    let jc_special = p.jc && hit.mv == GroundMove::SpecialHi;
+    let input = if jc_special && on + 1 == press_on {
+        // The jump-canceled up special (`GroundMotion::jc_carry`): the jump with the run's stick on, the up special next (sp11).
         pad(JUMP, lr * STICK)
-    } else if p.jc && on == press_on - JC_SQUAT + 1 {
+    } else if jc_special && on == press_on {
+        r.attack_frame = Some(now + 1);
+        pad_xy(SPECIAL, 0, STICK)
+    } else if !jc_special && p.jc && on == press_on - JC_SQUAT {
+        pad(JUMP, lr * STICK)
+    } else if !jc_special && p.jc && on == press_on - JC_SQUAT + 1 {
         r.attack_frame = Some(now + 1);
         let mut i = pad_xy(Buttons::from_bits_truncate(SMASH.bits() | Buttons::CSTICK_ON.bits()), 0, STICK);
         i.rstick_y = STICK;
         i
-    } else if p.jc && on >= press_on - JC_SQUAT && on <= press_on {
+    } else if !jc_special && p.jc && on >= press_on - JC_SQUAT && on <= press_on {
         pad(NEUTRAL, 0)
     } else if on == press_on {
         r.attack_frame = Some(now + 1);
