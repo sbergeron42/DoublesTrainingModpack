@@ -12,7 +12,7 @@
 //! a game thread busy on that core leaves a lowest-priority thread no time. With all cores allowed the kernel can run it on
 //! whichever one goes idle.
 
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -46,6 +46,20 @@ static PRIORITY_NOW: AtomicI32 = AtomicI32::new(-1);
 /// The cores it may run on, and the one its last job ended on (-1 until then), for the log.
 static CORE_MASK: AtomicU64 = AtomicU64::new(0);
 static LAST_CORE: AtomicI32 = AtomicI32::new(-1);
+/// The thread itself, once started (`boost`).
+static THREAD: AtomicPtr<skyline::nn::os::ThreadType> = AtomicPtr::new(core::ptr::null_mut());
+
+/// While the game's thread waits for a job's answer (the head start, TAIGA-1-US-21): the thread back at the priority it started
+/// with (`true`), so it isn't left the time a frame leaves free; then at the lowest again (`false`).
+pub fn boost(on: bool) {
+    let thread = THREAD.load(Relaxed);
+    let priority = if on { PRIORITY_WAS.load(Relaxed) } else { LOWEST_PRIORITY };
+    if !thread.is_null() && priority >= 0 {
+        unsafe {
+            skyline::nn::os::ChangeThreadPriority(thread, priority);
+        }
+    }
+}
 
 /// Hands a job to the thread, starting it the first time. False if the thread couldn't be made or the queue was busy this instant
 /// (the job is dropped: the plan's frame then searches as before).
@@ -78,6 +92,7 @@ pub fn cores() -> (u64, i32) {
 fn worker_loop() {
     unsafe {
         let me = skyline::nn::os::GetCurrentThread();
+        THREAD.store(me, Relaxed);
         PRIORITY_WAS.store(skyline::nn::os::GetThreadPriority(me), Relaxed);
         skyline::nn::os::ChangeThreadPriority(me, LOWEST_PRIORITY);
         PRIORITY_NOW.store(skyline::nn::os::GetThreadPriority(me), Relaxed);

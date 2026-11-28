@@ -83,6 +83,9 @@ partner_shadow_early = []
 # TAIGA-1-US-21: a hash of what the searches before the launch read, each frame from your move's start (HS lines), to measure
 # how early a search on the plan worker could start and still read the same. A test build only; the searches run as without it.
 partner_hs_probe = ["partner_test"]
+# TAIGA-1-US-21: E_pre and pre-positioning searched on the plan worker from your move's start (the head start); shadow by default,
+# live with partner/headstart.txt saying "live". Test builds only, with the HS lines.
+partner_headstart = ["partner_hs_probe"]
 # With partner_test: each other fighter's hurtboxes in hitstun, with their depth, in the drill log (U3 lines), every frame.
 partner_hurt3d = []
 # With partner_test: every fighter's jostle box (the push between fighters) each frame, as the game holds it (J lines).
