@@ -5790,8 +5790,8 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         // Counted in the aerial's own frames: each hit's hitlag holds it (Pit's neutral air's holds put its last hit some 30
         // frames later).
         // A string's parts each start their motion over: its frames are counted from the attack's press, less its hitlag.
-        // A special from the frame before it came out: the press's frame, unless it came out late (`AirPhys::press_from`: Greninja's
-        // air side special pressed on airborne frame 1 came out 6 frames on, and the rep ended before its boxes; TAIGA-1-US-44).
+        // A special from the frame before it came out: the press's frame, unless it came out late (Greninja's air side special came
+        // out 6 frames after its press, and the rep ended before its boxes; box lane us31h, TAIGA-1-US-44).
         let shown = if special {
             let from = r.attack_seen.map_or(attacked, |s| s.saturating_sub(1).max(attacked));
             (now + 1).saturating_sub(from + r.attack_stopped) as f32

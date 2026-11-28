@@ -472,11 +472,6 @@ pub struct AirPhys {
     /// It leaves the partner helpless (the capture saw FALL_SPECIAL, status 0x10): the planner takes it only where its path ends
     /// over the stage (`STAGE_X`), not off stage (TAIGA-1-US-31).
     pub helpless: bool,
-    /// The earliest airborne frame it shows on (0: any, as an aerial): pressed sooner it comes out on that frame anyway. Greninja's
-    /// air side special pressed on airborne frame 1 stayed in his jump 5 frames and came out on 6 (box lane us31h, all 6 reps; every
-    /// other fighter's air special pressed then came out on frame 1: 86 reps), so plans with it sooner missed (TAIGA-1-US-44). The
-    /// kit's 9th `phys_` value.
-    pub press_from: u32,
 }
 
 /// The stage's floor either side of the partner, `[left, right]` as f32 bits, set by the mod at each takeoff (`set_stage_x`):
@@ -4166,8 +4161,7 @@ fn plan_with_at(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest:
             cost.part_ticks[0] += t_push - t_arc;
             cost.part_ticks[1] += t_reach - t_push;
             cost.part_ticks[2] += t_attack - t_reach;
-            let press_from = kit.attack.phys.map_or(0, |p| p.press_from);
-            for attack_on in attack_from.max(from).max(kit.first_attack).max(press_from)..=kit.hop.len() as u32 {
+            for attack_on in attack_from.max(from).max(kit.first_attack)..=kit.hop.len() as u32 {
                 if first_box_on(attack_on) > horizon && earliest_window != u32::MAX {
                     break; // this attack and every later one come out after the target has landed
                 }

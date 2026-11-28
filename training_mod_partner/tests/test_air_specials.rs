@@ -57,27 +57,10 @@ fn the_built_in_mario_kit_marks_his_air_up_special_helpless_and_the_stage_bounds
 }
 
 #[test]
-fn a_kit_phys_takes_an_optional_helpless_and_earliest_frame() {
-    // TAIGA-1-US-44: Greninja's air side special shows on airborne frame 6 at the soonest (9th value); 7 or 8 values: any frame.
-    use training_mod_partner::kit::Aerial;
-    let text = training_mod_partner::kit::generated_kit_file(0).unwrap();
-    let base = FighterKit::parse(&text).unwrap();
-    assert_eq!(base.air_phys[Aerial::SpHi.index()].map(|p| p.press_from), Some(0));
-    // Mario's own phys_sp_air_hi value, swapped for each case.
-    let at = text.find("phys_sp_air_hi=").expect("Mario's kit has an air up special") + "phys_sp_air_hi=".len();
-    let end = at + text[at..].find(char::is_whitespace).unwrap();
-    for (phys, helpless, from) in [("1,-9,0.18,1.85,1,0,2", false, 0), ("1,-9,0.18,1.85,1,0,2,1", true, 0), ("1,-9,0.18,1.85,1,0,2,0,6", false, 6)] {
-        let kit = FighterKit::parse(&format!("{}{}{}", &text[..at], phys, &text[end..])).unwrap();
-        let p = kit.air_phys[Aerial::SpHi.index()].expect(phys);
-        assert_eq!((p.helpless, p.press_from), (helpless, from), "{phys}");
-    }
-}
-
-#[test]
 fn an_air_special_that_keeps_the_jump_moves_as_the_jump() {
     // Mario's air Fireball (capture sp10): it keeps his jump, gravity 0.087, fall cap 1.5. From 1.03 up its 10th frame is 5.51 up
     // (captured 5.56); falling at the cap it drops 1.5 a frame.
-    let fireball = AirPhys { m: 1.0, lo: -9.0, g: 0.087, cap: 1.5, mx: 1.0, brake: 0.0, from: 0, helpless: false, press_from: 0 };
+    let fireball = AirPhys { m: 1.0, lo: -9.0, g: 0.087, cap: 1.5, mx: 1.0, brake: 0.0, from: 0, helpless: false };
     let p = fireball.path(0.0, 1.03, &[], &[]);
     assert!((p[9].1 - 5.515).abs() < 0.01, "{:?}", p[9]);
     let fall = fireball.path(0.5, -1.5, &[], &[]);
@@ -88,7 +71,7 @@ fn an_air_special_that_keeps_the_jump_moves_as_the_jump() {
 fn a_b_reverse_turns_its_momentum_and_own_motion_and_a_wavebounce_only_its_momentum() {
     // Coming in at 1.0 along the facing, no gravity, no brake, a root of 2 a frame along: on frame 4 it turns.
     let along: Vec<f32> = (1..=10).map(|k| 2.0 * k as f32).collect();
-    let ph = AirPhys { m: 1.0, lo: -9.0, g: 0.0, cap: 9.0, mx: 1.0, brake: 0.0, from: 0, helpless: false, press_from: 0 };
+    let ph = AirPhys { m: 1.0, lo: -9.0, g: 0.0, cap: 9.0, mx: 1.0, brake: 0.0, from: 0, helpless: false };
     let plain = ph.path(1.0, 0.0, &[], &along);
     assert!((plain[5].0 - 18.0).abs() < 1e-4, "{:?}", plain[5]);
     // B-reversed: frames 1-3 as plain (3 each: 9), then -3 each (frame 6: 9 - 9 = 0), plus the drift from frame 4 on.
@@ -106,7 +89,7 @@ fn a_b_reverse_turns_its_momentum_and_own_motion_and_a_wavebounce_only_its_momen
 fn from_its_own_motion_frame_on_it_follows_its_root_whatever_it_came_in_at() {
     // A special whose own motion takes over on frame 3: frames 1-2 by the jump, then frame 2's place plus the root.
     let up = [0.0, 0.0, 5.0, 12.0];
-    let ph = AirPhys { m: 1.0, lo: -9.0, g: 0.1, cap: 2.0, mx: 0.0, brake: 0.0, from: 3, helpless: false, press_from: 0 };
+    let ph = AirPhys { m: 1.0, lo: -9.0, g: 0.1, cap: 2.0, mx: 0.0, brake: 0.0, from: 3, helpless: false };
     for vy in [1.0f32, -1.0] {
         let p = ph.path(0.0, vy, &up, &[]);
         let at2 = (vy - 0.1) + (vy - 0.2);
