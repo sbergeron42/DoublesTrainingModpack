@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -67,7 +67,6 @@ struct Request {
 }
 
 static REQUEST: Mutex<Option<Request>> = Mutex::new(None);
-static REPLIED: Condvar = Condvar::new();
 
 fn now_ms() -> u64 {
     START.elapsed().as_millis() as u64
@@ -183,11 +182,15 @@ fn handle(line: &str) -> String {
     }
 }
 
+/// Posts the request and polls for the draw hook's answer every 2 ms. No Condvar: Skyline's std asserts in
+/// Condvar::wait_timeout when the wait does time out ("r == libc::ETIMEDOUT || r == 0", pthread_switch.rs:148,
+/// 2026-11-28, a request for a layout that had just closed).
 fn ask(layout: &str, what: Ask) -> String {
-    let mut slot = REQUEST.lock().unwrap();
-    *slot = Some(Request { layout: layout.to_string(), ask: what, reply: None });
+    *REQUEST.lock().unwrap() = Some(Request { layout: layout.to_string(), ask: what, reply: None });
     let deadline = Instant::now() + REPLY_WAIT;
     loop {
+        std::thread::sleep(Duration::from_millis(2));
+        let mut slot = REQUEST.lock().unwrap();
         if let Some(reply) = slot.as_mut().and_then(|r| r.reply.take()) {
             *slot = None;
             return match reply {
@@ -195,12 +198,10 @@ fn ask(layout: &str, what: Ask) -> String {
                 Err(e) => err(&e),
             };
         }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if Instant::now() >= deadline {
             *slot = None;
             return err("layout not drawn");
         }
-        slot = REPLIED.wait_timeout(slot, left).unwrap().0;
     }
 }
 
@@ -249,7 +250,6 @@ pub unsafe fn on_draw(layout_name: &str, root: *const Pane) {
         },
     });
     drop(slot);
-    REPLIED.notify_all();
 }
 
 unsafe fn name_of(p: *const Pane) -> &'static str {
