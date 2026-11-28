@@ -337,7 +337,7 @@ fn base_kit() -> Kit<'static> {
         kit.kit(NO_MOVE, &OTHER_REST)
     }
 }
-const NO_COST: Cost = Cost { us: [0; 4], setup_us: 0, arcs: [0; 4], trials: [0; 4], skipped: [0; 4], checks: [0; 4], calls: 0, part_ticks: [0; 4] };
+const NO_COST: Cost = Cost { us: [0; 4], setup_us: 0, arcs: [0; 4], trials: [0; 4], skipped: [0; 4], checks: [0; 4], calls: 0, part_ticks: [0; 4], attack_ticks: [0; 3] };
 
 /// One DI's flight, from the frame after the hit: the target where it was through the rest of the hitlag, then flying. Hitstun
 /// left on the same frames, and the index it lands on.
@@ -1111,14 +1111,16 @@ fn us_since(start: Instant) -> u32 {
 /// `cost=` plans searched / their setup / the four parts of the passes' inner loop (building arcs, the jostle push, the reach map,
 /// the attacks tried) / the rest of the passes / the search's time outside the planner (flights, kits, floors); then `work=` arcs,
 /// attacks tried in full, attacks the reach map answered and robustness checks, summed over the passes; then `share=` the arcs taken
-/// from the search's `ArcShare` and the arcs built.
+/// from the search's `ArcShare`, the arcs built, the reach maps taken and the reach maps made; then `attack=` the attacks part
+/// split, in microseconds: attacks the reach map answered, attacks tried in full, robustness checks.
 fn cost_note(c: &Cost, total_us: u32, share: &ArcShare) -> String {
     let parts = c.part_us();
     let passes: u32 = c.us.iter().sum();
     let in_parts: u32 = parts.iter().sum();
-    let (taken, built) = share.stats();
+    let [taken, built, maps_taken, maps_made] = share.stats();
+    let [answered, tried, checked] = c.attack_us();
     format!(
-        "cost={}/{}/{}/{}/{}/{}/{}/{}:work={}/{}/{}/{}:share={taken}/{built}",
+        "cost={}/{}/{}/{}/{}/{}/{}/{}:work={}/{}/{}/{}:share={taken}/{built}/{maps_taken}/{maps_made}:attack={answered}/{tried}/{checked}",
         c.calls,
         c.setup_us,
         parts[0],
