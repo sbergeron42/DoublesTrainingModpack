@@ -2688,7 +2688,7 @@ unsafe fn hs_line(r: &Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f
         g.f(x0);
         g.f(x1);
     }
-    rep::note(format!(
+    rep::note_early(format!(
         "HS f={now} P={:016x} O={:016x} A={:016x} T={:016x} F={:016x} R={:016x} S={:016x} px={x:.3} pvx={vx:.3} ps={status} ax={:.3} fan={}",
         p.0, o.0, a.0, t.0, f.0, s.0, g.0, r.p1_x, r.fan.len()
     ));
