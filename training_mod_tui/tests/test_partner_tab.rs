@@ -285,7 +285,7 @@ fn old_partner_rows_convert() {
     assert_eq!((m[PARTNER_ROW].clone(), m[DRILL_ROW].clone()), (serde_json::json!([0, 1, 0, 0, 0]), serde_json::json!([0, 0, 1])));
     let done = serde_json::json!({ PARTNER_ROW: [0, 1, 0, 0, 0], DRILL_ROW: [1, 0, 0], LINE_UP_ROW: [1, 0], START_POSITION_ROW: [1, 0] });
     assert_eq!(conv(done.clone()), done);
-    // An old row of another length is dropped (it loads as its default).
+    // An old row of another length is dropped (it loads as its default); the file is still from before the Drill: Feed Only.
     let m = conv(serde_json::json!({ "partner": [0, 1, 0], OLD_POSITIONING_ROW: [1, 0] }));
-    assert!(m.as_object().unwrap().is_empty());
+    assert_eq!(m, serde_json::json!({ DRILL_ROW: [0, 0, 1] }));
 }
