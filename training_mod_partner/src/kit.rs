@@ -183,6 +183,10 @@ pub struct BoxData {
     pub sit: u32,
     /// A ground attack's box (`GroundBox`): it holds only under `GROUND_HOLD_BKB` too (`holds`).
     pub ground: bool,
+    /// A projectile's box (`gdetach`, TAIGA-1-US-28): it launches however little it grows (Mario's Fireball: 5%, kbg 20, bkb 35).
+    /// Nothing follows a projectile's hit to hold the target in for, so the planner judges it as any hit: by the hitstun it gives
+    /// against what the target has left, and the way it sends.
+    pub launches: bool,
 }
 
 /// One box of an aerial on one attack frame, as captured.
@@ -409,13 +413,21 @@ impl KitBox {
     }
 }
 
+/// A fixed knockback box's knockback on a weight-100 target, as the game works it (`knockback::knockback`: 1 + fkb / 2 in place
+/// of the percent's part): ((1 + fkb / 2) x 200 / 200 x 1.4 + 18) x kbg / 100 + bkb. The target's weight moves it little: Mario
+/// (98) gets 0.6% more than this from Mario's Cape.
+pub fn fixed_launch(b: &BoxData) -> f32 {
+    ((1.0 + b.fkb / 2.0) * 1.4 + 18.0) * b.hitbox.kbg / 100.0 + b.hitbox.bkb
+}
+
 impl BoxData {
     /// It holds the target in rather than launching it: fixed knockback, an autolink angle, or little knockback growth (and for a
     /// ground attack's box, little base knockback as well).
     pub fn holds(&self) -> bool {
-        self.fkb > 0.0
+        !(self.launches && !AUTOLINK.contains(&self.angle))
+            && (self.fkb > 0.0
             || AUTOLINK.contains(&self.angle)
-            || (self.hitbox.kbg < HOLD_KBG && !(self.ground && self.hitbox.bkb >= GROUND_HOLD_BKB))
+            || (self.hitbox.kbg < HOLD_KBG && !(self.ground && self.hitbox.bkb >= GROUND_HOLD_BKB)))
     }
 
     /// Its send mode as the knockback model takes it: one by position, back, or else the way the attacker faces.
@@ -798,6 +810,10 @@ pub struct FighterKit {
     /// `plan::REV_HOLD` frames, so the special keeps the facing it had; `turn` the frame it faces that way again. Its paths are
     /// along the facing against the final one (as `grev`'s against `lr`), so the planner reads them as a reversed special's.
     pub ground_wave: [Option<RevSpecial>; GROUND_MOVE_COUNT],
+    /// A projectile special's first frame of its projectile's boxes (`gdetach <move>=<frame>`, TAIGA-1-US-28; `GroundMotion::detach`).
+    pub ground_detach: [u32; GROUND_MOVE_COUNT],
+    /// Moves whose fixed knockback boxes launch rather than hold (`gfixed <move>=1`, TAIGA-1-US-28).
+    pub ground_fixed: [bool; GROUND_MOVE_COUNT],
     /// How each move moves the partner (the `.gatk` lines, SSBU Reversing Agent `.lab/partner/hurtfiles/gm_attack.py`): whether its
     /// motion moves the fighter (`gmotion`, motion_list.bin's move flag), the rule's worst error on its ground captures (`gcheck`,
     /// none where it wasn't captured: an angled move takes its straight move's), and the up and down smashes' start in frames
@@ -1058,6 +1074,7 @@ fn parse_box_data(words: &[&str]) -> Result<BoxData, String> {
         send: SendMode::parse(field(words, "send")?).ok_or("unknown send=")?,
         sit: u32::from_str_radix(sit.trim_start_matches("0x"), 16).map_err(|_| "sit= isn't hex")?,
         ground: false,
+        launches: false,
     })
 }
 
@@ -1112,6 +1129,8 @@ impl FighterKit {
             ground_rev: [None; GROUND_MOVE_COUNT],
             ground_turn: [None; GROUND_MOVE_COUNT],
             ground_wave: [None; GROUND_MOVE_COUNT],
+            ground_detach: [0; GROUND_MOVE_COUNT],
+            ground_fixed: [false; GROUND_MOVE_COUNT],
             ground_moves: [None; GROUND_MOVE_COUNT],
             ground_check: [None; GROUND_MOVE_COUNT],
             ground_start: [0; GROUND_MOVE_COUNT],
@@ -1217,6 +1236,16 @@ impl FighterKit {
                         "gturn" => kit.ground_turn[g.index()] = rs,
                         "gwave" => kit.ground_wave[g.index()] = rs,
                         _ => kit.ground_rev[g.index()] = rs,
+                    }
+                }
+                "gdetach" => {
+                    for (i, v) in per_move(rest, n)? {
+                        kit.ground_detach[i] = v.parse().map_err(|_| format!("line {}: gdetach {v} isn't a number", n + 1))?;
+                    }
+                }
+                "gfixed" => {
+                    for (i, v) in per_move(rest, n)? {
+                        kit.ground_fixed[i] = v == "1";
                     }
                 }
                 "gcheck" => {
@@ -1340,6 +1369,23 @@ impl FighterKit {
         for g in GROUND_MOVES.into_iter().filter(|g| g.angle() != 0) {
             if kit.ground_check[g.index()].is_none() {
                 kit.ground_check[g.index()] = kit.ground_check[g.straight().index()];
+            }
+        }
+        // A move whose fixed knockback launches (`gfixed`, TAIGA-1-US-28: Mario's Cape, 7%, set knockback 80): each such box's
+        // knockback as the game works it for a weight-100 target (`fixed_launch`), as base knockback with no growth, so the planner's
+        // hitstun and launch take it as the same at any percent, and it isn't a hold.
+        // A projectile's boxes (from its `gdetach` frame on) launch (`BoxData::launches`).
+        for b in kit.ground_boxes.iter_mut() {
+            let d = kit.ground_detach[b.mv.index()];
+            if d > 0 && b.data.hitbox.frame >= d {
+                b.data.launches = true;
+            }
+        }
+        for b in kit.ground_boxes.iter_mut().filter(|b| kit.ground_fixed[b.mv.index()]) {
+            if b.data.fkb > 0.0 && !AUTOLINK.contains(&b.data.angle) {
+                b.data.hitbox.bkb = fixed_launch(&b.data);
+                b.data.hitbox.kbg = 0.0;
+                b.data.fkb = 0.0;
             }
         }
         for g in GROUND_MOVES {
@@ -1640,7 +1686,7 @@ impl FighterKit {
             // `catch_dash_brake_mul` times the ground brake (common.prc 1.6), carried as a start that lasts the whole grab. A stand-in:
             // Falcon's measured slide ignores the speed it starts at (PC lane gr1, 2026-11-22: out of slow dashes this came up to
             // 2.7 units short).
-            return GroundMotion { kind: mv.kind(), moves: false, start: CATCH_DASH_SLIDE, start_brake: CATCH_DASH_BRAKE, lead: 0, reverses: false, first_step: 0.0, skip: 0, carry: None, rev: None, turn: None, wave: None, rev_on: None };
+            return GroundMotion { kind: mv.kind(), moves: false, start: CATCH_DASH_SLIDE, start_brake: CATCH_DASH_BRAKE, lead: 0, reverses: false, first_step: 0.0, skip: 0, carry: None, rev: None, turn: None, wave: None, rev_on: None, detach: 0 };
         }
         GroundMotion {
             kind: mv.kind(),
@@ -1658,6 +1704,7 @@ impl FighterKit {
             turn: self.ground_turn[i],
             wave: self.ground_wave[i],
             rev_on: None,
+            detach: self.ground_detach[i],
         }
     }
 
@@ -1891,6 +1938,7 @@ double_jump shows=2 status=12 2 3.5 5.5 7.25 8.75 10 11 11.75 12.25 12.5 12.5
             send,
             sit: 3,
             ground: false,
+            launches: false,
         }
         .sends();
         assert_eq!(b(SendMode::Forward, 361), Some(Sends::Ahead));
