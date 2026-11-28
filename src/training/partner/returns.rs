@@ -1472,9 +1472,7 @@ unsafe fn preposition(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u
             return;
         }
     };
-    #[cfg(feature = "partner_headstart")]
     let ahead = hs_g_take(r, now, &p);
-    #[cfg(feature = "partner_headstart")]
     if let Some(part) = ahead.as_ref().filter(|_| *HS_MODE == HS_LIVE) {
         let (out, cost) = part.out.clone();
         pre_leave(r, &p, &out);
@@ -1485,7 +1483,6 @@ unsafe fn preposition(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u
     let mut cost = NO_COST;
     let out = pre_compute(r, &p, &mut cost);
     let stats = share.stats();
-    #[cfg(feature = "partner_headstart")]
     hs_g_check(r, now, ahead, &out, &cost);
     pre_finish(r, now, &p, out, &cost, us_since(timer), stats, "");
 }
@@ -1830,9 +1827,7 @@ unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
             return None;
         }
     };
-    #[cfg(feature = "partner_headstart")]
     let ahead = if at_hit { None } else { hs_pre_take(r, now, &e) };
-    #[cfg(feature = "partner_headstart")]
     if let Some(part) = ahead.as_ref().filter(|_| *HS_MODE == HS_LIVE) {
         let out = part.out.clone();
         early_leave(r, &e, &out);
@@ -1841,7 +1836,6 @@ unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     let share = ArcShare::begin();
     let out = early_compute(r, &e);
     let stats = share.stats();
-    #[cfg(feature = "partner_headstart")]
     if !at_hit {
         hs_pre_check(r, now, ahead, &out);
     }
@@ -2854,29 +2848,32 @@ fn no_return(miss: Option<Miss>, hit: &Hit) -> String {
 
 /// The head start (TAIGA-1-US-21): E_pre and pre-positioning (g:) searched on the plan worker from your move's start, with what they
 /// will read on their frame (the gate's), so that frame only checks. Measured first (`HS` lines, 2026-11-28): before the hit nothing
-/// they read moved, 14 frames ahead. Off, shadow or live, from sd:/ultimate/TrainingModpack/partner/headstart.txt ("off", "live";
-/// anything else or none: shadow), read once a boot.
+/// they read moved, 14 frames ahead. Live in every build since 2026-11-28 (the user: "put it on a human build"), after a shadow run
+/// and a live run on Switch 1 with the same plans. Test builds can set it off, shadow or live with
+/// sd:/ultimate/TrainingModpack/partner/headstart.txt ("off", "shadow"; anything else or none: live), read once a boot.
 /// - Shadow: the frame waits for the worker's answers, searches as before, and notes whether the inputs and the answers were the same
-///   and how long it waited (`HT` lines).
+///   and how long it waited (`HT` lines, test builds).
 /// - Live: the worker's answer is taken when the inputs are the same, text for text (`early_key`, `pre_key`); otherwise the search
 ///   runs here as before. The same inputs, the same code: the same answer.
-#[cfg(feature = "partner_headstart")]
 const HS_OFF: u8 = 0;
-#[cfg(feature = "partner_headstart")]
 const HS_SHADOW: u8 = 1;
-#[cfg(feature = "partner_headstart")]
 const HS_LIVE: u8 = 2;
-#[cfg(feature = "partner_headstart")]
 static HS_MODE: Lazy<u8> = Lazy::new(|| {
-    match std::fs::read_to_string("sd:/ultimate/TrainingModpack/partner/headstart.txt").unwrap_or_default().trim() {
-        "off" => HS_OFF,
-        "live" => HS_LIVE,
-        _ => HS_SHADOW,
+    #[cfg(feature = "partner_test")]
+    {
+        match std::fs::read_to_string("sd:/ultimate/TrainingModpack/partner/headstart.txt").unwrap_or_default().trim() {
+            "off" => HS_OFF,
+            "shadow" => HS_SHADOW,
+            _ => HS_LIVE,
+        }
+    }
+    #[cfg(not(feature = "partner_test"))]
+    {
+        HS_LIVE
     }
 });
 
 /// One search's answer from the worker: its job, the answer, the arcs' share counts, how long it took there and when it was done.
-#[cfg(feature = "partner_headstart")]
 struct HsPart<T> {
     id: u64,
     out: T,
@@ -2885,25 +2882,22 @@ struct HsPart<T> {
     done: Instant,
 }
 
-#[cfg(feature = "partner_headstart")]
 static HS_PRE: Mutex<Option<HsPart<EarlyOut>>> = Mutex::new(None);
-#[cfg(feature = "partner_headstart")]
 static HS_G: Mutex<Option<HsPart<(PickOut, Cost)>>> = Mutex::new(None);
 /// The job the worker is on (0: none), the next job's number, and when the job it's on began.
-#[cfg(feature = "partner_headstart")]
 static HS_RUNNING: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "partner_headstart")]
 static HS_NEXT: AtomicU64 = AtomicU64::new(1);
-#[cfg(feature = "partner_headstart")]
 static HS_BEGUN: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
 
-#[cfg(feature = "partner_headstart")]
+/// An `HT` line in the drill log (test builds; nothing otherwise).
 fn hs_log(now: u32, what: String) {
+    #[cfg(feature = "partner_test")]
     rep::note_early(format!("HT f={now} {what}"));
+    #[cfg(not(feature = "partner_test"))]
+    let _ = (now, what);
 }
 
 /// `t` from `from`, in microseconds (negative: before).
-#[cfg(feature = "partner_headstart")]
 fn rel_us(t: Instant, from: Instant) -> i64 {
     if t >= from {
         t.duration_since(from).as_micros() as i64
@@ -2913,7 +2907,6 @@ fn rel_us(t: Instant, from: Instant) -> i64 {
 }
 
 /// Where two texts first differ, with a little of each there (spaces as `_`), for the log.
-#[cfg(feature = "partner_headstart")]
 fn text_diff(a: &str, b: &str) -> String {
     let i = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
     let cut = |s: &str| s.get(i.saturating_sub(30)..(i + 50).min(s.len())).unwrap_or("?").replace(' ', "_");
@@ -2922,7 +2915,6 @@ fn text_diff(a: &str, b: &str) -> String {
 
 /// From your move's start, before the gate (`Rep::gate`): E_pre's and pre-positioning's inputs as they will be on the gate's frame
 /// (`for_f`), gathered now on a copy of the rep, and their searches handed to the plan worker (E_pre's first). Once a rep.
-#[cfg(feature = "partner_headstart")]
 #[allow(clippy::too_many_arguments)]
 unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, status: i32) {
     if *HS_MODE == HS_OFF || r.hs_sent || r.ground_move.is_some() || r.early_pre_tried || r.contact.is_some() {
@@ -2998,7 +2990,6 @@ unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
 
 /// The frame your ground attack is predicted to hit on (`prepos::predict_hit`, as `pre_gather` predicts it): its start plus the
 /// hitting box's frame, less one (Switch 1: Fsmash from 848, frame 19, contact 866; Ftilt from 1005, frame 7, contact 1011).
-#[cfg(feature = "partner_headstart")]
 fn hit_frame_ahead(r: &Rep) -> Option<u32> {
     let (Some(start), Some(mv)) = (r.move_start, r.p1_move) else { return None };
     let p1_kit = kit_of(r.p1_kind)?;
@@ -3029,7 +3020,6 @@ fn hit_frame_ahead(r: &Rep) -> Option<u32> {
 
 /// The worker's answer for `job` from `slot`: waited for while the worker is on that job (raised to its first priority meanwhile).
 /// None: the job hasn't begun (a newer one replaced it), ended without it, or took over 3 s.
-#[cfg(feature = "partner_headstart")]
 fn hs_wait<T>(slot: &Mutex<Option<HsPart<T>>>, job: u64) -> Option<HsPart<T>> {
     let take = || slot.try_lock().ok().and_then(|mut s| if s.as_ref().map_or(false, |p| p.id == job) { s.take() } else { None });
     let begun = Instant::now();
@@ -3059,7 +3049,6 @@ fn hs_wait<T>(slot: &Mutex<Option<HsPart<T>>>, job: u64) -> Option<HsPart<T>> {
 /// On E_pre's frame: the head start's answer, if its job searched what this frame's search reads (`early_key`: the same text). Live:
 /// that answer, waited for if the worker's still on it. Shadow: the whole job waited for (so the search here doesn't share the arcs'
 /// cache with the worker's), noted, and the answer given back to hold against this frame's (`hs_pre_check`).
-#[cfg(feature = "partner_headstart")]
 fn hs_pre_take(r: &mut Rep, now: u32, e: &EarlyIn) -> Option<HsPart<EarlyOut>> {
     let job = r.hs_job?;
     let sent = r.hs_key_pre.take()?;
@@ -3103,13 +3092,11 @@ fn hs_pre_take(r: &mut Rep, now: u32, e: &EarlyIn) -> Option<HsPart<EarlyOut>> {
 }
 
 /// E_pre's answer, as text: what it chose and what it searched (the work counts), not how long it took.
-#[cfg(feature = "partner_headstart")]
 fn early_answer(o: &EarlyOut) -> String {
     format!("{:?}", (o.best, o.best_drop, o.move_only, &o.marks, o.last_hit, o.cost.calls, o.cost.arcs, o.cost.trials, o.cost.skipped, o.cost.checks))
 }
 
 /// Shadow: the worker's E_pre answer against this frame's.
-#[cfg(feature = "partner_headstart")]
 fn hs_pre_check(_r: &mut Rep, now: u32, ahead: Option<HsPart<EarlyOut>>, out: &EarlyOut) {
     let Some(part) = ahead.filter(|_| *HS_MODE == HS_SHADOW) else { return };
     let (worker, here) = (early_answer(&part.out), early_answer(out));
@@ -3118,7 +3105,6 @@ fn hs_pre_check(_r: &mut Rep, now: u32, ahead: Option<HsPart<EarlyOut>>, out: &E
 }
 
 /// On pre-positioning's frame: as `hs_pre_take`, for its search (`pre_key`).
-#[cfg(feature = "partner_headstart")]
 fn hs_g_take(r: &mut Rep, now: u32, p: &PreIn) -> Option<HsPart<(PickOut, Cost)>> {
     let job = r.hs_job?;
     let sent = r.hs_key_g.take()?;
@@ -3149,13 +3135,11 @@ fn hs_g_take(r: &mut Rep, now: u32, p: &PreIn) -> Option<HsPart<(PickOut, Cost)>
 }
 
 /// Pre-positioning's answer, as text (`early_answer`'s way).
-#[cfg(feature = "partner_headstart")]
 fn pick_answer(o: &PickOut, c: &Cost) -> String {
     format!("{:?}", (o.stay, o.chosen, &o.stay_note, o.last_hit, &o.drop_hop, c.calls, c.arcs, c.trials, c.skipped, c.checks))
 }
 
 /// Shadow: the worker's pre-positioning answer against this frame's.
-#[cfg(feature = "partner_headstart")]
 fn hs_g_check(_r: &mut Rep, now: u32, ahead: Option<HsPart<(PickOut, Cost)>>, out: &PickOut, cost: &Cost) {
     let Some(part) = ahead.filter(|_| *HS_MODE == HS_SHADOW) else { return };
     let (worker, here) = (pick_answer(&part.out.0, &part.out.1), pick_answer(out, cost));
@@ -3360,7 +3344,6 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
         hs_line(r, boma, now, x, vx, lr, status);
     }
     let Some(contact) = r.contact else {
-        #[cfg(feature = "partner_headstart")]
         hs_send(r, boma, now, x, vx, lr, status);
         if r.ground_move.is_none() && !r.early_pre_tried && r.gate().map_or(false, |g| now + 1 >= g) {
             if let Some(w) = early_return(r, boma, now, x, vx, lr, status) {
