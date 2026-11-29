@@ -1435,7 +1435,8 @@ fn prepos_pick_with(rr: &mut Rep, options: &[(Hit, bool)], made: &[MoveMade], ca
 /// TAIGA-1-US-42: a search's plans made ahead on the helper threads (`plan_pool`), each a task of its own, and then taken by the
 /// search in its own order instead of planning there. Planning reads only its inputs (the kit, where it starts, the flight), so the
 /// search makes the same plans in the same order, adds the same work and gives the same answer. Test builds:
-/// `partner/parallel.txt` says off, shadow (both ways each search, compared in `PS` lines) or live; other builds: off.
+/// `partner/parallel.txt` says off, shadow (both ways each search, compared in `PS` lines) or live; other builds: live since
+/// Playtest Build 5 (TAIGA-1-US-54, the user, 2026-11-29: on for the playtest; the cast check had every plan the same both ways).
 const PAR_OFF: u8 = 0;
 #[cfg_attr(not(feature = "partner_test"), allow(dead_code))]
 const PAR_SHADOW: u8 = 1;
@@ -1451,7 +1452,7 @@ static PAR_MODE: Lazy<u8> = Lazy::new(|| {
     }
     #[cfg(not(feature = "partner_test"))]
     {
-        PAR_OFF
+        PAR_LIVE
     }
 });
 
@@ -3533,7 +3534,8 @@ unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
 /// inputs are the same text and your position and each room now fall on the same side of everything compared. Once a rep.
 #[allow(clippy::too_many_arguments)]
 unsafe fn ah_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, status: i32) {
-    // With the helpers only (`PAR_MODE`, test builds for now): it was measured with them, and builds without them stay as playtest is.
+    // With the helpers only (`PAR_MODE`: live in every build since Playtest Build 5; a test build's parallel.txt can set it off):
+    // it was measured with them.
     if *HS_MODE == HS_OFF || *PAR_MODE == PAR_OFF || r.ah_sent || r.ground_move.is_some() || r.early_hit_tried || r.fan.is_empty()
         || r.launch_final.is_some()
     {
