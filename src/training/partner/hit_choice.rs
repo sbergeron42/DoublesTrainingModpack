@@ -27,22 +27,56 @@ fn loaded_hits(kind: i32) -> Arc<Hits> {
         return hits.clone();
     }
     let mut cache = lock_write(&HITS);
-    cache
-        .entry(kind)
-        .or_insert_with(|| {
-            let mut hits = Hits::default();
-            for ext in ["hits", "ghits"] {
-                if let Ok(text) = fs::read_to_string(format!("{ROOT}/hits/{kind}.{ext}")) {
-                    if let Ok(part) = Hits::parse(&text) {
-                        hits.windows.extend(part.windows);
-                        hits.hits.extend(part.hits);
-                        hits.unreachable.extend(part.unreachable);
-                    }
+    cache.entry(kind).or_insert_with(|| Arc::new(read_hits(kind))).clone()
+}
+
+/// A fighter's hits files (air and ground), uncached.
+fn read_hits(kind: i32) -> Hits {
+    let mut hits = Hits::default();
+    for ext in ["hits", "ghits"] {
+        if let Ok(text) = fs::read_to_string(format!("{ROOT}/hits/{kind}.{ext}")) {
+            if let Ok(part) = Hits::parse(&text) {
+                hits.windows.extend(part.windows);
+                hits.hits.extend(part.hits);
+                hits.unreachable.extend(part.unreachable);
+            }
+        }
+    }
+    hits
+}
+
+/// The old Fair / Bair Sweet Spot and Dair Meteor entries a settings file had chosen, as its rows were converted
+/// (`training_mod_tui::migrate_menu`, TAIGA-1-US-45): for every fighter with a hits file, that hit chosen on the aerial's page for
+/// that hit of Return Moves (`hit_choice::old_entry_hit`), where nothing is chosen there yet. So the partner plans the hit it did.
+/// Saves the choices if any changed. Runs once, on the boot that converts the file (the hits files are read then, not kept).
+pub fn carry_old_picks(picks: &[training_mod_tui::CarriedPick]) {
+    if picks.is_empty() {
+        return;
+    }
+    let mut changed = false;
+    {
+        let mut choices = lock_write(&CHOSEN);
+        for kind in (0..=93).filter(|&k| training_mod_partner::hit_choice::known_kind(k)) {
+            let hits = read_hits(kind);
+            if hits.hits.is_empty() {
+                continue;
+            }
+            for p in picks {
+                let Some(mv) = HitMove::parse(p.aerial) else { continue };
+                if !choices.get_at(kind, p.step, mv).is_empty() {
+                    continue;
+                }
+                let meteor = p.pick == training_mod_tui::OldPick::Meteor;
+                if let Some(name) = training_mod_partner::hit_choice::old_entry_hit(&hits, mv, meteor) {
+                    choices.set_at(kind, p.step, mv, vec![name]);
+                    changed = true;
                 }
             }
-            Arc::new(hits)
-        })
-        .clone()
+        }
+    }
+    if changed {
+        save();
+    }
 }
 
 /// Empty means Auto. Stale names and hits with no reachable boxes are ignored. The choices of the hit of the Return Moves page the
@@ -92,6 +126,12 @@ pub struct Chosen {
     /// Its windows' first and last attack frames. Empty for a hit through holds or a "Full" one, whose last hit's frame moves
     /// with the hitlag before it: told by its damage alone.
     pub windows: Vec<(u32, u32)>,
+    /// No other hit of the move deals damage it could be told from (`NamedHit::damage_range`'s `damage_clear`): the drill's result
+    /// tells it by its damage alone, not its windows' attack frames (TAIGA-1-US-45). Zelda's Lightning Kick's window is its one
+    /// frame 6: on MORTALITY (2026-11-28) all 8 of its hits (17.85% and 21%) were logged "Wrong hitbox: the late hit", the attack
+    /// frame read at the hit outside that frame give or take one. The windows tell hits of one damage apart (Captain Falcon's up
+    /// air: the knee and the Tipman's leg, both 9%).
+    pub by_damage: bool,
     /// Its boxes, sorted (frame, id).
     pub pairs: Vec<(u32, u32)>,
     /// A "Full" hit's boxes before its last window (Captain Falcon's neutral air: the 4% kick): the planner plans through them as
@@ -120,9 +160,11 @@ pub fn chosen_boxes(kind: i32, mv: HitMove) -> Option<(Vec<(u32, u32)>, Vec<Chos
         .map(|h| {
             let pairs = h.chosen(&hits);
             let last = hits.windows.iter().filter(|w| w.mv == h.mv && h.windows.contains(&w.index)).map(|w| w.from).max().unwrap_or(0);
+            let by_damage = hits.of_move(h.mv).find(|x| x.name == h.name).map_or(false, |x| x.damage_range(&hits).damage_clear);
             Chosen {
                 name: h.name.clone(),
                 damage: (if h.how == How::Full { 0.0 } else { h.damage.0 }, h.damage.1),
+                by_damage,
                 windows: if h.how == How::Alone {
                     hits.windows.iter().filter(|w| w.mv == h.mv && h.windows.contains(&w.index)).map(|w| (w.from, w.to)).collect()
                 } else {

@@ -19,11 +19,11 @@ pub const MAX_PROFILES: usize = 8;
 /// Return Move labels are stable menu identifiers; aliases share one child.
 pub fn return_hit_id(title: &str) -> Option<&'static str> {
     Some(match title {
-        "Forward Air" | "Fair Sweet Spot" => "hit_fair",
-        "Back Air" | "Bair Sweet Spot" => "hit_bair",
+        "Forward Air" => "hit_fair",
+        "Back Air" => "hit_bair",
         "Neutral Air" => "hit_nair",
         "Up Air" => "hit_uair",
-        "Down Air" | "Dair Meteor" => "hit_dair",
+        "Down Air" => "hit_dair",
         "Jab" => "hit_jab",
         "Dash Attack" => "hit_dash_attack",
         "Forward Tilt" => "hit_ftilt",
@@ -46,10 +46,38 @@ pub fn return_hit_id(title: &str) -> Option<&'static str> {
 /// Grab's own page (X on Grab in the Return Move row): Facing Toward or Facing Away, one of them (TAIGA-1-US-9).
 pub const GRAB_FACING_ID: &str = "grab_facing";
 
-/// The Return Move row's saved key since TAIGA-1-US-41: Zelda's four entries (Din's Fire to Nayru's Love) gone, her specials being
-/// the four Specials, 26 entries.
-pub const RETURN_MOVE_ROW: &str = "partner_return_move_menu";
-pub const RETURN_MOVE_LEN: usize = 26;
+/// The Return Move row's (Hit 1's) saved key since TAIGA-1-US-45: Fair Sweet Spot, Bair Sweet Spot and Dair Meteor gone (the hit
+/// is chosen on the aerial's page, X), 23 entries.
+pub const RETURN_MOVE_ROW: &str = "partner_hit_1_attack";
+pub const RETURN_MOVE_LEN: usize = 23;
+/// The row from TAIGA-1-US-41 to TAIGA-1-US-45: Zelda's four entries (Din's Fire to Nayru's Love) gone, her specials being the four
+/// Specials, 26 entries. Hits 2 to 5 had `MENU_STEP_ROWS`, 27 (None first).
+pub const MENU_RETURN_MOVE_ROW: &str = "partner_return_move_menu";
+pub const MENU_RETURN_MOVE_LEN: usize = 26;
+pub const MENU_STEP_ROWS: [&str; 4] = ["partner_hit_2_move", "partner_hit_3_move", "partner_hit_4_move", "partner_hit_5_move"];
+/// Where Fair Sweet Spot, Bair Sweet Spot and Dair Meteor were in every Return Move row before TAIGA-1-US-45 (the 4th, 5th and 9th
+/// entries), each with the plain aerial's entry it becomes (Forward Air, Back Air, Down Air) and its word. Hits 2 to 5 have None
+/// first, so one later.
+pub const OLD_PICK_ENTRIES: [(usize, usize, &str, OldPick); 3] =
+    [(3, 1, "fair", OldPick::Sweet), (4, 2, "bair", OldPick::Sweet), (8, 7, "dair", OldPick::Meteor)];
+
+/// What one of the three old entries asked for: the aerial's strongest hit (a Sweet Spot entry) or its strongest meteor (Dair
+/// Meteor), as `returns.rs` planned them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OldPick {
+    Sweet,
+    Meteor,
+}
+
+/// An old entry a migrated row had chosen (TAIGA-1-US-45): the hit of the Return Moves page (1 to 5), the aerial's word (fair,
+/// bair, dair) and what it asked for. The plugin turns it into a hit chosen on that aerial's page, for each fighter, where none
+/// is chosen there yet (`hit_choice::carry_old_picks`), so the partner plans the same hit as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CarriedPick {
+    pub step: u8,
+    pub aerial: &'static str,
+    pub pick: OldPick,
+}
 /// The row from Playtest Build 2 (TAIGA-1-US-13) to TAIGA-1-US-41: one Grab by facing (TAIGA-1-US-9), Zelda's four entries after
 /// Dair Meteor and the four plain ground specials last (TAIGA-1-US-6), 30 entries.
 pub const LIST_RETURN_MOVE_ROW: &str = "partner_return_move_list";
@@ -76,11 +104,62 @@ pub const SPECIALS_RETURN_MOVE_LEN: usize = 32;
 ///
 /// Then (TAIGA-1-US-41) the row of 30 and Hits 2 to 5's rows of 31 lose Zelda's four entries (`drop_zelda_entries`) under their new
 /// keys: one of them chosen becomes the Special it is for her.
-pub fn migrate_return_move_row(menu: &mut serde_json::Map<String, serde_json::Value>) {
+///
+/// Then (TAIGA-1-US-45) those rows lose Fair Sweet Spot, Bair Sweet Spot and Dair Meteor (`drop_pick_entries`) under their new
+/// keys: one of them chosen becomes the plain aerial, and is returned, for the plugin to choose that hit on the aerial's page.
+pub fn migrate_return_move_row(menu: &mut serde_json::Map<String, serde_json::Value>) -> Vec<CarriedPick> {
     migrate_to_list_row(menu);
-    migrate_zelda_entries(menu, LIST_RETURN_MOVE_ROW, LIST_RETURN_MOVE_LEN, RETURN_MOVE_ROW, ZELDA_ENTRIES_AT);
-    for (old, new) in OLD_STEP_ROWS.iter().zip(&RETURN_STEP_ROWS[1..]) {
+    migrate_zelda_entries(menu, LIST_RETURN_MOVE_ROW, LIST_RETURN_MOVE_LEN, MENU_RETURN_MOVE_ROW, ZELDA_ENTRIES_AT);
+    for (old, new) in OLD_STEP_ROWS.iter().zip(&MENU_STEP_ROWS) {
         migrate_zelda_entries(menu, old, LIST_RETURN_MOVE_LEN + 1, new, ZELDA_ENTRIES_AT + 1);
+    }
+    let mut picks = Vec::new();
+    migrate_pick_entries(menu, MENU_RETURN_MOVE_ROW, MENU_RETURN_MOVE_LEN, RETURN_MOVE_ROW, 0, 1, &mut picks);
+    for (i, (old, new)) in MENU_STEP_ROWS.iter().zip(&RETURN_STEP_ROWS[1..]).enumerate() {
+        migrate_pick_entries(menu, old, MENU_RETURN_MOVE_LEN + 1, new, 1, i as u8 + 2, &mut picks);
+    }
+    picks
+}
+
+/// A row with Fair Sweet Spot, Bair Sweet Spot and Dair Meteor (`OLD_PICK_ENTRIES`, `shift` later: 1 for Hits 2 to 5) without
+/// them: one of them chosen is chosen as its plain aerial. With what each chosen one asked for.
+pub fn drop_pick_entries(old: &[u8], shift: usize) -> (Vec<u8>, Vec<(&'static str, OldPick)>) {
+    let mut row = old.to_vec();
+    let mut picked = Vec::new();
+    for &(at, plain, word, pick) in &OLD_PICK_ENTRIES {
+        if old[at + shift] != 0 {
+            row[plain + shift] |= old[at + shift];
+            picked.push((word, pick));
+        }
+    }
+    // Highest first, so the others keep their places.
+    for &(at, ..) in OLD_PICK_ENTRIES.iter().rev() {
+        row.remove(at + shift);
+    }
+    (row, picked)
+}
+
+/// `old` (a row of `len`) becomes `new` without the Sweet Spot and Meteor entries, Hit `step`. The old key always goes; a row saved
+/// already under `new` wins (nothing carried), and a row of another length is dropped (it loads as its default).
+fn migrate_pick_entries(
+    menu: &mut serde_json::Map<String, serde_json::Value>,
+    old: &str,
+    len: usize,
+    new: &str,
+    shift: usize,
+    step: u8,
+    picks: &mut Vec<CarriedPick>,
+) {
+    let Some(row) = menu.remove(old) else { return };
+    if menu.contains_key(new) {
+        return;
+    }
+    if let Ok(row) = serde_json::from_value::<Vec<u8>>(row) {
+        if row.len() == len {
+            let (row, picked) = drop_pick_entries(&row, shift);
+            menu.insert(new.to_string(), row.into());
+            picks.extend(picked.into_iter().map(|(aerial, pick)| CarriedPick { step, aerial, pick }));
+        }
     }
 }
 
@@ -120,7 +199,7 @@ fn migrate_to_list_row(menu: &mut serde_json::Map<String, serde_json::Value>) {
         .into_iter()
         .map(|k| (k, menu.remove(k)))
         .collect();
-    if menu.contains_key(LIST_RETURN_MOVE_ROW) || menu.contains_key(RETURN_MOVE_ROW) {
+    if [LIST_RETURN_MOVE_ROW, MENU_RETURN_MOVE_ROW, RETURN_MOVE_ROW].iter().any(|k| menu.contains_key(*k)) {
         return;
     }
     let g = RETURN_MOVE_GRAB;
@@ -192,11 +271,13 @@ pub fn migrate_hit_movement(menu: &mut serde_json::Map<String, serde_json::Value
     }
 }
 
-/// Every migration a saved menu ("menu" or "defaults_menu") needs, oldest first.
-pub fn migrate_menu(menu: &mut serde_json::Map<String, serde_json::Value>) {
-    migrate_return_move_row(menu);
+/// Every migration a saved menu ("menu" or "defaults_menu") needs, oldest first. Returns the Sweet Spot and Meteor entries its
+/// rows had chosen (`migrate_return_move_row`).
+pub fn migrate_menu(menu: &mut serde_json::Map<String, serde_json::Value>) -> Vec<CarriedPick> {
+    let picks = migrate_return_move_row(menu);
     migrate_mode_row(menu);
     migrate_hit_movement(menu);
+    picks
 }
 
 /// The Partner tab's Grab & Throw button: its own page of the grab settings (TAIGA-1-US-14). The rows keep their saved keys.
@@ -207,7 +288,7 @@ pub const GRAB_THROW_GROUP: &str = "partner_grab_throw";
 pub const RETURN_MOVES_GROUP: &str = "partner_return_moves_group";
 /// The Return Moves page's hit rows, in order: Hit 1 (the Return Move row) to Hit 5.
 pub const RETURN_STEP_ROWS: [&str; 5] =
-    [RETURN_MOVE_ROW, "partner_hit_2_move", "partner_hit_3_move", "partner_hit_4_move", "partner_hit_5_move"];
+    [RETURN_MOVE_ROW, "partner_hit_2_attack", "partner_hit_3_attack", "partner_hit_4_attack", "partner_hit_5_attack"];
 
 /// Which hit (1 to 5) a Return Moves row is, if it is one.
 pub fn return_step_of(id: &str) -> Option<u8> {

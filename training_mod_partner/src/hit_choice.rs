@@ -141,6 +141,24 @@ impl std::fmt::Display for HitChoices {
     }
 }
 
+/// The hit an old Fair / Bair Sweet Spot entry (`meteor` false) or Dair Meteor entry (`meteor` true) planned, by its name in a
+/// fighter's hits file (TAIGA-1-US-45: those entries became the plain aerial with this hit chosen on its page). A Sweet Spot entry
+/// planned the aerial's strongest hit, if it had more than one; Dair Meteor its strongest meteor. So: of the move's selectable hits
+/// (a "Full" one is two hits' damage together: left out), the first with the most damage, of two or more; of its meteors, the first
+/// with the most damage. None: nothing to choose (the plain aerial plans as the entry did, or the entry had no plan).
+pub fn old_entry_hit(hits: &Hits, mv: HitMove, meteor: bool) -> Option<String> {
+    let alone: Vec<&NamedHit> =
+        hits.of_move(mv).filter(|h| h.how != crate::hits::How::Full && !h.chosen(hits).is_empty()).collect();
+    let pool: Vec<&NamedHit> = if meteor {
+        alone.iter().copied().filter(|h| h.does == "meteor").collect()
+    } else if alone.len() > 1 {
+        alone
+    } else {
+        Vec::new()
+    };
+    pool.into_iter().reduce(|a, b| if b.damage.1 > a.damage.1 { b } else { a }).map(|h| h.name.clone())
+}
+
 pub fn button_summary(names: &[String]) -> String {
     match names {
         [] => "Auto".into(),

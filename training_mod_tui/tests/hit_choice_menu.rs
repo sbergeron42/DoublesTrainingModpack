@@ -27,7 +27,7 @@ fn app() -> App<'static> {
     app.editing_profile_idx = None;
     let mut row = submenu(
         RETURN_MOVE_ROW,
-        &["Auto", "Forward Air", "Fair Sweet Spot", "Neutral Special"],
+        &["Auto", "Forward Air", "Back Air", "Neutral Special"],
     );
     row.submenu_type = SubMenuType::ToggleSingle;
     row.toggles.get_mut(0, 0).unwrap().value = 1;
@@ -72,8 +72,7 @@ fn child_multiselect_back_alias_and_json_isolation() {
         app.selected_submenu().selected_toggle().title,
         "Forward Air"
     );
-    app.on_right();
-    app.on_x(); // alias sees the same choices
+    app.on_x(); // opened again, the same choices (Fair Sweet Spot shared them until TAIGA-1-US-45)
     assert_eq!(
         app.selected_submenu()
             .toggles
@@ -135,13 +134,10 @@ fn unsupported_moves_and_empty_child_are_safe() {
 fn all_return_move_mappings() {
     for (title, id) in [
         ("Forward Air", "hit_fair"),
-        ("Fair Sweet Spot", "hit_fair"),
         ("Back Air", "hit_bair"),
-        ("Bair Sweet Spot", "hit_bair"),
         ("Neutral Air", "hit_nair"),
         ("Up Air", "hit_uair"),
         ("Down Air", "hit_dair"),
-        ("Dair Meteor", "hit_dair"),
         ("Jab", "hit_jab"),
         ("Dash Attack", "hit_dash_attack"),
         ("Forward Tilt", "hit_ftilt"),
@@ -165,6 +161,10 @@ fn all_return_move_mappings() {
         "Phantom Slash",
         "Farore's Wind",
         "Nayru's Love",
+        // TAIGA-1-US-45: the aerial's page holds its sweet spot and meteor.
+        "Fair Sweet Spot",
+        "Bair Sweet Spot",
+        "Dair Meteor",
     ] {
         assert_eq!(return_hit_id(title), None);
     }
@@ -220,8 +220,8 @@ fn the_old_return_move_row_migrates() {
         old[old_on] = 1;
         let mut want = vec![0u8; LIST_RETURN_MOVE_LEN];
         want[new_on] = 1;
-        // Then TAIGA-1-US-41's row without Zelda's four entries.
-        let want = drop_zelda_entries(&want, ZELDA_ENTRIES_AT);
+        // Then TAIGA-1-US-41's row without Zelda's four entries, and TAIGA-1-US-45's without the Sweet Spot and Meteor entries.
+        let want = drop_pick_entries(&drop_zelda_entries(&want, ZELDA_ENTRIES_AT), 0).0;
         assert_eq!(row(old), Some(serde_json::json!(want)), "old entry {old_on}");
     }
     // Another length is left out (Auto), never kept to fail the file.
@@ -246,7 +246,7 @@ fn the_facing_and_specials_rows_migrate() {
     let want = |on: usize| {
         let mut w = vec![0u8; LIST_RETURN_MOVE_LEN];
         w[on] = 1;
-        Some(serde_json::json!(drop_zelda_entries(&w, ZELDA_ENTRIES_AT)))
+        Some(serde_json::json!(drop_pick_entries(&drop_zelda_entries(&w, ZELDA_ENTRIES_AT), 0).0))
     };
     // TAIGA-1-US-9's row: the same entries, specials off.
     for on in [0, 24, 25] {
@@ -300,6 +300,7 @@ fn the_old_mode_row_migrates() {
     let mut m = serde_json::json!({ OLD_MODE_ROW: [0, 1], OLD_RETURN_MOVE_ROW: old });
     migrate_menu(m.as_object_mut().unwrap());
     assert_eq!(m[RETURN_ROW], serde_json::json!([1, 0]));
-    // Pivot Grab became Grab, the 22nd entry once Zelda's four went (TAIGA-1-US-41).
-    assert_eq!(m[RETURN_MOVE_ROW].as_array().unwrap()[RETURN_MOVE_GRAB - 4], serde_json::json!(1));
+    // Pivot Grab became Grab, the 22nd entry once Zelda's four went (TAIGA-1-US-41), the 19th once the Sweet Spot and Meteor
+    // entries went (TAIGA-1-US-45).
+    assert_eq!(m[RETURN_MOVE_ROW].as_array().unwrap()[RETURN_MOVE_GRAB - 7], serde_json::json!(1));
 }
