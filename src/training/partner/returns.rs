@@ -46,7 +46,7 @@ use once_cell::sync::Lazy;
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::hash40;
 use smash::lib::lua_const::*;
-use training_mod_partner::plan::{plan_run_at, ArcShare, MAX_RUN, FastFall, 
+use training_mod_partner::plan::{plan_run_at, ArcShare, MAX_RUN, FastFall, Track, 
     extend_fall, fall_step, plan_costed, plan_ground, WALK_FIRST_STICK, WALK_FULL_ON, plan_on, plan_steps, with_double, with_fast_fall, Capsule, Hold, Step, EXTRA_STEPS, PLAIN_STEPS, THIN_MARGIN, Cost, GroundPlan, GroundPlanned, Jostle, Jumps, Kit, Miss, Move, Partner, Plan, Planned, Sends, Target,
     DEFAULT_HURT, STICK_FROM, WANTED_MARGIN,
 };
@@ -659,6 +659,20 @@ struct Rep {
     hs_sent: bool,
     hs_key_pre: Option<String>,
     hs_key_g: Option<String>,
+    /// TAIGA-1-US-42: where this rep's plans note what they compared your position and the run room against (`Track`, on a copy
+    /// for the head start at the hit); None: nowhere.
+    track: Option<std::sync::Arc<Track>>,
+    /// The head start at the hit (`ah_send`): whether tried this rep, its job, E_hit's inputs as text without your position and the
+    /// run rooms (`early_key_masked`), and those as gathered (your position; room, room back, room standing, room standing back).
+    ah_sent: bool,
+    ah_job: Option<u64>,
+    ah_key: Option<String>,
+    ah_you: f32,
+    ah_rooms: [f32; 4],
+    /// The target's x on contact + 1, for where its slide will end (`ah_send`).
+    ah_x1: Option<f32>,
+    /// The hitlag check made a frame ahead (`pc_send`), for the frame it's for.
+    pc: Option<std::sync::Arc<PcAhead>>,
 }
 
 /// The flight predicted during the target's hitlag (the two-calculation return, `tc_predict`): `path[i]` on `lf` + 1 + i, as
@@ -863,6 +877,14 @@ impl Rep {
             hs_sent: false,
             hs_key_pre: None,
             hs_key_g: None,
+            track: None,
+            ah_sent: false,
+            ah_job: None,
+            ah_key: None,
+            ah_you: 0.0,
+            ah_rooms: [0.0; 4],
+            ah_x1: None,
+            pc: None,
         }
     }
 
@@ -888,8 +910,13 @@ impl Rep {
         self.kit_as(self.drop)
     }
 
-    /// `kit`, as a drop through the platform (`drop`) or not, whatever `self.drop` says.
+    /// `kit`, as a drop through the platform (`drop`) or not, whatever `self.drop` says; noting what its plans compare where the
+    /// rep's `track` says.
     fn kit_as(&self, drop: bool) -> Kit<'_> {
+        Kit { track: self.track.as_deref(), ..self.kit_as_untracked(drop) }
+    }
+
+    fn kit_as_untracked(&self, drop: bool) -> Kit<'_> {
         let kit = self.kit_plain();
         let kit = if self.floors.is_empty() {
             kit
@@ -1374,6 +1401,151 @@ unsafe fn prepos_pick(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, option
 #[allow(clippy::too_many_arguments)]
 fn prepos_pick_with(rr: &mut Rep, options: &[(Hit, bool)], made: &[MoveMade], cands: &[PreCand], y: f32, target: &Target, platform: Option<(f32, f32)>,
                     pick: &PickIn, cost: &mut Cost) -> PickOut {
+    let mode = *PAR_MODE;
+    if mode == PAR_OFF || rr.drop {
+        return prepos_pick_run(rr, options, made, cands, y, target, platform, pick, cost, None);
+    }
+    let timer = Instant::now();
+    let memo = pick_memo(rr, options, made, cands, y, target, platform, pick);
+    let memo_us = us_since(timer);
+    if mode == PAR_LIVE {
+        return prepos_pick_run(rr, options, made, cands, y, target, platform, pick, cost, Some(&memo));
+    }
+    // Shadow: the search with the plans made ahead, on a copy, then as it was; the answers and work compared.
+    let (mut copy, mut copy_cost) = (rr.clone(), *cost);
+    let timer = Instant::now();
+    let par = prepos_pick_run(&mut copy, options, made, cands, y, target, platform, pick, &mut copy_cost, Some(&memo));
+    let par_us = us_since(timer);
+    let timer = Instant::now();
+    let seq = prepos_pick_run(rr, options, made, cands, y, target, platform, pick, cost, None);
+    let seq_us = us_since(timer);
+    let same = format!("{par:?}") == format!("{seq:?}") && work_of(&copy_cost) == work_of(cost) && copy.drop_hop == rr.drop_hop;
+    par_log(format!("PS pick same={} tasks={} seq_us={seq_us} memo_us={memo_us} replay_us={par_us} helped={}", same as u8, memo.plain.len() + memo.drop.len(),
+                    super::plan_pool::stats().1));
+    seq
+}
+
+/// TAIGA-1-US-42: a search's plans made ahead on the helper threads (`plan_pool`), each a task of its own, and then taken by the
+/// search in its own order instead of planning there. Planning reads only its inputs (the kit, where it starts, the flight), so the
+/// search makes the same plans in the same order, adds the same work and gives the same answer. Test builds:
+/// `partner/parallel.txt` says off, shadow (both ways each search, compared in `PS` lines) or live; other builds: off.
+const PAR_OFF: u8 = 0;
+#[cfg_attr(not(feature = "partner_test"), allow(dead_code))]
+const PAR_SHADOW: u8 = 1;
+const PAR_LIVE: u8 = 2;
+static PAR_MODE: Lazy<u8> = Lazy::new(|| {
+    #[cfg(feature = "partner_test")]
+    {
+        match std::fs::read_to_string("sd:/ultimate/TrainingModpack/partner/parallel.txt").unwrap_or_default().trim() {
+            "shadow" => PAR_SHADOW,
+            "live" => PAR_LIVE,
+            _ => PAR_OFF,
+        }
+    }
+    #[cfg(not(feature = "partner_test"))]
+    {
+        PAR_OFF
+    }
+});
+
+fn par_log(line: String) {
+    #[cfg(feature = "partner_test")]
+    rep::note_early(line);
+    #[cfg(not(feature = "partner_test"))]
+    let _ = line;
+}
+
+/// A cost's counts (not its times): what has to be the same however the search was run.
+fn work_of(c: &Cost) -> ([u32; 4], [u32; 4], [u32; 4], [u32; 4], u32) {
+    (c.arcs, c.trials, c.skipped, c.checks, c.calls)
+}
+
+/// One task's plan and what it cost.
+type Made1 = (Option<Planned>, Cost);
+
+/// The pre-positioning search's plans, made ahead (`pick_memo`): for each place `i` and option `k` the plan from there
+/// (`plain[i * n + k]`), and for the places where a drop is scored, the drop's (`drop`, by (i, k)).
+struct PickMemo {
+    n: usize,
+    plain: Vec<Made1>,
+    drop: Vec<((usize, usize), Made1)>,
+}
+
+impl PickMemo {
+    fn plain(&self, i: usize, k: usize) -> Option<Made1> {
+        self.plain.get(i * self.n + k).copied()
+    }
+    fn drop(&self, i: usize, k: usize) -> Option<Made1> {
+        self.drop.iter().find(|(ik, _)| *ik == (i, k)).map(|(_, m)| *m)
+    }
+}
+
+/// Every plan `prepos_pick_run` makes, made on the helpers: each option's kit from a copy of the rep with that option's move set
+/// (`set_made`, which only assigns), each drop's with its place's fall, as the search sets them. Only for a rep not already set to
+/// drop (`prepos_pick_with`): then nothing a plan reads depends on the places before it.
+#[allow(clippy::too_many_arguments)]
+fn pick_memo(rr: &Rep, options: &[(Hit, bool)], made: &[MoveMade], cands: &[PreCand], y: f32, target: &Target, platform: Option<(f32, f32)>,
+             pick: &PickIn) -> PickMemo {
+    let n = options.len();
+    let reps: Vec<Rep> = options
+        .iter()
+        .enumerate()
+        .map(|(k, &(hit, _))| {
+            let mut r = rr.clone();
+            r.set_made(hit, &made[k]);
+            r
+        })
+        .collect();
+    let drops: Vec<(usize, usize)> = cands
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.hold == 0 && !c.turn && !c.dash && platform.map_or(false, |(x0, x1)| c.x >= x0 && c.x <= x1))
+        .flat_map(|(i, _)| (0..n).map(move |k| (i, k)))
+        .collect();
+    let drop_reps: Vec<Rep> = drops
+        .iter()
+        .map(|&(i, k)| {
+            let mut r = reps[k].clone();
+            r.drop_hop = pick.drop_hops[i].clone().unwrap_or_default();
+            r.drop = true;
+            r
+        })
+        .collect();
+    let kits: Vec<Kit> = reps.iter().map(|r| r.kit()).collect();
+    let drop_kits: Vec<Kit> = drop_reps.iter().map(|r| r.kit()).collect();
+    let plain_n = cands.len() * n;
+    let total = plain_n + drops.len();
+    let slots: Vec<Mutex<Option<Made1>>> = (0..total).map(|_| Mutex::new(None)).collect();
+    super::plan_pool::run(total, &|t| {
+        let mut c = NO_COST;
+        let p = if t < plain_n {
+            let (i, k) = (t / n, t % n);
+            let (cand, turns) = (&cands[i], options[k].1);
+            let turn_here = if turns { PREPOS_TURN } else { 0 };
+            let f = if turns { -cand.facing } else { cand.facing };
+            let from = Partner::Moving { x: cand.x, y, vx: cand.vx, turning: turn_here > 0, run_room: pick.rooms[i][turns as usize] };
+            plan_steps(&kits[k], from, f, target, turn_here + 1, &PLAIN_STEPS, &mut c)
+        } else {
+            let d = t - plain_n;
+            let (i, k) = drops[d];
+            let (cand, turns) = (&cands[i], options[k].1);
+            let f = if turns { -cand.facing } else { cand.facing };
+            plan_steps(&drop_kits[d], Partner::Standing { x: cand.x, y }, f, target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut c)
+        };
+        if let Ok(mut slot) = slots[t].lock() {
+            *slot = Some((p, c));
+        }
+    });
+    let mut got = slots.into_iter().map(|m| m.into_inner().ok().flatten());
+    let plain: Vec<Made1> = (&mut got).take(plain_n).map(|m| m.expect("every task ran")).collect();
+    let drop = drops.into_iter().zip(got).map(|(ik, m)| (ik, m.expect("every task ran"))).collect();
+    PickMemo { n, plain, drop }
+}
+
+/// `prepos_pick_with`'s search; with `memo`, each plan taken from it (`pick_memo`) instead of made here.
+#[allow(clippy::too_many_arguments)]
+fn prepos_pick_run(rr: &mut Rep, options: &[(Hit, bool)], made: &[MoveMade], cands: &[PreCand], y: f32, target: &Target, platform: Option<(f32, f32)>,
+                   pick: &PickIn, cost: &mut Cost, memo: Option<&PickMemo>) -> PickOut {
     let stay_plan: core::cell::Cell<Option<(bool, Plan)>> = core::cell::Cell::new(None);
     let mut last_hit: Option<(Hit, usize)> = None;
     let mut drop_hop: Option<Vec<f32>> = None;
@@ -1383,12 +1555,20 @@ fn prepos_pick_with(rr: &mut Rep, options: &[(Hit, bool)], made: &[MoveMade], ca
         for (k, &(hit, turns)) in options.iter().enumerate() {
             rr.set_made(hit, &made[k]);
             last_hit = Some((hit, k));
-            let kit = rr.kit();
-            let turn_here = if turns { PREPOS_TURN } else { 0 };
-            let f = if turns { -c.facing } else { c.facing };
-            let room = pick.rooms[i][turns as usize];
-            let from = Partner::Moving { x: c.x, y, vx: c.vx, turning: turn_here > 0, run_room: room };
-            let p = plan_steps(&kit, from, f, target, turn_here + 1, &PLAIN_STEPS, &mut *cost);
+            let p = match memo.and_then(|m| m.plain(i, k)) {
+                Some((p, c)) => {
+                    cost.add(&c);
+                    p
+                }
+                None => {
+                    let kit = rr.kit();
+                    let turn_here = if turns { PREPOS_TURN } else { 0 };
+                    let f = if turns { -c.facing } else { c.facing };
+                    let room = pick.rooms[i][turns as usize];
+                    let from = Partner::Moving { x: c.x, y, vx: c.vx, turning: turn_here > 0, run_room: room };
+                    plan_steps(&kit, from, f, target, turn_here + 1, &PLAIN_STEPS, &mut *cost)
+                }
+            };
             if let Some(m) = p.filter(|p| p.miss.is_none()).map(|p| p.plan.margin) {
                 if first && best.map_or(true, |b| m > b) {
                     stay_plan.set(p.map(|p| (turns, p.plan)));
@@ -1407,10 +1587,16 @@ fn prepos_pick_with(rr: &mut Rep, options: &[(Hit, bool)], made: &[MoveMade], ca
                 rr.set_made(hit, &made[k]);
                 last_hit = Some((hit, k));
                 rr.drop = true;
-                let p = {
-                    let kit = rr.kit();
-                    let f = if turns { -c.facing } else { c.facing };
-                    plan_steps(&kit, Partner::Standing { x: c.x, y }, f, target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut *cost)
+                let p = match memo.and_then(|m| m.drop(i, k)) {
+                    Some((p, c)) => {
+                        cost.add(&c);
+                        p
+                    }
+                    None => {
+                        let kit = rr.kit();
+                        let f = if turns { -c.facing } else { c.facing };
+                        plan_steps(&kit, Partner::Standing { x: c.x, y }, f, target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut *cost)
+                    }
                 };
                 rr.drop = false;
                 if let Some(m) = p.filter(|p| p.miss.is_none()).map(|p| p.plan.margin) {
@@ -1873,7 +2059,7 @@ unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
             return None;
         }
     };
-    let ahead = if at_hit { None } else { hs_pre_take(r, now, &e) };
+    let ahead = if at_hit { ah_take(r, now, &e) } else { hs_pre_take(r, now, &e) };
     if let Some(part) = ahead.as_ref().filter(|_| *HS_MODE == HS_LIVE) {
         let out = part.out.clone();
         early_leave(r, &e, &out);
@@ -1882,9 +2068,7 @@ unsafe fn early_return(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: 
     let share = ArcShare::begin();
     let out = early_compute(r, &e);
     let stats = share.stats();
-    if !at_hit {
-        hs_pre_check(r, now, ahead, &out);
-    }
+    hs_pre_check(r, now, ahead, &out);
     early_finish(r, now, vx, status, tag, &e, out, us_since(timer), stats, "")
 }
 
@@ -1987,6 +2171,200 @@ struct EarlyOut {
 /// The early whole return's search on what `early_gather` read: on the rep on its frame, or on a copy on the plan worker. Reads
 /// nothing of the game.
 fn early_compute(rr: &mut Rep, e: &EarlyIn) -> EarlyOut {
+    let mode = *PAR_MODE;
+    if mode == PAR_OFF || rr.drop {
+        return early_run(rr, e, None);
+    }
+    let timer = Instant::now();
+    let memo = early_memo(rr, e);
+    let memo_us = us_since(timer);
+    if mode == PAR_LIVE {
+        return early_run(rr, e, Some(&memo));
+    }
+    let mut copy = rr.clone();
+    let timer = Instant::now();
+    let par = early_run(&mut copy, e, Some(&memo));
+    let par_us = us_since(timer);
+    let timer = Instant::now();
+    let seq = early_run(rr, e, None);
+    let seq_us = us_since(timer);
+    let shown = |o: &EarlyOut| format!("{:?} {:?} {} {} {:?} {:?}", o.best, o.best_drop, o.move_only, o.marks, o.last_hit, work_of(&o.cost));
+    let same = shown(&par) == shown(&seq);
+    par_log(format!("PS early at_hit={} same={} tasks={} made={} seq_us={seq_us} memo_us={memo_us} replay_us={par_us} helped={}", e.at_hit as u8,
+                    same as u8, memo.tasks, memo.made(), super::plan_pool::stats().1));
+    seq
+}
+
+/// The early whole return's plans for each option and DI flight (`k * flights + j`), made ahead on the helpers (`early_memo`):
+/// the drop's (`drop`) and the jump's (`plain`), None where the helpers skipped it.
+struct EarlyMemo {
+    flights: usize,
+    tasks: usize,
+    plain: Vec<Option<Made1>>,
+    drop: Vec<Option<Made1>>,
+    /// The run started before the launch (`plan_run_at`), by (option, start, DI): each start's first DI (`hard` starts at 0 and
+    /// stays there while starts fail on it, as they did in every E_pre on Switch 1).
+    run: Vec<((usize, u32, usize), Made1)>,
+}
+
+impl EarlyMemo {
+    fn plain(&self, k: usize, j: usize) -> Option<Made1> {
+        self.plain.get(k * self.flights + j).copied().flatten()
+    }
+    fn drop(&self, k: usize, j: usize) -> Option<Made1> {
+        self.drop.get(k * self.flights + j).copied().flatten()
+    }
+    fn run(&self, k: usize, at: u32, di: usize) -> Option<Made1> {
+        self.run.iter().find(|(key, _)| *key == (k, at, di)).map(|(_, m)| *m)
+    }
+    fn made(&self) -> usize {
+        self.plain.iter().chain(self.drop.iter()).filter(|m| m.is_some()).count() + self.run.len()
+    }
+}
+
+/// The plans `early_run` makes against each DI's flight, made on the helpers: each option's kits from a copy of the rep with its
+/// move set (and as a drop), as the search sets them. The search stops an option's flights at the first that fails (no plan; for
+/// the drop, also one short of `WANTED_MARGIN`), so the tasks go flight by flight across the options, and a flight after one that
+/// failed is skipped (the search plans any it still needs itself). The run started before the launch (`plan_run_at`) isn't made
+/// here.
+fn early_memo(rr: &Rep, e: &EarlyIn) -> EarlyMemo {
+    use core::sync::atomic::AtomicUsize;
+    let (start, status, x, y, vx, lr) = (e.start, e.status, e.x, e.y, e.vx, e.lr);
+    let (n_o, n_f) = (e.options.len(), e.flights.len());
+    let turn_of = |turns: bool| if turns { frames_to_turn(start, status) } else { 0 };
+    let usable: Vec<bool> = e.options.iter().map(|&(_, turns)| !(turns && turn_of(turns) == 0)).collect();
+    let reps: Vec<Rep> = e
+        .options
+        .iter()
+        .enumerate()
+        .map(|(k, &(hit, _))| {
+            let mut r = rr.clone();
+            r.set_made(hit, &e.made[k]);
+            r
+        })
+        .collect();
+    let drop_reps: Vec<Rep> = reps
+        .iter()
+        .map(|r| {
+            let mut r = r.clone();
+            r.drop = true;
+            r
+        })
+        .collect();
+    let kits: Vec<Kit> = reps.iter().map(|r| r.kit()).collect();
+    let drop_kits: Vec<Kit> = drop_reps.iter().map(|r| r.kit()).collect();
+    // (drop?, option, flight), flight by flight.
+    let mut tasks: Vec<(bool, usize, usize)> = Vec::new();
+    for j in 0..n_f {
+        for k in (0..n_o).filter(|&k| usable[k]) {
+            if e.drop_ok {
+                tasks.push((true, k, j));
+            }
+            tasks.push((false, k, j));
+        }
+    }
+    // Then the run started before the launch, each start's first DI (`early_run`'s order: the latest start first), for every
+    // option: wasted for an option whose jumps all agree (the search doesn't get there).
+    let mut runs: Vec<(usize, u32)> = Vec::new();
+    if let (false, Some(l)) = (e.at_hit, e.launch_in) {
+        for k in (0..n_o).filter(|&k| usable[k]) {
+            let turn_here = turn_of(e.options[k].1);
+            for at in (l.saturating_sub(MAX_RUN).max(turn_here + 1)..l).rev() {
+                runs.push((k, at));
+            }
+        }
+    }
+    let n_dis = tasks.len();
+    let failed: Vec<AtomicUsize> = (0..2 * n_o).map(|_| AtomicUsize::new(usize::MAX)).collect();
+    let slots: Vec<Mutex<Option<Made1>>> = (0..n_dis + runs.len()).map(|_| Mutex::new(None)).collect();
+    let target_of = |j: usize| {
+        let (path, stun, lands, shapes, jostle) = &e.flights[j];
+        Target {
+            path,
+            lands: *lands,
+            you_x: e.you_x,
+            stun,
+            percent: e.percent,
+            weight: e.weight.max(1.0),
+            gravity: e.gravity,
+            shapes,
+            hurt: DEFAULT_HURT,
+            grow: 0.0,
+            jostle,
+        }
+    };
+    super::plan_pool::run(n_dis + runs.len(), &|t| {
+        if t >= n_dis {
+            let (k, at) = runs[t - n_dis];
+            let turns = e.options[k].1;
+            let turn_here = turn_of(turns);
+            let facing = if turns { -lr } else { lr };
+            let kit = &kits[k];
+            let from = if start == Start::Run {
+                Partner::Running { x, y, t: run_frame_for(kit, vx.abs(), e.dash), run_room: e.room_wait[turns as usize] }
+            } else {
+                Partner::Moving { x, y, vx, turning: turn_here > 0, run_room: e.room[turns as usize] }
+            };
+            let run_from = match from {
+                Partner::Moving { x, y, turning, .. } if status == *FIGHTER_STATUS_KIND_WALK => {
+                    Partner::Moving { x, y, vx: 0.0, turning, run_room: e.room_wait[turns as usize] }
+                }
+                other => other,
+            };
+            let Some(l) = e.launch_in else { return };
+            let mut c = NO_COST;
+            let p = plan_run_at(kit, run_from, facing, &target_of(0), turn_here + 1, l, at, &mut c);
+            if let Ok(mut slot) = slots[t].lock() {
+                *slot = Some((p, c));
+            }
+            return;
+        }
+        let (drop, k, j) = tasks[t];
+        let fail = &failed[2 * k + drop as usize];
+        if fail.load(core::sync::atomic::Ordering::SeqCst) < j {
+            return;
+        }
+        let turns = e.options[k].1;
+        let turn_here = turn_of(turns);
+        let facing = if turns { -lr } else { lr };
+        let target = target_of(j);
+        let mut c = NO_COST;
+        let p = if drop {
+            plan_steps(&drop_kits[k], Partner::Standing { x, y }, facing, &target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut c)
+        } else {
+            let kit = &kits[k];
+            let from = if start == Start::Run {
+                Partner::Running { x, y, t: run_frame_for(kit, vx.abs(), e.dash), run_room: e.room_wait[turns as usize] }
+            } else {
+                Partner::Moving { x, y, vx, turning: turn_here > 0, run_room: e.room[turns as usize] }
+            };
+            plan_steps(kit, from, facing, &target, turn_here + 1, &PLAIN_STEPS, &mut c)
+        };
+        let got = p.filter(|p| p.miss.is_none()).map(|p| p.plan);
+        if got.map_or(true, |g| drop && g.margin < WANTED_MARGIN) {
+            fail.fetch_min(j, core::sync::atomic::Ordering::SeqCst);
+        }
+        if let Ok(mut slot) = slots[t].lock() {
+            *slot = Some((p, c));
+        }
+    });
+    let mut plain = vec![None; n_o * n_f];
+    let mut dropped = vec![None; n_o * n_f];
+    let mut slots = slots.into_iter().map(|m| m.into_inner().ok().flatten());
+    for &(drop, k, j) in &tasks {
+        let m = slots.next().flatten();
+        if drop {
+            dropped[k * n_f + j] = m;
+        } else {
+            plain[k * n_f + j] = m;
+        }
+    }
+    let run = runs.iter().zip(slots).filter_map(|(&(k, at), m)| m.map(|m| ((k, at, 0), m))).collect();
+    EarlyMemo { flights: n_f, tasks: n_dis + runs.len(), plain, drop: dropped, run }
+}
+
+/// `early_compute`'s search; with `memo`, each plan against a DI's flight taken from it where it has one (`early_memo`).
+fn early_run(rr: &mut Rep, e: &EarlyIn, memo: Option<&EarlyMemo>) -> EarlyOut {
     let (start, status, x, y, vx, lr) = (e.start, e.status, e.x, e.y, e.vx, e.lr);
     let (at_hit, launch_in, percent) = (e.at_hit, e.launch_in, e.percent);
     let flights = &e.flights;
@@ -2016,7 +2394,7 @@ fn early_compute(rr: &mut Rep, e: &EarlyIn) -> EarlyOut {
             rr.drop = true;
             let dkit = rr.kit();
             let (mut dfirst, mut dleast, mut dall): (Option<Plan>, f32, bool) = (None, f32::MAX, true);
-            for (path, stun, lands, shapes, jostle) in flights {
+            for (j, (path, stun, lands, shapes, jostle)) in flights.iter().enumerate() {
                 let target = Target {
                     path,
                     lands: *lands,
@@ -2030,9 +2408,14 @@ fn early_compute(rr: &mut Rep, e: &EarlyIn) -> EarlyOut {
                     grow: 0.0,
                     jostle,
                 };
-                let got = plan_steps(&dkit, Partner::Standing { x, y }, facing, &target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut cost)
-                    .filter(|p| p.miss.is_none())
-                    .map(|p| p.plan);
+                let planned = match memo.and_then(|m| m.drop(k, j)) {
+                    Some((p, c)) => {
+                        cost.add(&c);
+                        p
+                    }
+                    None => plan_steps(&dkit, Partner::Standing { x, y }, facing, &target, if turns { DROP_TURN + 1 } else { 1 }, &[Step::Full], &mut cost),
+                };
+                let got = planned.filter(|p| p.miss.is_none()).map(|p| p.plan);
                 let ok = match (dfirst, got) {
                     (_, None) => false,
                     (None, Some(p)) => p.margin >= WANTED_MARGIN,
@@ -2067,7 +2450,7 @@ fn early_compute(rr: &mut Rep, e: &EarlyIn) -> EarlyOut {
         let mut least = f32::MAX;
         let mut all = true;
         let mut plans: Vec<Plan> = Vec::new();
-        for (path, stun, lands, shapes, jostle) in flights {
+        for (j, (path, stun, lands, shapes, jostle)) in flights.iter().enumerate() {
             let target = Target {
                 path,
                 lands: *lands,
@@ -2081,7 +2464,14 @@ fn early_compute(rr: &mut Rep, e: &EarlyIn) -> EarlyOut {
                 grow: 0.0,
                 jostle,
             };
-            let got = plan_steps(&kit, from, facing, &target, turn_here + 1, &PLAIN_STEPS, &mut cost).filter(|p| p.miss.is_none()).map(|p| p.plan);
+            let planned = match memo.and_then(|m| m.plain(k, j)) {
+                Some((p, c)) => {
+                    cost.add(&c);
+                    p
+                }
+                None => plan_steps(&kit, from, facing, &target, turn_here + 1, &PLAIN_STEPS, &mut cost),
+            };
+            let got = planned.filter(|p| p.miss.is_none()).map(|p| p.plan);
             let ok = match (first, got) {
                 (_, None) => false,
                 (None, Some(p)) => p.margin >= WANTED_MARGIN,
@@ -2136,6 +2526,7 @@ fn early_compute(rr: &mut Rep, e: &EarlyIn) -> EarlyOut {
             let mut found: Option<(u32, Plan, f32)> = None;
             let (mut hard, mut tried) = (0usize, 0u32);
             let n = flights.len();
+            let option = k;
             for at in (l.saturating_sub(MAX_RUN).max(turn_here + 1)..l).rev() {
                 let mut least = f32::MAX;
                 let mut keep: Option<Plan> = None;
@@ -2157,7 +2548,14 @@ fn early_compute(rr: &mut Rep, e: &EarlyIn) -> EarlyOut {
                         jostle,
                     };
                     tried += 1;
-                    let got = plan_run_at(&kit, run_from, facing, &target, turn_here + 1, l, at, &mut cost).filter(|p| p.miss.is_none()).map(|p| p.plan);
+                    let planned = match memo.and_then(|m| m.run(option, at, di)) {
+                        Some((p, c)) => {
+                            cost.add(&c);
+                            p
+                        }
+                        None => plan_run_at(&kit, run_from, facing, &target, turn_here + 1, l, at, &mut cost),
+                    };
+                    let got = planned.filter(|p| p.miss.is_none()).map(|p| p.plan);
                     let Some(p) = got.filter(|p| found.map_or(true, |f| p.margin > f.2)) else {
                         hard = di;
                         all = false;
@@ -2555,6 +2953,8 @@ pub unsafe fn on_p1_frame(boma: *mut BattleObjectModuleAccessor) {
     if r.began.is_none() {
         return;
     }
+    #[cfg(feature = "partner_core_probe")]
+    let _frame_timer = super::core_probe::FrameTimer::other();
     r.p1_x = PostureModule::pos_x(boma);
     let status = StatusModule::status_kind(boma);
     let attacking = is_attack_status(status);
@@ -2585,6 +2985,8 @@ pub unsafe fn on_opponent_frame(boma: &mut BattleObjectModuleAccessor, entry: i3
     if r.began.is_none() {
         return;
     }
+    #[cfg(feature = "partner_core_probe")]
+    let _frame_timer = super::core_probe::FrameTimer::other();
     let damage = DamageModule::damage(boma, 0);
     let rose_by = r.damage[entry as usize].replace(damage).map_or(0.0, |before| damage - before);
     let rose = rose_by > 0.01;
@@ -2966,6 +3368,8 @@ struct HsPart<T> {
     share: [u32; 4],
     us: u32,
     done: Instant,
+    /// What its plans compared your position and the run rooms against (the head start at the hit).
+    track: Option<std::sync::Arc<Track>>,
 }
 
 static HS_PRE: Mutex<Option<HsPart<EarlyOut>>> = Mutex::new(None);
@@ -2974,6 +3378,38 @@ static HS_G: Mutex<Option<HsPart<(PickOut, Cost)>>> = Mutex::new(None);
 static HS_RUNNING: AtomicU64 = AtomicU64::new(0);
 static HS_NEXT: AtomicU64 = AtomicU64::new(1);
 static HS_BEGUN: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+/// The head start's inputs as text, made on the worker first thing in its job (`hs_send`): (job, E_pre's, pre-positioning's).
+static HS_KEYS: Mutex<Option<(u64, Option<String>, Option<String>)>> = Mutex::new(None);
+
+/// The text of job `job`'s inputs (`pre`: E_pre's, else pre-positioning's), waited for while the worker is on that job (raised
+/// meanwhile). None: the job hasn't begun (its answer couldn't be ready either), or no such search in it.
+fn hs_sent_key(job: u64, pre: bool) -> Option<String> {
+    let get = || {
+        HS_KEYS.try_lock().ok().and_then(|k| k.as_ref().filter(|k| k.0 == job).map(|k| if pre { k.1.clone() } else { k.2.clone() }))
+    };
+    let begun = Instant::now();
+    let mut boosted = false;
+    let got = loop {
+        if let Some(k) = get() {
+            break k;
+        }
+        if HS_RUNNING.load(Relaxed) != job {
+            break get().flatten();
+        }
+        if begun.elapsed() > std::time::Duration::from_secs(3) {
+            break None;
+        }
+        if !boosted {
+            super::plan_worker::boost(true);
+            boosted = true;
+        }
+        std::thread::sleep(std::time::Duration::from_micros(200));
+    };
+    if boosted {
+        super::plan_worker::boost(false);
+    }
+    got
+}
 
 /// An `HT` line in the drill log (test builds; nothing otherwise).
 fn hs_log(now: u32, what: String) {
@@ -3022,9 +3458,7 @@ unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
     let started = Instant::now();
     let mut snap = Box::new(r.clone());
     let pre = early_gather(&mut snap, boma, for_f, x, vx, lr, status).ok();
-    let pre_k = pre.as_ref().map(|e| early_key(&mut snap, e));
     let g = if r.prepos_tried { None } else { pre_gather(&mut snap, boma, for_f, x, lr, status).ok() };
-    let g_k = g.as_ref().map(|p| pre_key(&mut snap, p));
     let gather_us = us_since(started);
     if pre.is_none() && g.is_none() {
         hs_log(now, format!("none for_f={for_f} gather_us={gather_us}"));
@@ -3032,22 +3466,27 @@ unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
     }
     let id = HS_NEXT.fetch_add(1, Relaxed);
     let (has_pre, has_g) = (pre.is_some(), g.is_some());
-    let keys = format!("{}/{}", pre_k.as_ref().map_or(0, |k| k.len()), g_k.as_ref().map_or(0, |k| k.len()));
-    r.hs_key_pre = pre_k;
-    r.hs_key_g = g_k;
+    let keys = "worker".to_string();
     let sent = super::plan_worker::submit(Box::new(move || {
         HS_RUNNING.store(id, Relaxed);
         if let Ok(mut b) = HS_BEGUN.lock() {
             *b = Some((id, Instant::now()));
         }
         let mut snap = snap;
+        // TAIGA-1-US-42: the inputs' text made here, not on your move's first frame (9-20 ms there on Switch 1, a dropped frame): on
+        // the copy as gathered, before either search changes it.
+        let pre_k = pre.as_ref().map(|e| early_key(&mut snap, e));
+        let g_k = g.as_ref().map(|p| pre_key(&mut snap, p));
+        if let Ok(mut k) = HS_KEYS.lock() {
+            *k = Some((id, pre_k, g_k));
+        }
         if let Some(e) = pre {
             let t = Instant::now();
             let share = ArcShare::begin();
             let out = early_compute(&mut snap, &e);
             let stats = share.stats();
             drop(share);
-            let part = HsPart { id, out, share: stats, us: us_since(t), done: Instant::now() };
+            let part = HsPart { id, out, share: stats, us: us_since(t), done: Instant::now(), track: None };
             if let Ok(mut s) = HS_PRE.lock() {
                 *s = Some(part);
             }
@@ -3059,7 +3498,7 @@ unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
             let out = pre_compute(&mut snap, &p, &mut cost);
             let stats = share.stats();
             drop(share);
-            let part = HsPart { id, out: (out, cost), share: stats, us: us_since(t), done: Instant::now() };
+            let part = HsPart { id, out: (out, cost), share: stats, us: us_since(t), done: Instant::now(), track: None };
             if let Ok(mut s) = HS_G.lock() {
                 *s = Some(part);
             }
@@ -3072,6 +3511,165 @@ unsafe fn hs_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, 
     let (was, prio) = super::plan_worker::priorities();
     hs_log(now, format!("sent job={id} for_f={for_f} pre={} g={} gather_us={gather_us} keys={keys} ok={} mode={} prio={was}->{prio}",
                         has_pre as u8, has_g as u8, sent as u8, *HS_MODE));
+}
+
+/// TAIGA-1-US-42, the head start at the hit: when your hit comes before the gate (the fast moves: contact 8 frames before it on
+/// Switch 1), E_hit's search runs on the gate's frame. Its inputs exist from the hit: the fan is fixed, the partner is held. Two
+/// drift in the hitlag: your position (you creep by the jostle push) and the run room (the target slides out of your body). So from
+/// the hit, E_hit's inputs as they will be on its frame (`for_f`) are gathered on a copy of the rep and its search handed to the
+/// plan worker, noting what its plans compare those two against (`Track`). On E_hit's frame it's taken (`ah_take`) if the other
+/// inputs are the same text and your position and each room now fall on the same side of everything compared. Once a rep.
+#[allow(clippy::too_many_arguments)]
+unsafe fn ah_send(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u32, x: f32, vx: f32, lr: f32, status: i32) {
+    // With the helpers only (`PAR_MODE`, test builds for now): it was measured with them, and builds without them stay as playtest is.
+    if *HS_MODE == HS_OFF || *PAR_MODE == PAR_OFF || r.ah_sent || r.ground_move.is_some() || r.early_hit_tried || r.fan.is_empty()
+        || r.launch_final.is_some()
+    {
+        return;
+    }
+    let Some(gate) = r.gate() else { return };
+    if now + 1 >= gate {
+        return;
+    }
+    // The target slides out of your body in the hitlag (Switch 1: 0.76 units, the run room with it, and the plans differed). Where
+    // the slide ends comes from its x on contact + 1 and + 2 (`knockback::slide_end`): the rooms are gathered with it there. The
+    // `Track` still checks them against the rooms on E_hit's frame, so a wrong guess only loses the head start.
+    let (Some(c), Some(t)) = (r.contact, r.target) else { return };
+    let Some(tx) = entry_x(t) else { return };
+    if now <= c + 1 {
+        r.ah_x1 = Some(tx);
+        return;
+    }
+    let Some(x1) = r.ah_x1 else { return };
+    r.ah_sent = true;
+    let for_f = gate - 1;
+    let started = Instant::now();
+    let mut snap = Box::new(r.clone());
+    let mut e = match early_gather(&mut snap, boma, for_f, x, vx, lr, status) {
+        Ok(e) => e,
+        Err(_) => {
+            hs_log(now, format!("AH none for_f={for_f}"));
+            return;
+        }
+    };
+    let x_end = slide_end(x1, tx, r.hitlag_read.max(0) as u32 + 1);
+    let grounded = entry_grounded(t);
+    let room_at = |facing: f32, st: i32| {
+        let room = run_room_skipping(r.partner, Some(t), x, facing, st);
+        let ahead = (x_end - x) * facing;
+        if st == *FIGHTER_STATUS_KIND_WAIT && grounded && ahead > 0.0 {
+            room.min((ahead - RUN_CLEARANCE).max(0.0))
+        } else {
+            room
+        }
+    };
+    let wait = *FIGHTER_STATUS_KIND_WAIT;
+    e.room = [room_at(lr, status), room_at(-lr, status)];
+    e.room_wait = [room_at(lr, wait), room_at(-lr, wait)];
+    let gather_us = us_since(started);
+    let id = HS_NEXT.fetch_add(1, Relaxed);
+    let keylen = "worker";
+    r.ah_you = e.you_x;
+    r.ah_rooms = [e.room[0], e.room[1], e.room_wait[0], e.room_wait[1]];
+    // On the helpers (a background batch of one task, whose search the other helpers help with), not the plan worker: there the
+    // two-calculation return's job, sent on the same frame, replaced it before it began (Switch 1: 6 of 12).
+    let state = Mutex::new(Some((snap, e)));
+    let sent = super::plan_pool::spawn(1, Box::new(move |_| {
+        let Some((snap, e)) = state.lock().ok().and_then(|mut s| s.take()) else { return };
+        HS_RUNNING.store(id, Relaxed);
+        if let Ok(mut b) = HS_BEGUN.lock() {
+            *b = Some((id, Instant::now()));
+        }
+        let mut snap = snap;
+        // The inputs' text here, not on the game's thread (as `hs_send`'s), before the search changes the copy.
+        let key = early_key_masked(&mut snap, &e);
+        if let Ok(mut k) = HS_KEYS.lock() {
+            *k = Some((id, Some(key), None));
+        }
+        let track = std::sync::Arc::new(Track::default());
+        snap.track = Some(track.clone());
+        let t = Instant::now();
+        let share = ArcShare::begin();
+        let out = early_compute(&mut snap, &e);
+        let stats = share.stats();
+        drop(share);
+        let part = HsPart { id, out, share: stats, us: us_since(t), done: Instant::now(), track: Some(track) };
+        if let Ok(mut s) = HS_PRE.lock() {
+            *s = Some(part);
+        }
+        HS_RUNNING.store(0, Relaxed);
+    }))
+    .is_some();
+    if sent {
+        r.ah_job = Some(id);
+    }
+    hs_log(now, format!("AH sent job={id} for_f={for_f} gather_us={gather_us} keylen={keylen} ok={} you={} rooms={:?} slide={x1}->{tx}->{x_end}",
+                        sent as u8, r.ah_you, r.ah_rooms));
+}
+
+/// A fighter's x by its entry, if it's in the match.
+unsafe fn entry_x(entry: i32) -> Option<f32> {
+    let fighter = [FighterId::Player, FighterId::CPU, FighterId::CPU2, FighterId::CPU3].get(entry as usize)?;
+    try_get_module_accessor(*fighter).map(|b| PostureModule::pos_x(b))
+}
+
+/// Whether a fighter is on the ground, by its entry.
+unsafe fn entry_grounded(entry: i32) -> bool {
+    let Some(fighter) = [FighterId::Player, FighterId::CPU, FighterId::CPU2, FighterId::CPU3].get(entry as usize) else { return false };
+    try_get_module_accessor(*fighter).map_or(false, |b| StatusModule::situation_kind(b) == *SITUATION_KIND_GROUND)
+}
+
+/// E_hit's inputs as text (`early_key`) with your position and the run rooms left out: the head start at the hit checks those by
+/// what its plans compared them against (`Track`).
+fn early_key_masked(rr: &mut Rep, e: &EarlyIn) -> String {
+    let mut m = e.clone();
+    m.you_x = 0.0;
+    m.room = [0.0; 2];
+    m.room_wait = [0.0; 2];
+    early_key(rr, &m)
+}
+
+/// On E_hit's frame: the head start's answer if its inputs were the same (`early_key_masked`) and its plans' comparisons hold for
+/// your position and the rooms now (`Track::holds`). Live: only then. Shadow: given back whenever the text was the same (`holds`
+/// logged), for `hs_pre_check` to hold against this frame's answer.
+fn ah_take(r: &mut Rep, now: u32, e: &EarlyIn) -> Option<HsPart<EarlyOut>> {
+    let job = r.ah_job.take()?;
+    let sent = hs_sent_key(job, true)?;
+    let t0 = Instant::now();
+    let key = early_key_masked(r, e);
+    let key_us = us_since(t0);
+    if key != sent {
+        hs_log(now, format!("AH E_hit job={job} same=0 key_us={key_us} keylen={} {}", key.len(), text_diff(&key, &sent)));
+        return None;
+    }
+    let waited = Instant::now();
+    let part = hs_wait(&HS_PRE, job);
+    let wait_us = us_since(waited);
+    let rooms_now = [e.room[0], e.room[1], e.room_wait[0], e.room_wait[1]];
+    let pairs: Vec<(f32, f32)> = r.ah_rooms.iter().copied().zip(rooms_now).collect();
+    let t1 = Instant::now();
+    let track = part.as_ref().and_then(|p| p.track.clone());
+    let holds = track.as_ref().map_or(false, |t| t.holds(e.you_x, &pairs));
+    let holds_us = us_since(t1);
+    let began = HS_BEGUN.try_lock().ok().and_then(|b| (*b).filter(|b| b.0 == job)).map(|b| rel_us(b.1, waited));
+    hs_log(now, format!(
+        "AH E_hit job={job} same=1 holds={} key_us={key_us} holds_us={holds_us} wait_us={wait_us} began={} done={} us={} you={}->{} rooms={:?}->{:?} \
+         track={:?}",
+        holds as u8,
+        began.map_or("none".to_string(), |v| v.to_string()),
+        part.as_ref().map_or("none".to_string(), |p| rel_us(p.done, waited).to_string()),
+        part.as_ref().map_or(0, |p| p.us),
+        r.ah_you,
+        e.you_x,
+        r.ah_rooms,
+        rooms_now,
+        track.as_ref().map(|t| t.size()),
+    ));
+    if holds || *HS_MODE == HS_SHADOW {
+        part
+    } else {
+        None
+    }
 }
 
 /// The frame your ground attack is predicted to hit on (`prepos::predict_hit`, as `pre_gather` predicts it): its start plus the
@@ -3137,7 +3735,7 @@ fn hs_wait<T>(slot: &Mutex<Option<HsPart<T>>>, job: u64) -> Option<HsPart<T>> {
 /// cache with the worker's), noted, and the answer given back to hold against this frame's (`hs_pre_check`).
 fn hs_pre_take(r: &mut Rep, now: u32, e: &EarlyIn) -> Option<HsPart<EarlyOut>> {
     let job = r.hs_job?;
-    let sent = r.hs_key_pre.take()?;
+    let sent = hs_sent_key(job, true)?;
     let t0 = Instant::now();
     let key = early_key(r, e);
     let key_us = us_since(t0);
@@ -3187,13 +3785,13 @@ fn hs_pre_check(_r: &mut Rep, now: u32, ahead: Option<HsPart<EarlyOut>>, out: &E
     let Some(part) = ahead.filter(|_| *HS_MODE == HS_SHADOW) else { return };
     let (worker, here) = (early_answer(&part.out), early_answer(out));
     let diff = if worker == here { String::new() } else { format!(" {}", text_diff(&here, &worker)) };
-    hs_log(now, format!("E_pre job={} answer={}{diff}", part.id, if diff.is_empty() { "same" } else { "DIFF" }));
+    hs_log(now, format!("E job={} answer={}{diff}", part.id, if diff.is_empty() { "same" } else { "DIFF" }));
 }
 
 /// On pre-positioning's frame: as `hs_pre_take`, for its search (`pre_key`).
 fn hs_g_take(r: &mut Rep, now: u32, p: &PreIn) -> Option<HsPart<(PickOut, Cost)>> {
     let job = r.hs_job?;
-    let sent = r.hs_key_g.take()?;
+    let sent = hs_sent_key(job, false)?;
     let t0 = Instant::now();
     let key = pre_key(r, p);
     let key_us = us_since(t0);
@@ -3429,6 +4027,14 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
     if r.move_start.is_some() && r.launch_final.is_none() {
         hs_line(r, boma, now, x, vx, lr, status);
     }
+    // TAIGA-1-US-42: each core's idle time, every frame from your move's start (`core_probe`).
+    #[cfg(feature = "partner_core_probe")]
+    {
+        super::core_probe::start();
+        if r.move_start.is_some() {
+            rep::note_early(super::core_probe::cp_line(now));
+        }
+    }
     let Some(contact) = r.contact else {
         hs_send(r, boma, now, x, vx, lr, status);
         if r.ground_move.is_none() && !r.early_pre_tried && r.gate().map_or(false, |g| now + 1 >= g) {
@@ -3486,6 +4092,8 @@ unsafe fn watch_step(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, now: u3
                 return w;
             }
         }
+        // TAIGA-1-US-42: E_hit's search on the plan worker from now, for the gate's frame.
+        ah_send(r, boma, now, x, vx, lr, status);
         // A hit that doesn't launch gives nothing to plan on.
         let waited = now.wrapping_sub(contact);
         if waited > NO_LAUNCH_FRAMES {
@@ -5456,6 +6064,9 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
     let Ok(mut guard) = REP.lock() else { return None };
     let r = &mut *guard;
     let began = r.began?;
+    // TAIGA-1-US-42: each frame's start and the partner's time in it (`FT` lines).
+    #[cfg(feature = "partner_core_probe")]
+    let _frame_timer = super::core_probe::FrameTimer::partner(now);
     // Whole Drill never set it (only At The Hit's `watch` does): taking the partner with -1 let it go instead, so every ground
     // return's inputs went nowhere (MORTALITY's reps_human.log, 2026-11-22: planned, pressed, never in an attack status).
     if r.partner < 0 {
@@ -5902,13 +6513,32 @@ fn check_going_now(r: &mut Rep, now: u32, from: Partner, lr: f32, hit: Hit) -> O
     r.set_hit(hit);
     r.fan_checks += 1;
     r.fan_last = [b'-'; 9];
+    // TAIGA-1-US-42: this frame's plans made on the helpers during the last frame, where they hold (`pc_take`).
+    let ahead = r.pc.take().filter(|p| p.now == now).and_then(|p| pc_take(r, &p, now, from, lr, hit));
+    let shadow = *HS_MODE == HS_SHADOW;
+    let (mut used, mut diffs) = (0u32, 0u32);
     let mut cost = NO_COST;
     let mut first: Option<Plan> = None;
     let mut all = true;
     for k in 0..r.fan.len() {
-        let planned = {
-            let kit = r.kit();
-            plan_on(&kit, from, lr, &r.fan_target(k, now), 1, &mut cost)
+        let made = ahead.as_ref().and_then(|a| a.get(k).copied().flatten());
+        let planned = match made {
+            Some((p, c)) if !shadow => {
+                cost.add(&c);
+                used += 1;
+                p
+            }
+            _ => {
+                let kit = r.kit();
+                let p = plan_on(&kit, from, lr, &r.fan_target(k, now), 1, &mut cost);
+                if let Some((ap, _)) = made {
+                    used += 1;
+                    if format!("{ap:?}") != format!("{p:?}") {
+                        diffs += 1;
+                    }
+                }
+                p
+            }
         };
         let got = reaches(planned);
         let same = match (first, got) {
@@ -5927,12 +6557,137 @@ fn check_going_now(r: &mut Rep, now: u32, from: Partner, lr: f32, hit: Hit) -> O
         first = first.or(got);
     }
     r.fan_plan_us = r.fan_plan_us.max(us_since(start));
+    if ahead.is_some() {
+        hs_log(now, format!("PC used={used} diffs={diffs} all={} us={}", all as u8, us_since(start)));
+    }
     if !all {
         return None;
     }
     r.fan_decided = true;
     r.early = Some(now + 1);
     first
+}
+
+/// TAIGA-1-US-42, the hitlag check a frame ahead: `check_going_now` runs each frame from the gate until the DI shows (up to 16
+/// frames in the Fsmash reps, 16-23 ms each on Switch 1). Its inputs hardly change from one frame to the next: the partner is held,
+/// the fan is fixed. So once a frame's check doesn't decide, the next frame's plans (one a DI, `plan_on`) go to the helpers on a
+/// copy of the rep (`pc_send`), and the next frame takes them (`pc_take`) if the hit, where the partner is and its facing are the
+/// same, the rest of what the plans read is the same text (`going_key`), and your position and the run room fall on the same side
+/// of everything the plans compared (`Track`).
+struct PcAhead {
+    now: u32,
+    hit: Hit,
+    from: Partner,
+    lr: f32,
+    key: String,
+    room: f32,
+    track: std::sync::Arc<Track>,
+    job: super::plan_pool::Job,
+    slots: std::sync::Arc<Vec<Mutex<Option<Made1>>>>,
+}
+
+/// Everything of the rep the check's plans read besides your position (`Target::you_x`, held by the `Track`), as text: the kit's
+/// fields (`kit_as`, `kit_plain`, `jostle_kit`) and the move `set_hit` sets, and the fan (`fan_target`). The fan is written only
+/// at a hit (cleared, `contact`) and once after it (built, `fan_hit`, with the target's percent, weight and gravity), so those
+/// frames stand for it.
+fn going_key(r: &Rep) -> String {
+    format!(
+        "{:?}",
+        (
+            (r.jumps, r.attack, r.ff_menu, r.fast_fall_use, r.push_now, r.chosen, &r.choice),
+            (r.short, r.double_on, r.double_back, r.from_air, r.air_jostle, r.air_jostle_frame, r.fast_fall_on, r.drop),
+            (&r.hop_table, &r.air_hop, &r.floors, &r.floors_drop, &r.hop_ext, &r.short_ext, &r.drop_hop),
+            (r.contact, r.fan_hit, r.fan.len(), r.target_percent, r.target_weight, r.target_gravity),
+        )
+    )
+}
+
+/// Whether the hitlag check is made a frame ahead: off unless `partner/pipelined.txt` says on (test builds). On Switch 1 it gave
+/// the same answers (68 of 68 frames, 0 differences) but no time: in 63 of 68 frames the helpers hadn't finished by the next frame
+/// (the hitlag leaves 1.1-1.6 cores idle, two-calc's job takes some, and a check is about 13 ms of work a frame), so the game's
+/// thread did the rest, and copying the rep and writing the key each frame made hitlag frames longer (median 24 -> 30 ms).
+static PC_ON: Lazy<bool> = Lazy::new(|| {
+    #[cfg(feature = "partner_test")]
+    {
+        std::fs::read_to_string("sd:/ultimate/TrainingModpack/partner/pipelined.txt").map_or(false, |t| t.trim() == "on")
+    }
+    #[cfg(not(feature = "partner_test"))]
+    {
+        false
+    }
+});
+
+/// After a check that didn't decide (`watch_before_di`): frame `now`'s check's plans to the helpers, on a copy of the rep.
+fn pc_send(r: &mut Rep, now: u32, from: Partner, lr: f32, hit: Hit) {
+    if *HS_MODE == HS_OFF || !*PC_ON {
+        return;
+    }
+    let Partner::Moving { run_room, .. } = from else { return };
+    let mut snap = r.clone();
+    snap.pc = None;
+    snap.track = None;
+    let key = going_key(&snap);
+    let track = std::sync::Arc::new(Track::default());
+    snap.track = Some(track.clone());
+    let snap = std::sync::Arc::new(snap);
+    let n = snap.fan.len();
+    let slots: std::sync::Arc<Vec<Mutex<Option<Made1>>>> = std::sync::Arc::new((0..n).map(|_| Mutex::new(None)).collect());
+    let stop = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(usize::MAX));
+    let (snap2, slots2) = (snap.clone(), slots.clone());
+    let task = Box::new(move |k: usize| {
+        // The check stops at the first DI that fails: later ones are skipped once one surely does (`pc_take` plans any it needs).
+        if stop.load(core::sync::atomic::Ordering::SeqCst) < k {
+            return;
+        }
+        let mut c = NO_COST;
+        let planned = {
+            let kit = snap2.kit();
+            plan_on(&kit, from, lr, &snap2.fan_target(k, now), 1, &mut c)
+        };
+        if reaches(planned).map_or(true, |p| p.margin < WANTED_MARGIN) {
+            stop.fetch_min(k, core::sync::atomic::Ordering::SeqCst);
+        }
+        if let Ok(mut slot) = slots2[k].lock() {
+            *slot = Some((planned, c));
+        }
+    });
+    let Some(job) = super::plan_pool::spawn(n, task) else {
+        hs_log(now, "PC busy".to_string());
+        return;
+    };
+    r.pc = Some(std::sync::Arc::new(PcAhead { now, hit, from, lr, key, room: run_room, track, job, slots }));
+}
+
+/// On the frame it was made for: the check's plans made ahead, by DI (None: skipped there), if they hold for this frame (live), or
+/// whenever the rest matched (shadow, which plans each DI again and counts differences).
+fn pc_take(r: &mut Rep, p: &PcAhead, now: u32, from: Partner, lr: f32, hit: Hit) -> Option<Vec<Option<Made1>>> {
+    let t0 = Instant::now();
+    let same_from = match (p.from, from) {
+        (Partner::Moving { x, y, vx, turning, .. }, Partner::Moving { x: x2, y: y2, vx: vx2, turning: t2, .. }) => {
+            x.to_bits() == x2.to_bits() && y.to_bits() == y2.to_bits() && vx.to_bits() == vx2.to_bits() && turning == t2
+        }
+        _ => false,
+    };
+    let room_now = match from {
+        Partner::Moving { run_room, .. } => run_room,
+        _ => f32::NAN,
+    };
+    let same = same_from && p.lr.to_bits() == lr.to_bits() && format!("{:?}", p.hit) == format!("{hit:?}") && going_key(r) == p.key;
+    if !same {
+        hs_log(now, format!("PC f={now} same=0 from={} key={}", same_from as u8, (going_key(r) == p.key) as u8));
+        return None;
+    }
+    let waited = Instant::now();
+    let was_done = p.job.done();
+    p.job.finish();
+    let wait_us = us_since(waited);
+    let holds = p.track.holds(r.p1_x, &[(p.room, room_now)]);
+    hs_log(now, format!("PC f={now} same=1 holds={} done_before={} wait_us={wait_us} check_us={} room={}->{} track={:?}", holds as u8,
+                        was_done as u8, us_since(t0), p.room, room_now, p.track.size()));
+    if !holds && *HS_MODE != HS_SHADOW {
+        return None;
+    }
+    Some(p.slots.iter().map(|m| m.lock().ok().and_then(|m| *m)).collect())
 }
 
 /// Whole Drill, before the target's DI shows: goes now if `check_going_now` says so. The plan is made again once the DI shows, in the
@@ -5986,7 +6741,12 @@ unsafe fn watch_before_di(r: &mut Rep, boma: &mut BattleObjectModuleAccessor, no
     };
     let y = PostureModule::pos_y(boma);
     let from = Partner::Moving { x, y, vx, turning: false, run_room: run_room(r.partner, x, lr, status) };
-    let plan = check_going_now(r, now, from, lr, hit)?;
+    let plan = check_going_now(r, now, from, lr, hit);
+    // TAIGA-1-US-42: not decided, so the next frame checks again: its plans to the helpers now.
+    if plan.is_none() && !r.fan_decided {
+        pc_send(r, now + 1, from, lr, hit);
+    }
+    let plan = plan?;
     if cfg!(feature = "partner_shadow_early") {
         return None;
     }

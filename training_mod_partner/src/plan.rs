@@ -620,6 +620,118 @@ pub struct Kit<'a> {
     /// Link, Zero Suit Samus, Marth, Roy, Chrom, Lucina, Ganondorf and Sheik was minus the kit's (mean error 0.04 to 0.36 that way),
     /// and Ganondorf's forward air missed Fox 22 times in 30 for it (2026-11-17, SSBU Reversing Agent docs/PARTNER_CAST.md).
     pub depth_turns: bool,
+    /// Where to note what this plan compared your position and its run room against (`Track`, TAIGA-1-US-42); None: nowhere.
+    pub track: Option<&'a Track>,
+}
+
+/// TAIGA-1-US-42: what plans compared two inputs against that drift a little every frame of the hitlag, so a plan made with one
+/// value of them is known to be the same plan with another.
+/// - Your position (`Target::you_x`) is read only as which side of a target x you are (`signum(you_x - tx)`: `attack_at`,
+///   `held`). The same side of every x compared: the same plan.
+/// - The run room (`Partner::Moving` / `Running`'s `run_room`) is read only as `run_room > 0` (`steps`) and, for each run tried,
+///   whether the run goes further than it (`plan_with_at`). The same answer to each: the same plan.
+///
+/// Each run room is kept by its value (a search's places have their own rooms). Zeros and values that aren't finite are left
+/// `unsure` (no other value is taken). Specials' `first_contact` reads `you_x` without a kit: special plans aren't noted, so a
+/// track is only for plans that make none (the early return and pre-positioning searches).
+#[derive(Debug, Default)]
+pub struct Track {
+    you: std::sync::Mutex<Option<Span>>,
+    rooms: std::sync::Mutex<Vec<(u32, Span)>>,
+    unsure: std::sync::atomic::AtomicBool,
+}
+
+/// A value's allowed range: at least `lo`, below `hi`.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    lo: f32,
+    hi: f32,
+}
+
+impl Span {
+    const ANY: Span = Span { lo: f32::NEG_INFINITY, hi: f32::INFINITY };
+    fn holds(&self, v: f32) -> bool {
+        v.is_finite() && v >= self.lo && v < self.hi
+    }
+}
+
+/// The least positive f32: `v >= TINY` is `v > 0`, `v < TINY` is `v <= 0`.
+const TINY: f32 = f32::from_bits(1);
+
+impl Track {
+    fn unsure(&self) {
+        self.unsure.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A plan read `signum(you_x - tx)`: +1 is `you_x >= tx` for finite values that aren't both zero.
+    pub fn you(&self, you_x: f32, tx: f32) {
+        if !you_x.is_finite() || !tx.is_finite() || tx == 0.0 || you_x == 0.0 {
+            return self.unsure();
+        }
+        let Ok(mut b) = self.you.lock() else { return self.unsure() };
+        let b = b.get_or_insert(Span::ANY);
+        if you_x - tx >= 0.0 {
+            b.lo = b.lo.max(tx);
+        } else {
+            b.hi = b.hi.min(tx);
+        }
+    }
+
+    fn room_bound(&self, room: f32, f: impl FnOnce(&mut Span)) {
+        if !room.is_finite() {
+            return self.unsure();
+        }
+        let Ok(mut rooms) = self.rooms.lock() else { return self.unsure() };
+        let bits = room.to_bits();
+        match rooms.iter_mut().find(|(b, _)| *b == bits) {
+            Some((_, b)) => f(b),
+            None => {
+                let mut b = Span::ANY;
+                f(&mut b);
+                rooms.push((bits, b));
+            }
+        }
+    }
+
+    /// A plan read `room > 0`.
+    pub fn room_positive(&self, room: f32) {
+        self.room_bound(room, |b| if room > 0.0 { b.lo = b.lo.max(TINY) } else { b.hi = b.hi.min(TINY) });
+    }
+
+    /// A plan read whether a run of `d` goes further than `room` (`d > room`).
+    pub fn room_run(&self, room: f32, d: f32) {
+        if !d.is_finite() {
+            return self.unsure();
+        }
+        self.room_bound(room, |b| if d > room { b.hi = b.hi.min(d) } else { b.lo = b.lo.max(d) });
+    }
+
+    /// Whether every comparison noted comes out the same with your position `you_now` and each run room's value now (`rooms`: the
+    /// value the plans were made with, and now). A room the plans read that isn't in `rooms`, or is there with two different values
+    /// now, fails.
+    pub fn holds(&self, you_now: f32, rooms: &[(f32, f32)]) -> bool {
+        if self.unsure.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        let (Ok(you), Ok(noted)) = (self.you.lock(), self.rooms.lock()) else { return false };
+        if let Some(b) = *you {
+            if !b.holds(you_now) {
+                return false;
+            }
+        }
+        noted.iter().all(|&(bits, b)| {
+            let mut now = rooms.iter().filter(|(then, _)| then.to_bits() == bits).map(|&(_, now)| now.to_bits());
+            match now.next() {
+                Some(v) => now.all(|w| w == v) && b.holds(f32::from_bits(v)),
+                None => false,
+            }
+        })
+    }
+
+    /// How many bounds were noted (your position's, rooms'), for the log.
+    pub fn size(&self) -> (usize, usize) {
+        (self.you.lock().map_or(0, |y| y.is_some() as usize), self.rooms.lock().map_or(0, |r| r.len()))
+    }
 }
 
 /// What a fighter's double jump animation does that its params don't (box captures, build djcap, 2026-11-17: SSBU Reversing Agent
@@ -1049,7 +1161,28 @@ struct ArcKey {
 /// The most arcs one share keeps (each is its path, about 50 frames): past it, arcs are built as before.
 const ARC_SHARE_MAX: usize = 4096;
 
-static ARC_SHARE: std::sync::Mutex<Option<ArcCache>> = std::sync::Mutex::new(None);
+/// One cache for each plan that may run at once (the game thread, the plan worker, the search helpers: TAIGA-1-US-42). A plan takes
+/// a free one: first one already holding arcs, else an empty slot gets a new cache. Any cache gives the same arcs, so which one a
+/// plan gets changes only how many it builds.
+const SHARE_SLOTS: usize = 4;
+
+#[derive(Default)]
+enum Slot {
+    #[default]
+    Empty,
+    /// Taken by a plan, with the take's number (`gen`): only that take puts it back.
+    Out,
+    Held(ArcCache),
+}
+
+#[derive(Default)]
+struct SlotState {
+    gen: u32,
+    slot: Slot,
+}
+
+static ARC_SHARE: [std::sync::Mutex<SlotState>; SHARE_SLOTS] =
+    [const { std::sync::Mutex::new(SlotState { gen: 0, slot: Slot::Empty }) }; SHARE_SLOTS];
 /// The live `ArcShare`'s number (0: none), and the last one given.
 static SHARE_LIVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static SHARE_LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1072,42 +1205,83 @@ impl ArcShare {
         {
             *SHARE_OWNER.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::thread::current().id());
         }
-        if let Ok(mut s) = ARC_SHARE.try_lock() {
-            *s = Some(ArcCache { share: n, ..ArcCache::default() });
-            SHARE_LIVE.store(n, SeqCst);
+        for (i, slot) in ARC_SHARE.iter().enumerate() {
+            if let Ok(mut s) = slot.try_lock() {
+                s.gen = s.gen.wrapping_add(1);
+                s.slot = if i == 0 { Slot::Held(ArcCache { share: n, ..ArcCache::default() }) } else { Slot::Empty };
+            }
         }
+        SHARE_LIVE.store(n, SeqCst);
         ArcShare(())
     }
 
-    /// [arcs taken from the share, arcs built, reach maps taken, reach maps made] so far.
+    /// [arcs taken from the share, arcs built, reach maps taken, reach maps made] so far, over the caches not out with a plan.
     pub fn stats(&self) -> [u32; 4] {
-        ARC_SHARE.try_lock().ok().and_then(|s| s.as_ref().map(|c| [c.hits, c.misses, c.map_hits, c.map_misses])).unwrap_or([0; 4])
+        let mut t = [0u32; 4];
+        for slot in &ARC_SHARE {
+            if let Ok(s) = slot.try_lock() {
+                if let Slot::Held(c) = &s.slot {
+                    for (a, b) in t.iter_mut().zip([c.hits, c.misses, c.map_hits, c.map_misses]) {
+                        *a += b;
+                    }
+                }
+            }
+        }
+        t
     }
 }
 
 impl Drop for ArcShare {
     fn drop(&mut self) {
-        // A cache still out (another thread's plan) or left in place (the lock busy) is dropped by the next plan to take it.
+        // A cache still out (another thread's plan) is dropped when that plan ends (`TakenShare`).
         SHARE_LIVE.store(0, std::sync::atomic::Ordering::SeqCst);
-        if let Ok(mut s) = ARC_SHARE.try_lock() {
-            *s = None;
-        }
-    }
-}
-
-/// The share taken for one plan, put back when it ends (any return) if its `ArcShare` still lasts.
-struct TakenShare(Option<ArcCache>);
-
-impl Drop for TakenShare {
-    fn drop(&mut self) {
-        if let Some(c) = self.0.take() {
-            if let Ok(mut s) = ARC_SHARE.try_lock() {
-                if s.is_none() && c.share == SHARE_LIVE.load(std::sync::atomic::Ordering::SeqCst) {
-                    *s = Some(c);
+        for slot in &ARC_SHARE {
+            if let Ok(mut s) = slot.try_lock() {
+                if !matches!(s.slot, Slot::Out) {
+                    s.slot = Slot::Empty;
                 }
             }
         }
     }
+}
+
+/// The share taken for one plan (its slot and take number), put back when it ends (any return) if its `ArcShare` still lasts.
+struct TakenShare(Option<ArcCache>, usize, u32);
+
+impl Drop for TakenShare {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.take() {
+            if let Ok(mut s) = ARC_SHARE[self.1].lock() {
+                if matches!(s.slot, Slot::Out) && s.gen == self.2 {
+                    s.slot = if c.share == SHARE_LIVE.load(std::sync::atomic::Ordering::SeqCst) { Slot::Held(c) } else { Slot::Empty };
+                }
+            }
+        }
+    }
+}
+
+/// A cache for one plan: a free one holding the live share's arcs, else a new one in an empty slot (None: every slot is out).
+fn take_slot(live: u32) -> Option<TakenShare> {
+    for want_held in [true, false] {
+        for (i, slot) in ARC_SHARE.iter().enumerate() {
+            let Ok(mut s) = slot.try_lock() else { continue };
+            let held_live = matches!(&s.slot, Slot::Held(c) if c.share == live);
+            if matches!(&s.slot, Slot::Held(c) if c.share != live) {
+                s.slot = Slot::Empty; // left over from a share that ended
+            }
+            if want_held && !held_live || !want_held && !matches!(s.slot, Slot::Empty) {
+                continue;
+            }
+            s.gen = s.gen.wrapping_add(1);
+            let gen = s.gen;
+            let c = match core::mem::replace(&mut s.slot, Slot::Out) {
+                Slot::Held(c) => c,
+                _ => ArcCache { share: live, ..ArcCache::default() },
+            };
+            return Some(TakenShare(Some(c), i, gen));
+        }
+    }
+    None
 }
 
 /// Every number of the kit that `arc`, `add_double_along`, `land_on` and the heights they're given (`with_double`,
@@ -1176,12 +1350,14 @@ fn share_target(share: &mut TakenShare, target: &Target, bounds: &[Option<Bound>
 fn take_share(kit: &Kit) -> (TakenShare, Option<u16>) {
     #[cfg(test)]
     if *SHARE_OWNER.lock().unwrap_or_else(|e| e.into_inner()) != Some(std::thread::current().id()) {
-        return (TakenShare(None), None);
+        return (TakenShare(None, 0, 0), None);
     }
-    let Some(mut c) = ARC_SHARE.try_lock().ok().and_then(|mut s| s.take()) else { return (TakenShare(None), None) };
-    if c.share != SHARE_LIVE.load(std::sync::atomic::Ordering::SeqCst) {
-        return (TakenShare(None), None); // left over from a share that ended: dropped here
+    let live = SHARE_LIVE.load(std::sync::atomic::Ordering::SeqCst);
+    if live == 0 {
+        return (TakenShare(None, 0, 0), None);
     }
+    let Some(mut taken) = take_slot(live) else { return (TakenShare(None, 0, 0), None) };
+    let c = taken.0.as_mut().expect("a taken slot holds its cache");
     let bits = motion_bits(kit);
     let motion = match c.motions.iter().position(|m| *m == bits) {
         Some(i) => Some(i as u16),
@@ -1191,7 +1367,7 @@ fn take_share(kit: &Kit) -> (TakenShare, Option<u16>) {
         }
         None => None,
     };
-    (TakenShare(Some(c)), motion)
+    (taken, motion)
 }
 
 /// `arc`, `add_double_along` and `land_on` for one try (the path into `path`, and where it lands), or the same taken from the share.
@@ -3252,7 +3428,12 @@ fn attack_at(kit: &Kit, boxes: &Boxes, lr: f32, path_from: u32, path_offset: u32
                     Sends::Ahead => (tx - hx) * lr,
                     Sends::Behind => (hx - tx) * lr,
                     // Sent away from her, which is toward you only from between the two of you.
-                    Sends::Away => (tx - px) * (target.you_x - tx).signum(),
+                    Sends::Away => {
+                        if let Some(t) = kit.track {
+                            t.you(target.you_x, tx);
+                        }
+                        (tx - px) * (target.you_x - tx).signum()
+                    }
                     Sends::Up | Sends::Down => f32::MAX,
                     // Toward the grab box's own side: the pivot grab's reach behind its facing.
                     Sends::Front => (tx - px) * lr * (b.forward + b.to.0 / 2.0).signum(),
@@ -3450,7 +3631,12 @@ fn held(kit: &Kit, boxes: &Boxes, lr: f32, at: &dyn Fn(u32) -> (f32, f32), ti: u
             return Some((k - k0, 0.0, Hit::WrongWay));
         }
         let side = match kit.attack.sends {
-            Sends::Away => (tx0 + dx - px) * (target.you_x - tx0 - dx).signum(),
+            Sends::Away => {
+                if let Some(t) = kit.track {
+                    t.you(target.you_x, tx0 + dx);
+                }
+                (tx0 + dx - px) * (target.you_x - tx0 - dx).signum()
+            }
             _ => f32::MAX,
         };
         if side <= 0.0 {
@@ -3488,6 +3674,23 @@ pub struct Cost {
 }
 
 impl Cost {
+    /// Adds another cost's counts and times (one plan's, made apart: TAIGA-1-US-42's helpers).
+    pub fn add(&mut self, o: &Cost) {
+        for i in 0..4 {
+            self.us[i] += o.us[i];
+            self.arcs[i] += o.arcs[i];
+            self.trials[i] += o.trials[i];
+            self.skipped[i] += o.skipped[i];
+            self.checks[i] += o.checks[i];
+            self.part_ticks[i] += o.part_ticks[i];
+        }
+        for i in 0..3 {
+            self.attack_ticks[i] += o.attack_ticks[i];
+        }
+        self.setup_us += o.setup_us;
+        self.calls += o.calls;
+    }
+
     /// `part_ticks` in microseconds.
     pub fn part_us(&self) -> [u32; 4] {
         self.part_ticks.map(|t| (t as f64 / TICKS_PER_US) as u32)
@@ -3600,6 +3803,9 @@ pub enum Step {
 /// The steps a plan from here goes through, in order. In the air `Full` carries on with the jump it's in (the kit's), and `Double`
 /// adds a double jump to it.
 pub fn steps(kit: &Kit, partner: Partner) -> Vec<Step> {
+    if let (Some(t), Partner::Moving { run_room, .. }) = (kit.track, partner) {
+        t.room_positive(run_room);
+    }
     let (grounded, double_left, may_run) = match partner {
         Partner::Airborne { double_from, .. } => (false, double_from > 0, false),
         Partner::Moving { vx, run_room, .. } => (true, false, run_room > 0.0 && vx.abs() < STANDING_SPEED),
@@ -3894,6 +4100,9 @@ fn plan_with_at(kit: &Kit, partner: Partner, lr: f32, target: &Target, earliest:
                 (arc_x, arc_vx)
             };
             let room = if sling > 0 { kit.sling_room } else { run_room };
+            if let (Some(t), true, 0) = (kit.track, run > 0, sling) {
+                t.room_run(run_room, (arc_x - x).abs());
+            }
             if run > 0 && (arc_x - x).abs() > room {
                 continue;
             }

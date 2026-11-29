@@ -83,6 +83,9 @@ partner_shadow_early = []
 # TAIGA-1-US-21: a hash of what the searches before the launch read, each frame from your move's start (HS lines), to measure
 # how early a search on the plan worker could start and still read the same. A test build only; the searches run as without it.
 partner_hs_probe = ["partner_test"]
+# TAIGA-1-US-42: each core's idle time (the kernel's count, read by a sleeping thread per core) and the plan worker's CPU time, in
+# the drill log each frame from your move's start (CP lines). A test build only; the searches run as without it.
+partner_core_probe = ["partner_test"]
 # (TAIGA-1-US-21's head start, E_pre and pre-positioning on the plan worker from your move's start, is in every build since
 # 2026-11-28; test builds can set it off or shadow with partner/headstart.txt.)
 # With partner_test: each other fighter's hurtboxes in hitstun, with their depth, in the drill log (U3 lines), every frame.
