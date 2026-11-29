@@ -1235,14 +1235,16 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     grab_throw_submenus.push(OnOff::to_submenu(
         "Grab on Reset",
         "partner_grab_on_reset",
-        "Grab on Reset (A: tick or untick): Ticked: each rep starts with the partner grabbing the opponent, pummeling and throwing\nit (Throw, Pummels) for your followup. With Return on too, it then returns what your followup hits. Unticked: no grab.",
+        "Grab on Reset (A: tick or untick): Ticked: each rep starts with the partner grabbing the opponent, pummeling and throwing\nit (Throw Direction, Pummels) for your followup. With Return on too, it then returns what your followup hits. Unticked: no grab.",
         ToggleSingle,
         false,
     ));
+    // Named Throw Direction since TAIGA-1-US-46 (the user: "to make it more intuitive to what it does"); the key is kept, so saved
+    // settings keep their choice. Grab returns (a Grab in the Return Moves) use it too.
     grab_throw_submenus.push(PartnerThrow::to_submenu(
-        "Throw",
+        "Throw Direction",
         "partner_throws",
-        "Throw: Which throw the partner uses. Several: one at random each rep.\nSmart: forward or back, whichever goes toward you at that moment.",
+        "Throw Direction: Which throw the partner uses, on reset and when a Grab is its return. Several: one at random each rep.\nSmart: forward or back, whichever goes toward you at that moment.",
         ToggleMultiple,
         false,
     ));
