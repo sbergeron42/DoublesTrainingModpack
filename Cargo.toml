@@ -95,6 +95,8 @@ jostle_probe = []
 partner_log = ["training_mod_partner/costs"]
 # Opt-in pane/material probes; completes on hardware but can stall Eden.
 doubles_ui_diagnostics = ["doubles_debug_log"]
+# TAIGA-1-US-48 research: the CSS restore loop's BSS entries and the saved/panel/clone costumes (css_costume_probe.log).
+css_costume_probe = []
 # DTM-2 research: dumps player 2's character select panel panes (any mode) to sd:/ultimate/TrainingModpack/dtm2_panes.log.
 dtm2_pane_dump = []
 # Nav service (TCP 6973): on in every build but a tagged release already; this turns it on in a tagged build too.

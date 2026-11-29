@@ -288,6 +288,19 @@ const DOUBLES_DEBUG_LOG: &str = "sd:/ultimate/TrainingModpack/doubles_debug.log"
 ///
 /// Gated behind the `doubles_debug_log` feature flag — no-op in release builds
 /// to avoid format! allocations and SD card I/O every frame.
+/// TAIGA-1-US-48 probe: a few lines per CSS visit to sd:/ultimate/TrainingModpack/css_costume_probe.log (appended).
+#[cfg(feature = "css_costume_probe")]
+pub fn costume_probe(msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("sd:/ultimate/TrainingModpack/css_costume_probe.log") {
+        let _ = writeln!(f, "{}", msg);
+    }
+}
+
+#[cfg(not(feature = "css_costume_probe"))]
+#[inline(always)]
+pub fn costume_probe(_msg: &str) {}
+
 #[cfg(feature = "doubles_debug_log")]
 pub fn debug_log(msg: &str) {
     use std::io::Write;
@@ -4027,6 +4040,29 @@ pub unsafe fn radar_marker_team_colors(root_pane: &Pane) {
     }
 }
 
+/// P3/P4's costumes after the CSS restoration loop (TAIGA-1-US-48): the game keeps a panel's costume (its selection
+/// slot's +0x48) only for entries 0/1, so P3/P4 came back in the default costume, the same as a human with that fighter's
+/// default, and kept it into the match (Switch 1, 2026-11-28: P3's saved costume 1, its slot's 0; P2's 2 and 2). The
+/// saved costume goes on the panel (+0x210, what `clone_write_hook` gives the match) when the panel still has the saved
+/// fighter. Not through the slot: the portrait then looks for that costume's art, which P3/P4's panels don't have, and
+/// stays blank; set here the portrait shows the default costume, as on the first visit.
+unsafe fn restore_panel_costumes(saved_count: usize) {
+    for i in 2..saved_count.min(4) {
+        let panel = CSS_PANEL_PTRS[i].load(Ordering::Relaxed) as *mut u8;
+        if panel.is_null() {
+            continue;
+        }
+        let saved_hash = SAVED_CSS_HASH[i].load(Ordering::Relaxed);
+        let panel_hash = core::ptr::read_volatile(panel.add(0x200) as *const u64);
+        if saved_hash == 0 || panel_hash != saved_hash {
+            continue;
+        }
+        let saved_costume = SAVED_CSS_COSTUME[i].load(Ordering::Relaxed) as u8;
+        core::ptr::write_volatile(panel.add(0x210), saved_costume);
+        costume_probe(&format!("restore_panel_costumes entry={} costume={}", i, saved_costume));
+    }
+}
+
 /// Called from dtm_handle_draw for every layout each frame.
 /// During training CSS on `chara_select_base`: polls the team mode toggle, restores saved CPU levels, hides
 /// the team flags and restores the panel colours in solo mode (team mode is drawn by the game's Team
@@ -4050,6 +4086,7 @@ pub unsafe fn css_btn_rule_draw(root_pane: &Pane, layout_name: &str) {
     // the game's CSS restoration loop has finished resetting them to default.
     if DEFERRED_CPU_LEVEL_RESTORE.swap(false, Ordering::Relaxed) {
         let saved_count = saved_restore_count();
+        restore_panel_costumes(saved_count);
         let text_base = skyline::hooks::getRegionAddress(
             skyline::hooks::Region::Text,
         ) as usize;
@@ -5013,6 +5050,14 @@ pub unsafe fn css_restore_loop_hook(ctx: &mut skyline::hooks::InlineCtx) {
         ));
     }
 
+    if cfg!(feature = "css_costume_probe") && main_bss_ptr != 0 {
+        let b = main_bss_ptr as *const u8;
+        let bytes: Vec<String> = (0..0xA0).map(|o| format!("{:02x}", core::ptr::read_volatile(b.add(o)))).collect();
+        costume_probe(&format!("restore entry={} saved_count={} saved_costume={} saved_hash={:#018x} bss[0..a0]={}",
+            entry_idx, saved_count, SAVED_CSS_COSTUME[entry_idx.min(3)].load(Ordering::Relaxed),
+            SAVED_CSS_HASH[entry_idx.min(3)].load(Ordering::Relaxed), bytes.join("")));
+    }
+
     if saved_count == 0 || entry_idx >= saved_count {
         return;
     }
@@ -5050,6 +5095,9 @@ pub unsafe fn css_restore_loop_hook(ctx: &mut skyline::hooks::InlineCtx) {
             // Use secondary hash if saved, otherwise fall back to primary.
             let secondary = if saved_secondary != 0 { saved_secondary } else { saved_hash };
             core::ptr::write_volatile(main_bss.add(0x40) as *mut u64, secondary);
+            // Not the costume (+0x48, u8): P3/P4's panels have no portrait art but the default costume's, and a
+            // restored costume left the portrait blank (Switch 1, 2026-11-28). `restore_panel_costumes` sets it on
+            // the panel after the loop instead (TAIGA-1-US-48).
         }
 
         // Team color at +0x34.
@@ -5591,6 +5639,8 @@ pub unsafe fn clone_write_hook(config: *mut u8, entry_index: u32, byte_flag: u8,
             let panel_costume = read_css_panel_costume(entry_index);
             core::ptr::write_volatile(config.add(0x90) as *mut u8, panel_costume);
         }
+        costume_probe(&format!("clone entry={} config_costume_before={} panel_hash={:#018x} panel_costume={}",
+            entry_index, saved_costume, panel_hash, read_css_panel_costume(entry_index)));
 
         // Override CPU level so entries 2/3 get their CSS-selected level
         // instead of CPU1's. Two config fields matter:
@@ -5867,6 +5917,9 @@ unsafe fn save_css_state_for_reentry() {
         );
     }
     SAVED_CSS_SLOT_COUNT.store(count, Ordering::Relaxed);
+    costume_probe(&format!("save count={} costumes={:?} hashes={:#x?}", count,
+        (0..4).map(|i| SAVED_CSS_COSTUME[i].load(Ordering::Relaxed)).collect::<Vec<_>>(),
+        (0..4).map(|i| SAVED_CSS_HASH[i].load(Ordering::Relaxed)).collect::<Vec<_>>()));
     let shown = if TEAM_MODE.load(Ordering::Relaxed) { CSS_SHOWN_SLOTS.load(Ordering::Relaxed) } else { 0 };
     SAVED_CSS_SHOWN.store(shown, Ordering::Relaxed);
     debug_log(&format!("save_css_state: {} slots saved, {} shown", count, shown));
