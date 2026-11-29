@@ -64,6 +64,18 @@ pub fn is_training_mode_raw() -> bool {
     IS_TRAINING_CACHED.load(core::sync::atomic::Ordering::Relaxed)
 }
 
+/// The game's own answer now, uncached: whether the current battle setting is Training (its mode byte, at
+/// 0x71052c5180+0x30 on 13.0.5). Unlike the cache, this is right outside a match too: on a character select and while a
+/// match is being set up (TAIGA-1-US-47).
+pub fn is_training_mode_now() -> bool {
+    unsafe { is_training_mode_ffi() }
+}
+
+/// Forget the cached "in Training" (TAIGA-1-US-47: on the main menu, until a match refreshes it).
+pub fn forget_training_mode() {
+    IS_TRAINING_CACHED.store(false, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// Refresh the cached training mode flag from the game's FFI function.
 /// Must be called once per frame from a hook that fires reliably (e.g. dtm_handle_get_command_flag_cat).
 pub fn refresh_is_training_mode() {

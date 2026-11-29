@@ -1539,8 +1539,9 @@ pub unsafe fn sync_team_battle_flag() {
     ) as usize;
     let team_mode = TEAM_MODE.load(Ordering::Relaxed);
     let flag_ptr = (text_base + *TEAM_BATTLE_FLAG_BSS) as *mut u8;
-    core::ptr::write_volatile(flag_ptr, team_mode as u8);
     let attack_ptr = (text_base + *TEAM_ATTACK_FLAG_BSS) as *mut u8;
+    save_game_team_bytes(attack_ptr, flag_ptr);
+    core::ptr::write_volatile(flag_ptr, team_mode as u8);
     core::ptr::write_volatile(attack_ptr, (team_mode && team_attack_enabled()) as u8);
 }
 
@@ -4706,6 +4707,94 @@ static CSS_TRAINING_SCENE_PTR: AtomicUsize = AtomicUsize::new(0);
 /// Whether the latest character select is Training's. Set in css_setup, before its panels are made, and it holds through the
 /// match it starts.
 static TRAINING_CSS: AtomicBool = AtomicBool::new(false);
+
+/// The game's battle setting (13.0.5 0x71052c5180): mode byte at +0x30 (`smashball::is_training_mode` reads it), team
+/// attack at +0x44 and team battle at +0x68 (`TEAM_ATTACK_FLAG_BSS`, `TEAM_BATTLE_FLAG_BSS`), then one 0x260 entry per
+/// player, which match setup (`clone_write`'s callers, online's included) reads.
+static BATTLE_SETTING_BSS: LazyLock<usize> = LazyLock::new(|| by_version(0x52c4180, 0x52c5180));
+
+/// For the nav service's `dtm` request (TAIGA-1-US-47): what Training's character select left set, the game's own
+/// mode, the team bytes the mod writes, and every fighter hash (ui_chara, top byte 0xC1) in the battle setting with its
+/// offset. Read only.
+pub fn us47_state() -> serde_json::Value {
+    let text = unsafe { skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) } as usize;
+    let base = text + *BATTLE_SETTING_BSS;
+    let byte = |off: usize| unsafe { core::ptr::read_volatile((base + off) as *const u8) };
+    let mut hashes = Vec::new();
+    for off in (0..0x1000).step_by(8) {
+        let v = unsafe { core::ptr::read_volatile((base + off) as *const u64) };
+        if v >> 56 == 0xC1 && v != 0xc1ffff0000000000 {
+            hashes.push(serde_json::json!([format!("{:#x}", off), format!("{:#018x}", v)]));
+        }
+    }
+    serde_json::json!({
+        "ok": true,
+        "training_scene": CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed) != 0,
+        "training_css": TRAINING_CSS.load(Ordering::Relaxed),
+        "team_mode": is_team_mode(),
+        "is_training_now": crate::common::is_training_mode_now(),
+        "mode": byte(0x30),
+        "team_attack": byte(0x44),
+        "team_battle": byte(0x68),
+        "clone_write_kinds": CLONE_WRITE_KINDS.iter().map(|k| k.load(Ordering::Relaxed)).collect::<Vec<_>>(),
+        "hashes": hashes,
+    })
+}
+
+/// Leaving Training (TAIGA-1-US-47). Training's character select sets `CSS_TRAINING_SCENE_PTR` and `TRAINING_CSS`, and
+/// only the next `css_setup` cleared them, but online's select doesn't come through it. `clone_write` is the game's
+/// shared "write this player's match config" (online match setup calls it too), so with them still set it gave entries
+/// 2 and 3 Team Training's fighters and wrote the team bytes. The mod also left its team attack and team battle bytes
+/// in the game's battle setting, which a Smash battle then played with (team attack stayed on, 2026-11-28 on
+/// MORTALITY). Every way out of Training passes the main menu, and Training's own match <-> select round trip never
+/// does, so the main menu's draw calls this: the state is dropped and the team bytes go back to the game's.
+pub fn on_main_menu() {
+    let had_scene = CSS_TRAINING_SCENE_PTR.swap(0, Ordering::Relaxed) != 0;
+    let had = TRAINING_CSS.swap(false, Ordering::Relaxed) || had_scene;
+    TEAM_BATTLE_SCENE.store(0, Ordering::Relaxed);
+    FLAG_CACHE_SCENE.store(0, Ordering::Relaxed);
+    DEFERRED_P2_TOGGLE.store(false, Ordering::Relaxed);
+    DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
+    DEFERRED_TEAM_BATTLE.store(-1, Ordering::Relaxed);
+    for ptr in &CSS_PANEL_PTRS {
+        ptr.store(0, Ordering::Relaxed);
+    }
+    for kind in CLONE_WRITE_KINDS.iter().chain(RANDOM_PICKED_KIND.iter()) {
+        kind.store(-1, Ordering::Relaxed);
+    }
+    let restored = unsafe { restore_game_team_bytes() };
+    // The per-frame "in Training" cache is refreshed only in a match: until the next one's first fighter frame it
+    // would still say Training.
+    crate::common::forget_training_mode();
+    if had || restored {
+        debug_log("US-47: main menu: Training's select state dropped, team bytes restored");
+    }
+}
+
+/// The game's own team attack and team battle bytes from before the mod first wrote them: bit 16 set = saved,
+/// bits 0-7 team attack, bits 8-15 team battle.
+static GAME_TEAM_BYTES: AtomicU32 = AtomicU32::new(0);
+
+/// Before `sync_team_battle_flag` writes: keep the game's values, once per stay in Training.
+unsafe fn save_game_team_bytes(attack_ptr: *const u8, flag_ptr: *const u8) {
+    if GAME_TEAM_BYTES.load(Ordering::Relaxed) & 0x1_0000 == 0 {
+        let attack = core::ptr::read_volatile(attack_ptr) as u32;
+        let battle = core::ptr::read_volatile(flag_ptr) as u32;
+        GAME_TEAM_BYTES.store(0x1_0000 | battle << 8 | attack, Ordering::Relaxed);
+    }
+}
+
+/// Put the saved bytes back; true when there were any.
+unsafe fn restore_game_team_bytes() -> bool {
+    let saved = GAME_TEAM_BYTES.swap(0, Ordering::Relaxed);
+    if saved & 0x1_0000 == 0 {
+        return false;
+    }
+    let text_base = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+    core::ptr::write_volatile((text_base + *TEAM_ATTACK_FLAG_BSS) as *mut u8, saved as u8);
+    core::ptr::write_volatile((text_base + *TEAM_BATTLE_FLAG_BSS) as *mut u8, (saved >> 8) as u8);
+    true
+}
 
 /// Cached panel object pointers, read from scene+0x250 vector during CSS setup.
 /// The panel objects outlive the vector (which gets .clear()'d during transition),

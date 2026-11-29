@@ -65,6 +65,10 @@ pub unsafe fn dtm_handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u
         .unwrap_or("");
     let root_pane = &mut *(*layout).root_pane;
     crate::common::nav::on_draw(layout_name, root_pane as *const Pane);
+    if layout_name == "main_menu" {
+        // Out of Training: drop what its character select left set (TAIGA-1-US-47).
+        crate::training::doubles::on_main_menu();
+    }
     if let Some(his) = crate::common::coexist::draw_other() {
         // jugeeya's plugin is installed and this isn't Team Training (TAIGA-1-US-30): keep only the Team/Solo toggle on
         // the character select, and give the frame to his draw hook (it runs the game's own draw after his).

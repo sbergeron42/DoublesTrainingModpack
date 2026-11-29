@@ -190,6 +190,8 @@ fn handle(line: &str) -> String {
             "draws": DRAWS.load(Ordering::Relaxed)
         })
         .to_string(),
+        // TAIGA-1-US-47: what Training left set, and the game's battle setting (read only).
+        Some("dtm") => crate::training::doubles::us47_state().to_string(),
         Some("layouts") => {
             let max_age = words.next().and_then(|w| w.parse().ok()).unwrap_or(250u64);
             let now = now_ms();
