@@ -101,21 +101,26 @@ pub struct TrainingModpackMenu {
     pub lra_reset: OnOff,
     pub team_outlines: OnOff,
     pub team_attack: OnOff,
-    pub partner: PartnerFighter,
+    // Saved as partner_slot since TAIGA-1-US-50 (Auto added, a row of 5): `partner` before (training_mod_tui::migrate_partner_rows).
+    pub partner_slot: PartnerFighter,
     // A row's saved length has to match, or the whole settings file is deleted on load (common/menu.rs). An added option means a
     // new key: this was partner_throw, with four.
     pub partner_throws: PartnerThrow,
     pub partner_pummels: PartnerPummels,
-    pub partner_positioning: PartnerPositioning,
+    // Positioning (Saved / Throw Side / Free Random) became these two (TAIGA-1-US-50): Line Up on Grab & Throw, Start Position on
+    // Reps. `feeder::positioning` reads them as one.
+    pub partner_line_up: PartnerLineUp,
+    pub partner_start_position: PartnerStartPosition,
     pub partner_target_escape: TargetEscape,
     pub partner_auto_reset: OnOff,
-    // The Mode row (Throw Feeder / Return, partner_mode) became these two, under their own keys (TAIGA-1-US-11, 2026-11-25): the
-    // partner can grab on reset and return in the same rep. training_mod_tui::migrate_menu converts a saved Mode row.
-    pub partner_grab_on_reset: OnOff,
-    pub partner_return: OnOff,
+    // The Mode row (Throw Feeder / Return, partner_mode) became Grab on Reset and Return (TAIGA-1-US-11), and those two became the
+    // Drill (TAIGA-1-US-50): Return / Feed, then Return / Feed Only. training_mod_tui::migrate_menu converts both older forms.
+    pub partner_drill: PartnerDrill,
     pub partner_takeover: PartnerTakeover,
     pub partner_stimulus: PartnerStimulus,
     pub partner_reaction: Delay,
+    // The Reaction page's presets (TAIGA-1-US-50): Human is today's defaults (Move Start, 15 frames).
+    pub partner_reaction_preset: ReactionPreset,
     // Added after the Return Jump row, under its own key: a settings file without it loads with Auto. Renamed from partner_move when
     // the neutral, up and down airs were added, from partner_moves when Zelda's specials were, and from partner_return_movess when the
     // ground attacks were (milestone 3): a saved row of the old length would fail to load and take the whole file with it. Renamed
@@ -284,17 +289,18 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     lra_reset: OnOff::ON,
     team_outlines: OnOff::ON,
     team_attack: OnOff::ON,
-    partner: PartnerFighter::OFF,
+    partner_slot: PartnerFighter::AUTO,
     partner_throws: PartnerThrow::FORWARD,
     partner_pummels: PartnerPummels::ZERO,
-    partner_positioning: PartnerPositioning::SAVED,
+    partner_line_up: PartnerLineUp::AS_SAVED,
+    partner_start_position: PartnerStartPosition::AS_SAVED,
     partner_target_escape: TargetEscape::NEVER,
     partner_auto_reset: OnOff::ON,
-    partner_grab_on_reset: OnOff::ON,
-    partner_return: OnOff::OFF,
+    partner_drill: PartnerDrill::RETURN,
     partner_takeover: PartnerTakeover::WHOLE_DRILL,
     partner_stimulus: PartnerStimulus::MOVE_START,
     partner_reaction: Delay::D15,
+    partner_reaction_preset: ReactionPreset::HUMAN,
     partner_hit_1_attack: PartnerMove::AUTO,
     partner_follow_through: PartnerFollowThrough::OFF,
     partner_grab_facing: PartnerGrabFacing::TOWARD,
@@ -1223,55 +1229,57 @@ pub unsafe fn create_app<'a>() -> App<'a> {
     };
     overall_menu.tabs.push(doubles_tab);
 
-    // Partner Tab
+    // Partner Tab. Since TAIGA-1-US-50 (2026-11-28, the user's audit, story #55): six buttons, each showing its value
+    // (training_mod_tui::button_text): Partner, Drill, Return Moves, Reaction, Grab & Throw, Reps. The rows set once and rarely
+    // changed live on the group pages.
     let mut partner_tab_submenus: Vec<SubMenu> = Vec::new();
     partner_tab_submenus.push(PartnerFighter::to_submenu(
         "Partner",
-        "partner",
-        "Partner: A CPU on your team the mod plays: it grabs on reset (Grab & Throw), returns what you hit, or both.\nThe drill uses the save state slot: Arrange Fighters, then Save State.",
+        "partner_slot",
+        "Partner: Which CPU on your team the mod plays. Auto: the one CPU on your team (pick P2 to P4 with two).\nOff: the mod leaves the CPUs alone. Needs Team Training; Save State style also needs a save state saved.",
+        ToggleSingle,
+        false,
+    ));
+    partner_tab_submenus.push(PartnerDrill::to_submenu(
+        "Drill",
+        "partner_drill",
+        "Drill: Return: hit the opponent toward the partner and it hits it back to you (Return Moves).\nFeed: each rep starts with it grabbing and throwing to you. Then Return: it returns your followup. Feed Only: no returns.",
         ToggleSingle,
         false,
     ));
     // Grab & Throw: one button on the Partner tab opening a page of the grab's settings (TAIGA-1-US-14). Its rows keep their keys.
+    // Since TAIGA-1-US-50: Grab on Reset's tick went into the Drill, and Line Up (Positioning's Throw Side) came in.
     let mut grab_throw_submenus: Vec<SubMenu> = Vec::new();
-    grab_throw_submenus.push(OnOff::to_submenu(
-        "Grab on Reset",
-        "partner_grab_on_reset",
-        "Grab on Reset (A: tick or untick): Ticked: each rep starts with the partner grabbing the opponent, pummeling and throwing\nit (Throw Direction, Pummels) for your followup. With Return on too, it then returns what your followup hits. Unticked: no grab.",
-        ToggleSingle,
-        false,
-    ));
     // Named Throw Direction since TAIGA-1-US-46 (the user: "to make it more intuitive to what it does"); the key is kept, so saved
     // settings keep their choice. Grab returns (a Grab in the Return Moves) use it too.
     grab_throw_submenus.push(PartnerThrow::to_submenu(
         "Throw Direction",
         "partner_throws",
-        "Throw Direction: Which throw the partner uses, on reset and when a Grab is its return. Several: one at random each rep.\nSmart: forward or back, whichever goes toward you at that moment.",
+        "Throw Direction: Which throw the partner uses, on the feed and when a Grab is its return. Several: one at random\neach rep. Smart: forward or back, whichever goes toward you at that moment.",
         ToggleMultiple,
         false,
     ));
     grab_throw_submenus.push(PartnerPummels::to_submenu(
         "Pummels",
         "partner_pummels",
-        "Pummels: How many times the partner pummels before throwing. Several: one at random each rep.",
+        "Pummels (Feed): How many times the partner pummels before throwing. Several: one at random each rep.",
         ToggleMultiple,
         false,
     ));
     grab_throw_submenus.push(TargetEscape::to_submenu(
         "Throw Escape",
         "partner_target_escape",
-        "Throw Escape: Never: the opponent holds still until thrown, and the grab can't run out.\nUse Profile: it acts on its own settings, and can escape.",
+        "Throw Escape (Feed): Never: the opponent holds still until thrown, and the grab can't run out.\nUse Profile: it acts on its own settings, and can escape.",
         ToggleSingle,
         false,
     ));
-    partner_tab_submenus.push(SubMenu {
-        title: "Grab & Throw",
-        id: training_mod_tui::GRAB_THROW_GROUP,
-        help_text: "Grab & Throw: The partner's grab at each reset: Grab on Reset (on or off), Throw, Pummels and Throw Escape.\nA: open. B there: back.",
-        submenu_type: ToggleSingle,
-        toggles: StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, Vec::new()),
-        slider: None,
-    });
+    grab_throw_submenus.push(PartnerLineUp::to_submenu(
+        "Line Up",
+        "partner_line_up",
+        "Line Up (Feed): Throw Toward You: the partner and opponent are placed so a forward or back throw goes your way.\nAs Saved: where your save state has them.",
+        ToggleSingle,
+        false,
+    ));
     overall_menu.groups.insert(
         training_mod_tui::GRAB_THROW_GROUP,
         Tab {
@@ -1280,57 +1288,75 @@ pub unsafe fn create_app<'a>() -> App<'a> {
             submenus: StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, grab_throw_submenus),
         },
     );
-    overall_menu.checkboxes.push(training_mod_tui::GRAB_ON_RESET_ROW);
-    partner_tab_submenus.push(OnOff::to_submenu(
-        "Return",
-        "partner_return",
-        "Return: On: when you hit the opponent, the partner hits it back to you with Return Moves (Grab included).\nWith Grab on Reset on too, it returns your followup after its throw. Off: no returns.",
+    // Reaction (TAIGA-1-US-50): Reaction Stimulus and Reaction Frames, one page, with presets.
+    let mut reaction_submenus: Vec<SubMenu> = Vec::new();
+    reaction_submenus.push(ReactionPreset::to_submenu(
+        "Preset",
+        "partner_reaction_preset",
+        "Preset: Instant: 0 frames after contact. Human: 15 frames after your move starts. Slow: 25 frames after it starts.\nCustom: Reacts To and After as you set them (changing either picks Custom).",
         ToggleSingle,
         false,
     ));
-    partner_tab_submenus.push(PartnerTakeover::to_submenu(
-        "Takeover",
+    reaction_submenus.push(PartnerStimulus::to_submenu(
+        "Reacts To",
+        "partner_stimulus",
+        "Reacts To (Return): What the partner reacts to. Move Start: your attack begins. First Hitbox: it's out.\nContact: it hits the opponent. Several: one at random each return.",
+        ToggleMultiple,
+        false,
+    ));
+    reaction_submenus.push(Delay::to_submenu(
+        "After",
+        "partner_reaction",
+        "After (Return): How many frames after that the partner may first move. Several: one at random each return.",
+        ToggleMultiple,
+        false,
+    ));
+    overall_menu.groups.insert(
+        training_mod_tui::REACTION_GROUP,
+        Tab {
+            id: training_mod_tui::REACTION_GROUP,
+            title: "Reaction",
+            submenus: StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, reaction_submenus),
+        },
+    );
+    // Reps (TAIGA-1-US-50): how reps run. Takeover by purpose (Style), Auto Reset, Positioning's Free Random, Follow-through.
+    let mut reps_submenus: Vec<SubMenu> = Vec::new();
+    reps_submenus.push(PartnerTakeover::to_submenu(
+        "Style",
         "partner_takeover",
-        "Takeover (Return): Whole Drill: the mod plays the partner all the time.\nAt The Hit: she plays as a normal CPU. When your hit connects she stops starting new moves, and if she's free in time and can face you, the mod takes her for the return. Otherwise she goes back to being a CPU.",
+        "Style: Save State: every rep loads your save state, and the mod plays the partner the whole time (repeatable drills).\nLive: it plays as a normal CPU, and the mod steps in only when you hit the opponent (best with the CPU on Stop).",
         ToggleSingle,
         false,
     ));
-    partner_tab_submenus.push(PartnerPositioning::to_submenu(
-        "Positioning",
-        "partner_positioning",
-        "Positioning: Where each rep starts.\nThrow Side: forward and back throws leave toward you. Free Random: the partner and opponent move, on either side.",
-        ToggleSingle,
-        false,
-    ));
-    partner_tab_submenus.push(OnOff::to_submenu(
+    reps_submenus.push(OnOff::to_submenu(
         "Auto Reset",
         "partner_auto_reset",
-        "Auto Reset: On: the scene resets (your save state loads) when the exchange is over, in either Takeover mode.\nOff: it waits for your Load State.",
+        "Auto Reset: On: your save state loads again when the exchange is over, in either Style.\nOff: it waits for your Load State.",
         ToggleSingle,
         false,
     ));
-    partner_tab_submenus.push(PartnerStimulus::to_submenu(
-        "Reaction Stimulus",
-        "partner_stimulus",
-        "Reaction Stimulus (Return): What the partner reacts to. Move Start: your attack begins. First Hitbox: it's out.\nContact: it hits the opponent. Several: one at random each rep.",
-        ToggleMultiple,
+    reps_submenus.push(PartnerStartPosition::to_submenu(
+        "Start Position",
+        "partner_start_position",
+        "Start Position: As Saved: each rep starts where your save state has the fighters.\nRandom: the partner starts a little to either side (on the feed, the pair moves and may swap sides).",
+        ToggleSingle,
         false,
     ));
-    partner_tab_submenus.push(Delay::to_submenu(
-        "Reaction Frames",
-        "partner_reaction",
-        "Reaction Frames (Return): How many frames after the stimulus the partner may first move.\nSeveral: one at random each rep.",
-        ToggleMultiple,
-        false,
-    ));
-    partner_tab_submenus.push(PartnerFollowThrough::to_submenu(
-        "Follow-through",
+    reps_submenus.push(PartnerFollowThrough::to_submenu(
+        "Strings",
         "partner_follow_through",
-        "Follow-through (Return): Whether the partner presses again for a move's follow-up. On: the jab is its whole string
-(Captain Falcon's jab 1, 2, 3), launching with the last part. Off: only the first part (the jab isn't planned).",
+        "Strings (Return): On: the partner presses again for a move's follow-up: Jab is its whole string (Captain Falcon's\njab 1, 2, 3), and Sora's air strings are whole. Off: first parts only, and Jab can't be a return.",
         ToggleSingle,
         false,
     ));
+    overall_menu.groups.insert(
+        training_mod_tui::REPS_GROUP,
+        Tab {
+            id: training_mod_tui::REPS_GROUP,
+            title: "Reps",
+            submenus: StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, reps_submenus),
+        },
+    );
     // Return Moves (TAIGA-1-US-24): the Return Move row became Hit 1 of a page of up to five hits, played in order within one exchange.
     // Hit 1 keeps the Return Move row's key, choices and help; Hits 2 to 5 and After Last Hit are new keys.
     // Since TAIGA-1-US-39 (2026-11-28) the page has one line per hit, read left to right: its move, its Jump, its Fast Fall
@@ -1389,6 +1415,24 @@ Hit 5 are its returns in one exchange. Hit 1 alone is the old Return Move. A mis
             submenus: StatefulTable::with_items(NX_SUBMENU_ROWS, training_mod_tui::RETURN_MOVES_COLUMNS, return_moves_submenus),
         },
     );
+    // The other three pages' buttons, after Return Moves (TAIGA-1-US-50): Reaction, Grab & Throw, Reps.
+    for (title, id, help) in [
+        ("Reaction", training_mod_tui::REACTION_GROUP,
+         "Reaction (Return): When the partner may first move: what it reacts to, and how many frames after.\nPresets for the common cases. A: open. B there: back."),
+        ("Grab & Throw", training_mod_tui::GRAB_THROW_GROUP,
+         "Grab & Throw: Throw Direction (the feed and Grab returns), then the feed's Pummels, Throw Escape and Line Up.\nA: open. B there: back."),
+        ("Reps", training_mod_tui::REPS_GROUP,
+         "Reps: How reps run: Style (Save State or Live), Auto Reset, Start Position and Strings. Set once, rarely changed.\nA: open. B there: back."),
+    ] {
+        partner_tab_submenus.push(SubMenu {
+            title,
+            id,
+            help_text: help,
+            submenu_type: ToggleSingle,
+            toggles: StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, Vec::new()),
+            slider: None,
+        });
+    }
     let partner_tab = Tab {
         id: "partner",
         title: "Partner",

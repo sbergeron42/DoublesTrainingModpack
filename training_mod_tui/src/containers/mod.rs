@@ -1,8 +1,10 @@
 mod app;
+mod partner_tab;
 mod submenu;
 mod tab;
 mod toggle;
 pub use app::*;
+pub use partner_tab::*;
 pub use submenu::*;
 pub use tab::*;
 pub use toggle::*;

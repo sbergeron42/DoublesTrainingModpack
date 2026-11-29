@@ -5,7 +5,7 @@ use training_mod_partner::{
     hits::{HitMove, Hits, NamedHit},
     specials::{self, Special},
 };
-use training_mod_consts::{PartnerGrabFacing, MENU};
+use training_mod_consts::{PartnerGrabFacing, PartnerThrow, MENU};
 use training_mod_sync::*;
 use training_mod_tui::{
     App, RuntimeSubMenu, StatefulTable, SubMenu, SubMenuType, Toggle, GRAB_FACING_ID,
@@ -178,31 +178,58 @@ pub fn chosen_boxes(kind: i32, mv: HitMove) -> Option<(Vec<(u32, u32)>, Vec<Chos
     Some((pairs, chosen))
 }
 
-/// The current Partner row, including edits made before the menu closes.
-fn partner_kind(app: &App) -> Option<i32> {
-    let row = app
-        .tabs
-        .iter()
-        .find(|t| t.id == "partner")?
-        .submenus
-        .iter()
-        .find(|s| s.id == "partner")?;
-    let entry = row.toggles.iter().position(|t| t.value != 0)?;
-    if !(1..=3).contains(&entry) || !app.cpu_is_active[entry - 1] {
-        return None;
-    }
+/// A fighter entry's kind, if it's in the match.
+fn kind_of(entry: i32) -> Option<i32> {
     use training_mod_consts::FighterId;
-    let id = [
-        FighterId::Player,
-        FighterId::CPU,
-        FighterId::CPU2,
-        FighterId::CPU3,
-    ][entry];
+    let id = [FighterId::Player, FighterId::CPU, FighterId::CPU2, FighterId::CPU3].get(entry as usize).copied()?;
     let boma = crate::common::try_get_module_accessor(id)?;
     if boma.is_null() {
         return None;
     }
     Some(unsafe { smash::app::utility::get_kind(&mut *boma) })
+}
+
+/// The current Partner row, including edits made before the menu closes: Off, Auto, P2, P3, P4 (TAIGA-1-US-50). Auto is the one
+/// CPU on your team (`feeder::auto_entry`).
+fn partner_kind(app: &App) -> Option<i32> {
+    let row = app.setting(training_mod_tui::PARTNER_ROW)?;
+    let index = row.toggles.iter().position(|t| t.value != 0)?;
+    let entry = match index {
+        1 => super::feeder::auto_entry()?,
+        2..=4 => index as i32 - 1,
+        _ => return None,
+    };
+    if !app.cpu_is_active[entry as usize - 1] {
+        return None;
+    }
+    kind_of(entry)
+}
+
+/// Who is in P2 to P4, for the Partner page (TAIGA-1-US-50): "your team" for a CPU teammate (it can be the partner), "opponent",
+/// "human" or "empty"; and the one Auto plays.
+fn partner_slots(app: &mut App<'static>) {
+    let teammates = super::feeder::cpu_teammates();
+    for slot in 0..3 {
+        let entry = slot as i32 + 1;
+        // An entry with no fighter in the match still has a module accessor (Switch 1, 2026-11-28: P4 read as an opponent with
+        // three fighters), so presence is the save states' frame-by-frame sighting.
+        let present = crate::training::save_states::entry_is_active(entry) && kind_of(entry).is_some();
+        let (text, ok) = if !present {
+            ("empty".to_string(), false)
+        } else if crate::training::doubles::is_human_entry(entry) {
+            ("human".to_string(), false)
+        } else if teammates.contains(&entry) {
+            ("your team".to_string(), true)
+        } else {
+            ("opponent".to_string(), false)
+        };
+        app.partner_slots[slot] = (text, ok);
+    }
+    app.partner_auto = match teammates.as_slice() {
+        [one] => Some(format!("P{}", one + 1)),
+        [] => Some("none on your team".to_string()),
+        _ => Some("pick one".to_string()),
+    };
 }
 
 /// Grab's facing (TAIGA-1-US-9), as set on Grab's own page: the planner's (`returns.rs` `watch_ground`) and the saved menu's
@@ -217,12 +244,33 @@ pub fn grab_facing() -> PartnerGrabFacing {
 const GRAB_FACINGS: [(PartnerGrabFacing, &str); 2] =
     [(PartnerGrabFacing::TOWARD, "Facing Toward"), (PartnerGrabFacing::AWAY, "Facing Away")];
 
-/// Grab's own page (X on Grab in the Return Move row): one of Facing Toward and Facing Away. Not per fighter, so it's there
-/// without a partner too.
+/// The throws on Grab's page, after its two facings (TAIGA-1-US-50), in `PartnerThrow`'s order: the Throw Direction row's entries.
+const GRAB_THROWS: [&str; 5] = ["Forward", "Back", "Up", "Down", "Smart"];
+
+/// The Throw Direction row's choices as the menu holds them now (Grab & Throw's page, its edits included).
+fn throw_row(app: &App) -> Vec<u8> {
+    app.setting(training_mod_tui::THROW_ROW).map_or(vec![1, 0, 0, 0, 0], |s| s.toggles.iter().map(|t| u8::from(t.value != 0)).collect())
+}
+
+/// Grab's page summary beside Grab in a Return Move list: "Toward, Up" (its facing and throw).
+fn grab_summary(facing: PartnerGrabFacing, throws: &[u8]) -> String {
+    let side = if facing == PartnerGrabFacing::AWAY { "Away" } else { "Toward" };
+    let picked: Vec<&str> = GRAB_THROWS.iter().zip(throws).filter(|(_, &on)| on != 0).map(|(n, _)| *n).collect();
+    match picked.as_slice() {
+        [] => format!("{side}, Forward"),
+        [one] => format!("{side}, {one}"),
+        many => format!("{side}, {} throws", many.len()),
+    }
+}
+
+/// Grab's own page (X on Grab in the Return Move row): Facing Toward or Facing Away (one of them), then since TAIGA-1-US-50 the
+/// throws, the same setting as Grab & Throw's Throw Direction (TAIGA-1-US-46: a Grab return throws by it). Both on one page, as
+/// they decide the throw together. Not per fighter, so it's there without a partner too.
 fn grab_facing_page(app: &mut App<'static>) {
     let facing = grab_facing();
+    let throws = throw_row(app);
     let mut data = RuntimeSubMenu::default();
-    let toggles = GRAB_FACINGS
+    let mut toggles: Vec<Toggle> = GRAB_FACINGS
         .iter()
         .map(|&(f, name)| {
             data.names.push(name.to_string());
@@ -230,33 +278,79 @@ fn grab_facing_page(app: &mut App<'static>) {
             Toggle { title: "", value: u8::from(f == facing), max: 1 }
         })
         .collect();
-    data.summary = GRAB_FACINGS.iter().find(|(f, _)| *f == facing).map_or("Facing Toward", |(_, n)| n).to_string();
+    for (name, &on) in GRAB_THROWS.iter().zip(&throws) {
+        data.names.push(name.to_string());
+        data.labels.push(format!("Throw: {name}"));
+        toggles.push(Toggle { title: "", value: on, max: 1 });
+    }
+    data.summary = grab_summary(facing, &throws);
     app.hit_children.insert(GRAB_FACING_ID, SubMenu {
         title: "Grab",
         id: GRAB_FACING_ID,
-        help_text: "Grab: which way the partner faces you as it grabs. Facing Toward: it throws forward to you. Facing Away: it\n\
-                    throws backward to you. It stands, dashes or pivots to grab facing that way. A: choose. B: return to Return Move.",
-        submenu_type: SubMenuType::ToggleSingle,
+        help_text: "Grab: Facing Toward or Away (one), and the throw (Throw Direction, the same as on Grab & Throw; several: one at\n\
+                    random). Forward and Back go by the facing: Forward + Facing Away throws away from you. Smart: toward you.",
+        submenu_type: SubMenuType::ToggleMultiple,
         toggles: StatefulTable::with_items(NX_SUBMENU_ROWS, NX_SUBMENU_COLUMNS, toggles),
         slider: None,
     });
     app.runtime_submenus.insert(GRAB_FACING_ID, data);
 }
 
-/// Grab's page into the menu: the planner reads it at once, and closing the menu saves it.
+/// Grab's page into the menu: the planner reads it at once, and closing the menu saves it. Its facings are one of two (a second
+/// ticked replaces the first; none keeps the one there was). Its throws are Throw Direction: they go to Grab & Throw's row while
+/// this page is open, and come from it otherwise (TAIGA-1-US-50).
 fn capture_grab_facing(app: &mut App<'static>) {
-    let Some(page) = app.hit_children.get(GRAB_FACING_ID) else { return };
-    let on = page.toggles.iter().position(|t| t.value != 0);
-    let facing = on.and_then(|i| GRAB_FACINGS.get(i)).map_or(PartnerGrabFacing::TOWARD, |(f, _)| *f);
+    let open = app.active_hit_child == Some(GRAB_FACING_ID);
+    let before = grab_facing();
+    let Some(page) = app.hit_children.get_mut(GRAB_FACING_ID) else { return };
+    let values: Vec<u8> = page.toggles.iter().map(|t| u8::from(t.value != 0)).collect();
+    let facing = match (values.first() == Some(&1), values.get(1) == Some(&1)) {
+        (true, true) => if before == PartnerGrabFacing::TOWARD { PartnerGrabFacing::AWAY } else { PartnerGrabFacing::TOWARD },
+        (true, false) => PartnerGrabFacing::TOWARD,
+        (false, true) => PartnerGrabFacing::AWAY,
+        (false, false) => before,
+    };
+    for (i, t) in page.toggles.iter_mut().flatten().take(2).enumerate() {
+        t.value = u8::from((i == 0) == (facing == PartnerGrabFacing::TOWARD));
+    }
     lock_write(&MENU).partner_grab_facing = facing;
+    let throws: Vec<u8> = if open {
+        let throws: Vec<u8> = values.iter().skip(2).copied().collect();
+        if let Some(row) = app
+            .groups
+            .get_mut(training_mod_tui::GRAB_THROW_GROUP)
+            .and_then(|g| g.submenus.iter_mut().flatten().find(|s| s.id == training_mod_tui::THROW_ROW))
+        {
+            for (t, &on) in row.toggles.iter_mut().flatten().zip(&throws) {
+                t.value = on;
+            }
+        }
+        let mut bits = PartnerThrow::empty();
+        for (i, &on) in throws.iter().enumerate() {
+            if on != 0 {
+                bits = bits.union([PartnerThrow::FORWARD, PartnerThrow::BACK, PartnerThrow::UP, PartnerThrow::DOWN, PartnerThrow::SMART][i]);
+            }
+        }
+        lock_write(&MENU).partner_throws = bits;
+        throws
+    } else {
+        let throws = throw_row(app);
+        if let Some(page) = app.hit_children.get_mut(GRAB_FACING_ID) {
+            for (t, &on) in page.toggles.iter_mut().flatten().skip(2).zip(&throws) {
+                t.value = on;
+            }
+        }
+        throws
+    };
     if let Some(data) = app.runtime_submenus.get_mut(GRAB_FACING_ID) {
-        data.summary = GRAB_FACINGS.iter().find(|(f, _)| *f == facing).map_or("Facing Toward", |(_, n)| n).to_string();
+        data.summary = grab_summary(facing, &throws);
     }
 }
 
 /// Called on opening and after inputs. Rebuild only if the partner fighter changes, or another hit of the Return Moves page opens its
 /// list of moves (TAIGA-1-US-24): the moves' own pages then hold that hit's choices (`App::hit_step`).
 pub fn refresh(app: &mut App<'static>, force: bool) {
+    partner_slots(app);
     let kind = partner_kind(app);
     let step = app.open_return_step().unwrap_or(app.hit_step);
     if !force && kind == app.runtime_partner_kind && step == app.hit_step {

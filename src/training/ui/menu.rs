@@ -273,6 +273,11 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
     let root_tabs_clone = app.tabs.clone();
     let profile_tabs_clone = app.profile_tabs.clone();
     let app_checkboxes = app.checkboxes.clone();
+    // The Partner tab's buttons and its pages' (TAIGA-1-US-50): "Drill: Return", greyed where it does nothing now.
+    let shown: Vec<(&str, (String, bool))> = {
+        let tab = app.selected_tab().clone();
+        tab.submenus.iter().filter_map(|s| app.button_text(s).map(|t| (s.id, t))).collect()
+    };
     let tab = app.selected_tab();
     // The Return Moves page's hits, Hit 1 to Hit 5: the move each is set to (TAIGA-1-US-24), and whether its Jump and Fast Fall
     // have nothing to do (TAIGA-1-US-39). Empty on other pages.
@@ -314,7 +319,13 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
                         title_text.set_text_string(&format!("{}: {}", submenu.title, on));
                         unused = hit_moves.get(hit as usize - 1).map_or(false, |m| training_mod_tui::move_has_no_jump(m));
                     }
-                    (None, None) => title_text.set_text_string(submenu.title),
+                    (None, None) => match shown.iter().find(|(id, _)| *id == submenu.id) {
+                        Some((_, (text, greyed))) => {
+                            title_text.set_text_string(text);
+                            unused = *greyed;
+                        }
+                        None => title_text.set_text_string(submenu.title),
+                    },
                 }
 
                 // In the actual 'layout.arc' file, every icon image is stacked
@@ -395,6 +406,13 @@ unsafe fn render_toggle_page(app: &mut App, root_pane: &Pane, highlight: bool) {
     let runtime = app.runtime_submenus.clone();
     let root_tabs_clone = app.tabs.clone();
     let profile_tabs_clone = app.profile_tabs.clone();
+    // Choices with more to say or nothing to do now (TAIGA-1-US-50): the Partner slots with who is there, Jab without Strings.
+    let (setting, titles): (&str, Vec<&str>) = {
+        let s = app.selected_submenu();
+        (s.id, s.toggles.iter().map(|t| t.title).collect())
+    };
+    let extra: Vec<(Option<String>, bool)> =
+        titles.iter().map(|t| (app.toggle_label(setting, t), app.toggle_unused(setting, t))).collect();
     let submenu = app.selected_submenu();
     if highlight {
         // The setting's help, also after the profile header or a reset prompt changed the footer
@@ -458,7 +476,13 @@ unsafe fn render_toggle_page(app: &mut App, root_pane: &Pane, highlight: bool) {
                         .filter(|d| !d.disabled && d.summary != "Auto")
                         .map(|d| format!("{}: {}", toggle.title, d.summary))
                 } else { None };
-                title_text.set_text_string(summary.as_deref().or_else(|| label.map(String::as_str)).unwrap_or(toggle.title));
+                let (own_label, greyed) = extra.get(row * NX_SUBMENU_COLUMNS + col).cloned().unwrap_or((None, false));
+                title_text.set_text_string(
+                    summary.as_deref().or(own_label.as_deref()).or_else(|| label.map(String::as_str)).unwrap_or(toggle.title),
+                );
+                if greyed {
+                    title_text.set_color(58, 66, 72, 255);
+                }
 
                 if use_check_icon {
                     menu_button

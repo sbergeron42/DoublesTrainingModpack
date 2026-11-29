@@ -769,9 +769,12 @@ impl ThrowOption {
     }
 }
 
+// The Partner row. Auto since TAIGA-1-US-50 (2026-11-28): the one CPU on your team, the new default. A row of 5, saved as
+// partner_slot (training_mod_tui::migrate_partner_rows converts the old `partner` row of 4).
 byteflags! {
     pub struct PartnerFighter {
         pub OFF = "Off",
+        pub AUTO = "Auto",
         pub P2 = "P2",
         pub P3 = "P3",
         pub P4 = "P4",
@@ -781,6 +784,7 @@ byteflags! {
 impl_submenutrait!(PartnerFighter);
 
 impl PartnerFighter {
+    /// The entry a named slot plays (P2 is entry 1). None for Off and Auto (Auto is resolved in the match: `feeder`).
     pub fn into_entry(self) -> Option<i32> {
         match self {
             PartnerFighter::P2 => Some(1),
@@ -790,6 +794,62 @@ impl PartnerFighter {
         }
     }
 }
+
+// The Drill row (TAIGA-1-US-50): what the partner does each rep. It replaces the Return row (On/Off) and Grab on Reset's tick:
+// Feed is the reset grab, pummels and throw to you. Both off was Partner Off. Saved as partner_drill.
+byteflags! {
+    pub struct PartnerDrill {
+        pub RETURN = "Return",
+        pub FEED_THEN_RETURN = "Feed, then Return",
+        pub FEED_ONLY = "Feed Only",
+    }
+}
+
+impl_submenutrait!(PartnerDrill);
+
+impl PartnerDrill {
+    /// Each rep starts with the partner's grab and throw (Grab on Reset before TAIGA-1-US-50).
+    pub fn feeds(self) -> bool {
+        self == PartnerDrill::FEED_THEN_RETURN || self == PartnerDrill::FEED_ONLY
+    }
+    /// The partner returns what you hit (Return On before TAIGA-1-US-50).
+    pub fn returns(self) -> bool {
+        self != PartnerDrill::FEED_ONLY
+    }
+}
+
+// Line Up (Grab & Throw, TAIGA-1-US-50): Positioning's Throw Side, for the feed only. Saved as partner_line_up.
+byteflags! {
+    pub struct PartnerLineUp {
+        pub AS_SAVED = "As Saved",
+        pub TOWARD_YOU = "Throw Toward You",
+    }
+}
+
+impl_submenutrait!(PartnerLineUp);
+
+// Start Position (Reps, TAIGA-1-US-50): Positioning's Free Random. Saved as partner_start_position.
+byteflags! {
+    pub struct PartnerStartPosition {
+        pub AS_SAVED = "As Saved",
+        pub RANDOM = "Random",
+    }
+}
+
+impl_submenutrait!(PartnerStartPosition);
+
+// The Reaction page's presets (TAIGA-1-US-50): one choice sets Reacts To and After. Custom: those rows as set. Saved as
+// partner_reaction_preset; the menu sets it back to Custom when either row is changed by hand.
+byteflags! {
+    pub struct ReactionPreset {
+        pub CUSTOM = "Custom",
+        pub INSTANT = "Instant",
+        pub HUMAN = "Human",
+        pub SLOW = "Slow",
+    }
+}
+
+impl_submenutrait!(ReactionPreset);
 
 byteflags! {
     pub struct PartnerThrow {
@@ -825,6 +885,7 @@ impl PartnerPummels {
     }
 }
 
+// Where each rep starts: no longer a menu row since TAIGA-1-US-50 (Line Up and Start Position), the feeder's own reading of them.
 byteflags! {
     pub struct PartnerPositioning {
         pub SAVED = "Saved",
@@ -846,8 +907,9 @@ impl_submenutrait!(TargetEscape);
 
 byteflags! {
     pub struct PartnerTakeover {
-        pub WHOLE_DRILL = "Whole Drill",
-        pub AT_THE_HIT = "At The Hit",
+        // Shown as Reps > Style since TAIGA-1-US-50 (by purpose): Whole Drill is Save State, At The Hit is Live.
+        pub WHOLE_DRILL = "Save State",
+        pub AT_THE_HIT = "Live",
     }
 }
 
