@@ -144,3 +144,4 @@ gbox special_s f=14 mf=13 id=1 x=5 y=6.7 to=0,0 z=0,0 r=5 dmg=7 ang=110 kbg=100 
 gmotion special_s=0
 gcheck special_s=0
 gfixed special_s=1
+gjc special_hi first=0.942 mul=0 brake=0

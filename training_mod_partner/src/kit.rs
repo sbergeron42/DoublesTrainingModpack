@@ -13,7 +13,7 @@
 //! spots, the neutral air's last hit, the up air (17% and 12% together), and the down air's late hit and meteor.
 
 use crate::knockback::Lr;
-use crate::plan::{DoubleAnim, GroundKind, GroundMotion, Hitbox, Hold, Kit, Move, RevPath, RevSpecial, Sends, REV_FRAMES, SMASH_START_BRAKE};
+use crate::plan::{AirPhys, DoubleAnim, GroundKind, GroundMotion, Hitbox, Hold, Kit, Move, RevPath, RevSpecial, Sends, REV_FRAMES, SMASH_START_BRAKE};
 
 /// The kit files built in, by fighter name.
 pub const KIT_FILES: [(&str, &str); 5] = [
@@ -112,9 +112,19 @@ pub enum Aerial {
     Bair,
     Uair,
     Dair,
+    /// The air specials (TAIGA-1-US-31): each special pressed in the air, its boxes and path as an aerial's (`box sp_air_n ...`).
+    /// Not in `AERIALS`: Auto and the aerial strings don't take them; a special on the Return Move row does.
+    SpN,
+    SpS,
+    SpHi,
+    SpLw,
 }
 
 pub const AERIALS: [Aerial; 5] = [Aerial::Nair, Aerial::Fair, Aerial::Bair, Aerial::Uair, Aerial::Dair];
+pub const AIR_SPECIALS: [Aerial; 4] = [Aerial::SpN, Aerial::SpS, Aerial::SpHi, Aerial::SpLw];
+/// Every air move, aerials then air specials: the order of the kit's per-move arrays.
+pub const ALL_AIR: [Aerial; 9] =
+    [Aerial::Nair, Aerial::Fair, Aerial::Bair, Aerial::Uair, Aerial::Dair, Aerial::SpN, Aerial::SpS, Aerial::SpHi, Aerial::SpLw];
 
 impl Aerial {
     pub fn name(self) -> &'static str {
@@ -124,15 +134,24 @@ impl Aerial {
             Aerial::Bair => "bair",
             Aerial::Uair => "uair",
             Aerial::Dair => "dair",
+            Aerial::SpN => "sp_air_n",
+            Aerial::SpS => "sp_air_s",
+            Aerial::SpHi => "sp_air_hi",
+            Aerial::SpLw => "sp_air_lw",
         }
     }
 
     pub fn parse(s: &str) -> Option<Aerial> {
-        AERIALS.iter().copied().find(|a| a.name() == s)
+        ALL_AIR.iter().copied().find(|a| a.name() == s)
     }
 
-    fn index(self) -> usize {
-        AERIALS.iter().position(|a| *a == self).unwrap()
+    pub fn index(self) -> usize {
+        ALL_AIR.iter().position(|a| *a == self).unwrap()
+    }
+
+    /// An air special (`AIR_SPECIALS`), pressed with the special button.
+    pub fn is_special(self) -> bool {
+        AIR_SPECIALS.contains(&self)
     }
 }
 
@@ -729,9 +748,9 @@ pub struct FighterKit {
     /// Every box captured, as in the file.
     pub boxes: Vec<KitBox>,
     /// Each aerial's boxes that can hit a target in the air, in `AERIALS` order, by frame then id.
-    air: [Vec<Hitbox>; 5],
+    air: [Vec<Hitbox>; 9],
     /// Each aerial's holds among them (`plan::Move::holds`), in `AERIALS` order.
-    holds: [Vec<Hold>; 5],
+    holds: [Vec<Hold>; 9],
     /// The moves it can return with, aerial by aerial, then by the way they send and their tier.
     pub hits: Vec<Hit>,
     /// The launching boxes no move is made from, and why.
@@ -776,7 +795,13 @@ pub struct FighterKit {
     pub depth_flip: Vec<String>,
     /// Each aerial's root motion, in `AERIALS` order (`plan::Move::root_up`, `root_along`), from the move line's `root_up_<aerial>`
     /// and `root_along_<aerial>` (`Aerial::name`, comma separated): empty for none.
-    pub air_root: [[Vec<f32>; 2]; 5],
+    pub air_root: [[Vec<f32>; 2]; 9],
+    /// Each air special's own motion (`plan::Move::phys`): the move line's `phys_<name>=m,lo,g,cap,mx,brake,from` (TAIGA-1-US-31).
+    /// None for the aerials, and an air special without one isn't planned.
+    pub air_phys: [Option<AirPhys>; 9],
+    /// Each air special's B-reverse and wavebounce (`plan::Move::flips`): the move line's `brev_<name>=` and `wave_<name>=` (the frame
+    /// it turns on, then its drift by frame; TAIGA-1-US-31). Empty: none.
+    pub air_flip: [[Vec<f32>; 2]; 9],
     /// Its jostle box tables (`jostle` lines; the push between fighters, `plan::Jostle`), by name: `jump_f`, `jump_b`, `double_f`,
     /// `double_b`, `fall` and `fall_aerial` by motion frame from 0, and each aerial's (`Aerial::name`) by game frame of the attack from
     /// 1. Each entry is (back, front, low, high) from its position along its facing (SSBU Reversing Agent
@@ -814,6 +839,8 @@ pub struct FighterKit {
     pub ground_detach: [u32; GROUND_MOVE_COUNT],
     /// Moves whose fixed knockback boxes launch rather than hold (`gfixed <move>=1`, TAIGA-1-US-28).
     pub ground_fixed: [bool; GROUND_MOVE_COUNT],
+    /// The jump-canceled up special's carried speed (`gjc special_hi first= mul= brake=`, TAIGA-1-US-31; `GroundMotion::jc_carry`).
+    pub ground_jc: [Option<(f32, f32, f32)>; GROUND_MOVE_COUNT],
     /// How each move moves the partner (the `.gatk` lines, SSBU Reversing Agent `.lab/partner/hurtfiles/gm_attack.py`): whether its
     /// motion moves the fighter (`gmotion`, motion_list.bin's move flag), the rule's worst error on its ground captures (`gcheck`,
     /// none where it wasn't captured: an angled move takes its straight move's), and the up and down smashes' start in frames
@@ -912,6 +939,10 @@ fn air_part_motion(part: &str) -> String {
         Some(Aerial::Bair) => "attack_air_b",
         Some(Aerial::Uair) => "attack_air_hi",
         Some(Aerial::Dair) => "attack_air_lw",
+        Some(Aerial::SpN) => "special_air_n",
+        Some(Aerial::SpS) => "special_air_s",
+        Some(Aerial::SpHi) => "special_air_hi",
+        Some(Aerial::SpLw) => "special_air_lw",
         None => "",
     };
     if k > 1 { format!("{base}{k}") } else { base.to_string() }
@@ -1115,6 +1146,8 @@ impl FighterKit {
             depth_turns: false,
             depth_flip: Vec::new(),
             air_root: Default::default(),
+            air_phys: [None; 9],
+            air_flip: Default::default(),
             jostle: Vec::new(),
             ground_boxes: Vec::new(),
             ground_air: Default::default(),
@@ -1131,6 +1164,7 @@ impl FighterKit {
             ground_wave: [None; GROUND_MOVE_COUNT],
             ground_detach: [0; GROUND_MOVE_COUNT],
             ground_fixed: [false; GROUND_MOVE_COUNT],
+            ground_jc: [None; GROUND_MOVE_COUNT],
             ground_moves: [None; GROUND_MOVE_COUNT],
             ground_check: [None; GROUND_MOVE_COUNT],
             ground_start: [0; GROUND_MOVE_COUNT],
@@ -1215,6 +1249,14 @@ impl FighterKit {
                     let kv = |k: &str| rest.iter().find_map(|w| w.strip_prefix(k)).and_then(|v| v.parse::<f32>().ok());
                     let (Some(mul), Some(brake)) = (kv("mul="), kv("brake=")) else { return Err(format!("line {}: gcarry needs mul= and brake=", n + 1)) };
                     kit.ground_carry[g.index()] = Some((mul, brake));
+                }
+                "gjc" => {
+                    let g = rest.first().and_then(|m| GroundMove::parse(m)).ok_or_else(|| format!("line {}: gjc needs a move", n + 1))?;
+                    let kv = |k: &str| rest.iter().find_map(|w| w.strip_prefix(k)).and_then(|v| v.parse::<f32>().ok());
+                    let (Some(first), Some(mul), Some(brake)) = (kv("first="), kv("mul="), kv("brake=")) else {
+                        return Err(format!("line {}: gjc needs first=, mul= and brake=", n + 1));
+                    };
+                    kit.ground_jc[g.index()] = Some((first, mul, brake));
                 }
                 "grev" | "gturn" | "gwave" => {
                     let word = words[0];
@@ -1318,8 +1360,15 @@ impl FighterKit {
                         .iter()
                         .find_map(|w| w.strip_prefix("depth_flip="))
                         .map_or(Vec::new(), |v| v.split(',').filter(|m| !m.is_empty()).map(|m| m.to_string()).collect());
-                    for a in AERIALS {
+                    for a in ALL_AIR {
                         kit.air_root[a.index()] = [list(&format!("root_up_{}", a.name()))?, list(&format!("root_along_{}", a.name()))?];
+                        let ph = list(&format!("phys_{}", a.name()))?;
+                        // An 8th value of 1: the special ends helpless (`AirPhys::helpless`).
+                        if ph.len() == 7 || ph.len() == 8 {
+                            kit.air_phys[a.index()] = Some(AirPhys { m: ph[0], lo: ph[1], g: ph[2], cap: ph[3], mx: ph[4], brake: ph[5],
+                                                                     from: ph[6] as u32, helpless: ph.get(7) == Some(&1.0) });
+                        }
+                        kit.air_flip[a.index()] = [list(&format!("brev_{}", a.name()))?, list(&format!("wave_{}", a.name()))?];
                     }
                 }
                 "jostle" => {
@@ -1357,7 +1406,7 @@ impl FighterKit {
         kit.cut_rise = (2..=3u32)
             .filter_map(|a| kit.full_hop.get(a as usize - 1).map(|h| (a, round4((2.0 * g * (peak - h)).sqrt() - g / 2.0))))
             .collect();
-        for a in AERIALS {
+        for a in ALL_AIR {
             let mut boxes: Vec<Hitbox> = kit.boxes.iter().filter(|b| b.aerial == a && b.in_air()).map(|b| b.hitbox).collect();
             boxes.sort_by_key(|b| (b.frame, b.id));
             kit.air[a.index()] = boxes;
@@ -1411,6 +1460,12 @@ impl FighterKit {
         self.jostle.iter().find(|(n, _)| n == name).map_or(&[], |(_, t)| t.as_slice())
     }
 
+    /// An air special's B-reverse and wavebounce (`plan::Move::flips`).
+    fn flips_of(&self, a: Aerial) -> [&[f32]; 2] {
+        let [b, w] = &self.air_flip[a.index()];
+        [b.as_slice(), w.as_slice()]
+    }
+
     /// The planner's move for a hit.
     pub fn attack(&self, hit: &Hit) -> Move<'_> {
         let [up, along] = &self.air_root[hit.aerial.index()];
@@ -1425,7 +1480,7 @@ impl FighterKit {
                 holds: &s.holds,
                 chosen: &s.chosen,
                 through: true,
-                then_clear: false, depth_flips: self.flips(hit.aerial.name()),
+                then_clear: false, phys: self.air_phys[hit.aerial.index()], flips: self.flips_of(hit.aerial), depth_flips: self.flips(hit.aerial.name()),
             };
         }
         Move {
@@ -1437,7 +1492,7 @@ impl FighterKit {
             root_along: along,
             holds: &self.holds[hit.aerial.index()],
             chosen: if hit.split { self.chosen_of(hit.aerial, hit.sends) } else { &[] },
-            through: false, then_clear: false, depth_flips: self.flips(hit.aerial.name()),
+            through: false, then_clear: false, phys: self.air_phys[hit.aerial.index()], flips: self.flips_of(hit.aerial), depth_flips: self.flips(hit.aerial.name()),
         }
     }
 
@@ -1639,7 +1694,7 @@ impl FighterKit {
                 holds: &s.holds,
                 chosen: &s.chosen,
                 through: true,
-                then_clear: false, depth_flips: self.flips(hit.mv.name()),
+                then_clear: false, phys: None, flips: [&[], &[]], depth_flips: self.flips(hit.mv.name()),
             };
         }
         if hit.late {
@@ -1656,7 +1711,7 @@ impl FighterKit {
                     // Hit 2 alone counts too: hit 1 is a hold it may come through (`plan::held`, with the game's rule for a hit on a
                     // target already flying, `knockback::compose`), or miss.
                     through: false,
-                    then_clear: false, depth_flips: self.flips(hit.mv.name()),
+                    then_clear: false, phys: None, flips: [&[], &[]], depth_flips: self.flips(hit.mv.name()),
                 };
             }
         }
@@ -1673,7 +1728,7 @@ impl FighterKit {
             } else {
                 &[]
             },
-            through: false, then_clear: false, depth_flips: self.flips(hit.mv.name()),
+            through: false, then_clear: false, phys: None, flips: [&[], &[]], depth_flips: self.flips(hit.mv.name()),
         }
     }
 
@@ -1686,7 +1741,7 @@ impl FighterKit {
             // `catch_dash_brake_mul` times the ground brake (common.prc 1.6), carried as a start that lasts the whole grab. A stand-in:
             // Falcon's measured slide ignores the speed it starts at (PC lane gr1, 2026-11-22: out of slow dashes this came up to
             // 2.7 units short).
-            return GroundMotion { kind: mv.kind(), moves: false, start: CATCH_DASH_SLIDE, start_brake: CATCH_DASH_BRAKE, lead: 0, reverses: false, first_step: 0.0, skip: 0, carry: None, rev: None, turn: None, wave: None, rev_on: None, detach: 0 };
+            return GroundMotion { kind: mv.kind(), moves: false, start: CATCH_DASH_SLIDE, start_brake: CATCH_DASH_BRAKE, lead: 0, reverses: false, first_step: 0.0, skip: 0, carry: None, rev: None, turn: None, wave: None, rev_on: None, detach: 0, jc_carry: None };
         }
         GroundMotion {
             kind: mv.kind(),
@@ -1705,6 +1760,7 @@ impl FighterKit {
             wave: self.ground_wave[i],
             rev_on: None,
             detach: self.ground_detach[i],
+            jc_carry: self.ground_jc[i],
         }
     }
 
@@ -1775,7 +1831,7 @@ impl FighterKit {
     }
 
     fn work_out_hits(&mut self) {
-        for a in AERIALS {
+        for a in ALL_AIR {
             let air: Vec<&BoxData> = self.boxes.iter().filter(|b| b.aerial == a && b.in_air()).map(|b| &b.data).collect();
             let (found, skipped, chosen) = tiers(&air, &[FRESH_DAMAGE, FRESH_DAMAGE * SHORT_HOP_DAMAGE], false);
             self.hits.extend(found.iter().map(|t| Hit::from(a, t)));

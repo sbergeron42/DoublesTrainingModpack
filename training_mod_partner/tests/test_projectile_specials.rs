@@ -97,7 +97,7 @@ fn the_capes_set_knockback_is_a_launch_of_75() {
 fn a_detached_box_stays_where_the_projectile_left_the_partner() {
     // Out of a dash the partner slides on: frames from `detach` on are measured from where it was on that frame.
     let m = GroundMotion { kind: GroundKind::Special, moves: false, start: 0, start_brake: 1.0, lead: 0, reverses: false, first_step: 0.0,
-                           skip: 0, carry: None, rev: None, turn: None, wave: None, rev_on: None, detach: 3 };
+                           skip: 0, carry: None, rev: None, turn: None, wave: None, rev_on: None, detach: 3, jc_carry: None };
     let pos = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0), (4.0, 0.0)];
     assert_eq!(m.box_origin(&pos, 1), (0.0, 0.0));
     assert_eq!(m.box_origin(&pos, 2), (1.0, 0.0));
