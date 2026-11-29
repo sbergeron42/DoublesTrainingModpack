@@ -581,8 +581,11 @@ struct Rep {
     multi_hits: u32,
     // Frames the partner spent in hitlag since her aerial started: a multi-hit's holds put its last hit that much later.
     attack_stopped: u32,
-    // A ground attack's motion frame on the frame before (`ground_frame`): a frame it didn't move on is hitlag.
+    // A ground attack's or air special's motion frame on the frame before (`ground_frame`; an air special's in `on_partner_frame`): a frame it didn't
+    // move on is hitlag.
     ground_last_mf: f32,
+    // Its Return Move special was handed to its air version (`hand_to_air`): `sync_forced_special` leaves it so.
+    handed_air: bool,
     // A grab return (`GroundMove::Grab`, `DashGrab`): the frame the partner first held the target, and the way the throw sent it in
     // world x (+1 / -1, from the throw's motion and the partner's facing; 0 before a throw).
     grabbed: Option<u32>,
@@ -840,6 +843,7 @@ impl Rep {
             multi_hits: 0,
             attack_stopped: 0,
             ground_last_mf: -1.0,
+            handed_air: false,
             grabbed: None,
             target_held: None,
             throw_dir: 0,
@@ -2864,7 +2868,9 @@ fn forced_special(moves: PartnerMove) -> Option<Special> {
 /// Once the partner's fighter is known (`on_partner_frame`, before anything is planned): Zelda's Specials are her specials, and
 /// another fighter's plain ground moves, whichever fighter `begin` saw last.
 fn sync_forced_special(r: &mut Rep) {
-    if r.taken.is_some() || r.special_plan.is_some() || r.ground_plan.is_some() {
+    // A special handed to its air version (`hand_to_air`) stays an air move: put back each frame, it went back to the ground
+    // watcher, which handed it on again, and no air plan was ever made (every air row `paused` in box lane us44h, TAIGA-1-US-44).
+    if r.taken.is_some() || r.special_plan.is_some() || r.ground_plan.is_some() || r.handed_air {
         return;
     }
     let forced = forced_special(r.moves);
@@ -6436,13 +6442,28 @@ pub unsafe fn on_partner_frame(boma: &mut BattleObjectModuleAccessor) -> Option<
         publish(pad_xy(buttons, under_attack_stick(&r.chosen, stick, flip, now + 1 - attacked, r.press_lr), down), kind, r, now);
         r.last_stick = stick.signum();
         let last_box = r.attack.boxes.iter().map(|b| b.frame).max().unwrap_or(0);
-        if StopModule::is_stop(boma) {
+        // An air special's hitlag doesn't always set is_stop either: its motion creeps, as a ground attack's (`ground_frame`). Mario's
+        // air up special held 2.0-2.2 over 9 frames on its 5% hit and 6.0-6.2 on its 0.6% hits, so the watcher counted it past its
+        // last box (17) on frame 21 and ended the rep before the 3% launch (box lane us31h: 14 planned, 0 hit, all `multi_only`;
+        // TAIGA-1-US-44). A frame its motion moved on less than half a frame counts as hitlag. A drop (a new status restarting its
+        // motion) doesn't.
+        let mf = MotionModule::frame(boma);
+        let crept = special && r.attack_seen.is_some() && r.ground_last_mf >= 0.0 && mf >= r.ground_last_mf && mf - r.ground_last_mf < 0.5;
+        if StopModule::is_stop(boma) || crept {
             r.attack_stopped += 1;
+        }
+        if special && r.attack_seen.is_some() {
+            r.ground_last_mf = mf;
         }
         // Counted in the aerial's own frames: each hit's hitlag holds it (Pit's neutral air's holds put its last hit some 30
         // frames later).
         // A string's parts each start their motion over: its frames are counted from the attack's press, less its hitlag.
-        let shown = if r.chosen.string || special {
+        // A special from the frame before it came out: the press's frame, unless it came out late (Greninja's air side special came
+        // out 6 frames after its press, and the rep ended before its boxes; box lane us31h, TAIGA-1-US-44).
+        let shown = if special {
+            let from = r.attack_seen.map_or(attacked, |s| s.saturating_sub(1).max(attacked));
+            (now + 1).saturating_sub(from + r.attack_stopped) as f32
+        } else if r.chosen.string {
             (now + 1).saturating_sub(attacked + r.attack_stopped) as f32
         } else if r.attack_seen.is_some() {
             MotionModule::frame(boma) + 1.0
@@ -7246,6 +7267,7 @@ fn hand_to_air(r: &mut Rep, mv: GroundMove) -> bool {
         return false;
     }
     r.ground_move = None;
+    r.handed_air = true;
     #[cfg(feature = "partner_test")]
     rep::note(format!("AIRSP handed {} to {}", mv.name(), air.name()));
     true

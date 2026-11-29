@@ -75,8 +75,13 @@ fn now_ms() -> u64 {
 /// On in every build but a tagged release (tools/release.py sets DTM_RELEASE_TAG), so the published plugin never opens
 /// a port; the `nav_service` feature turns it on in a tagged build too. Off, the draw hook returns at its first check.
 pub fn enabled() -> bool {
-    cfg!(feature = "nav_service") || crate::common::release::RELEASE_TAG.is_none()
+    (cfg!(feature = "nav_service") || crate::common::release::RELEASE_TAG.is_none()) && !std::path::Path::new(NAV_OFF_FILE).exists()
 }
+
+/// Present on the SD card: no nav server, whatever the build. For the recomp lanes: there the server's first bind (before the
+/// game has started sockets) is an SDK abort, not an error to retry on, so every Build 4 lane run stopped at boot (box lane
+/// us44h, 2026-11-28: "nn::socket call before Initialize"; TAIGA-1-US-44). A console doesn't have it.
+const NAV_OFF_FILE: &str = "sd:/ultimate/TrainingModpack/nav_off";
 
 /// Starts the server thread, once.
 pub fn install() {
