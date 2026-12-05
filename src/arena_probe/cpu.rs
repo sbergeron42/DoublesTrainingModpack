@@ -8,6 +8,9 @@ const STRIDE: usize = 0x1c8;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static PREPARING: AtomicBool = AtomicBool::new(false);
 static SETUPS: AtomicU32 = AtomicU32::new(0);
+/// Arena practice CPUs fill slots 2..CPU_END. One CPU (slot 2) by default: with two, Arena practice ran at 45 fps
+/// on both consoles (TAIGA-1-US-172).
+const CPU_END: usize = 3;
 
 const EXPECTED: [(usize, [u8;16]); 5] = [
     (0x178e200, [0xfc,0x6f,0xba,0xa9,0xfa,0x67,0x01,0xa9,0xf8,0x5f,0x02,0xa9,0xf6,0x57,0x03,0xa9]),
@@ -43,7 +46,7 @@ unsafe fn prepare() {
         ACTIVE.store(false,Ordering::Relaxed);
         if valid {
             let src=base()+SLOT;
-            for slot in 2..4 {
+            for slot in 2..CPU_END {
             let dst=src+slot*STRIDE;
             // Copy only the inline fighter selection/rule portion, not station,
             // account, name, controller, or owning pointer records. The native
@@ -74,12 +77,12 @@ unsafe fn prepare() {
 unsafe fn finalize() {
     let eligible=PREPARING.load(Ordering::Relaxed) && ACTIVE.load(Ordering::Relaxed)
         && word(base()+0x53050f0)==ARENA
-        && (2..4).all(|s|byte(base()+0x52c5730+s*0x260+10)==1)
+        && (2..CPU_END).all(|s|byte(base()+0x52c5730+s*0x260+10)==1)
         && byte(base()+0x52c573a)==0 && byte(base()+0x52c599a)==0
         && word(base()+0x5314494)==3;
     original!()();
     if eligible {
-        for slot in 2..4 {
+        for slot in 2..CPU_END {
         let p=base()+0x52c5730+slot*0x260;
         let after=byte(p+10);
         // Arena's mask rejects slots 2/3. Keep the network mask unchanged and
