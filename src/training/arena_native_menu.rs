@@ -1,0 +1,344 @@
+//! Native Training UI in Arena's UI lifecycle. Local UI never applies gameplay.
+use core::sync::atomic::{AtomicBool,AtomicU32,AtomicUsize,Ordering};
+use skyline::hooks::{getRegionAddress,Region,InlineCtx};
+use skyline::nn::ui2d::{Pane,PaneNode,TextBox};
+use smash::{app::{BattleObjectModuleAccessor,lua_bind::*},ui2d::SmashPane};
+use crate::common::text_box::SmashTextBox;
+use super::arena_wire::{native_slot,native_valid};
+use smash::lib::lua_const::*;
+const EMPTY:AtomicU32=AtomicU32::new(u32::MAX);
+static STARTED:AtomicBool=AtomicBool::new(false);
+static OPEN:AtomicBool=AtomicBool::new(false);
+static INTERNAL:AtomicBool=AtomicBool::new(false);
+static EXIT_SENT:AtomicBool=AtomicBool::new(false);
+static MENU:AtomicUsize=AtomicUsize::new(0);
+static ITEM_VIEW:AtomicU32=AtomicU32::new(0);
+static LIMIT_VIEW:[AtomicU32;3]=[EMPTY;3];
+static INPUT:training_mod_sync::RwLock<super::arena_wire::MenuButtons>=training_mod_sync::RwLock::new(super::arena_wire::MenuButtons::new());
+static INPUT_CONTROLLER:AtomicUsize=AtomicUsize::new(0);
+static INPUT_MASK:AtomicU32=AtomicU32::new(0);
+static INPUT_FRAME:AtomicU32=AtomicU32::new(0);
+static INPUT_LAST:AtomicU32=AtomicU32::new(u32::MAX);
+static HUMAN:[AtomicUsize;2]=[AtomicUsize::new(0),AtomicUsize::new(0)];
+static PAD:AtomicU32=AtomicU32::new(0);
+static LAST:AtomicU32=AtomicU32::new(u32::MAX);
+static STOCK:AtomicBool=AtomicBool::new(false);
+static NAV:AtomicU32=AtomicU32::new(0);
+static VIEW:AtomicU32=AtomicU32::new(u32::MAX);
+static NAV_LAST:AtomicU32=AtomicU32::new(u32::MAX);
+pub fn navigation(){NAV.store(20,Ordering::Relaxed);NAV_LAST.store(u32::MAX,Ordering::Relaxed);}
+pub fn shared_view(v:u16){NAV.store(0,Ordering::Relaxed);VIEW.store(v as u32,Ordering::Relaxed);}
+static DRAFT:[AtomicU32;4]=[EMPTY;4];
+static VALUE:[AtomicU32;4]=[AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(1),AtomicU32::new(0)];
+static REV:[AtomicU32;4]=[AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0)];
+static DAMAGE_REV:[AtomicU32;4]=[EMPTY;4];
+static BEHAVIOR:[AtomicU32;4]=[EMPTY;4];
+static FIXED:[AtomicU32;4]=[EMPTY;4];
+static STATUS:[AtomicU32;4]=[EMPTY;4];
+const ROWS:[u8;4]=[1,2,4,12];
+fn base()->usize{unsafe{getRegionAddress(Region::Text) as usize}}
+unsafe fn p(a:usize)->usize{core::ptr::read_volatile(a as *const usize)}
+unsafe fn w(a:usize)->u32{core::ptr::read_volatile(a as *const u32)}
+unsafe fn b(a:usize)->u8{core::ptr::read_volatile(a as *const u8)}
+unsafe fn put(a:usize,v:u8){core::ptr::write_volatile(a as *mut u8,v)}
+unsafe fn putw(a:usize,v:u32){core::ptr::write_volatile(a as *mut u32,v)}
+pub fn begin(){
+ *training_mod_sync::lock_write(&INPUT)=super::arena_wire::MenuButtons::new();
+ INPUT_CONTROLLER.store(0,Ordering::Relaxed);INPUT_MASK.store(0,Ordering::Relaxed);
+ INPUT_FRAME.store(0,Ordering::Relaxed);INPUT_LAST.store(u32::MAX,Ordering::Relaxed);
+ ITEM_VIEW.store(0,Ordering::Relaxed);for h in &HUMAN{h.store(0,Ordering::Relaxed);}
+ for value in &LIMIT_VIEW{value.store(u32::MAX,Ordering::Relaxed);}
+ NAV.store(0,Ordering::Relaxed);VIEW.store(u32::MAX,Ordering::Relaxed);NAV_LAST.store(u32::MAX,Ordering::Relaxed);
+ STARTED.store(false,Ordering::Relaxed);OPEN.store(false,Ordering::Relaxed);EXIT_SENT.store(false,Ordering::Relaxed);MENU.store(0,Ordering::Relaxed);LAST.store(u32::MAX,Ordering::Relaxed);STOCK.store(false,Ordering::Relaxed);
+ for i in 0..4 {DRAFT[i].store(u32::MAX,Ordering::Relaxed);VALUE[i].store(if i==2{1}else{0},Ordering::Relaxed);REV[i].store(0,Ordering::Relaxed);DAMAGE_REV[i].store(0,Ordering::Relaxed);BEHAVIOR[i].store(u32::MAX,Ordering::Relaxed);FIXED[i].store(u32::MAX,Ordering::Relaxed);STATUS[i].store(u32::MAX,Ordering::Relaxed);}
+}
+pub fn phase_reset(){for i in 0..4{BEHAVIOR[i].store(u32::MAX,Ordering::Relaxed);FIXED[i].store(u32::MAX,Ordering::Relaxed);}}
+pub fn pad(id:u32){PAD.store(id,Ordering::Relaxed);}
+pub fn input_epoch()->u32{INPUT_FRAME.load(Ordering::Relaxed)}
+pub fn agreed(row:u8,value:u16){if let Some(i)=native_slot(row){VALUE[i].store(value as u32,Ordering::Relaxed);REV[i].fetch_add(1,Ordering::Relaxed);}}
+pub fn acknowledged(row:u8,value:u16){if let Some(i)=native_slot(row){super::arena_wire::ack_native_draft(&DRAFT[i],value);}}
+pub fn item_view(category:u8,index:u16){ITEM_VIEW.store((category as u32)<<16|index as u32,Ordering::Relaxed);shared_view(64);}
+// Native Training asks its item creation planner whether each icon is available.
+// That planner draws from gameplay RNG stream 6, even when called only to render
+// the menu. Arena peers render at different times. Use a pure capability query
+// here; actual creation and its final checks remain on the agreed control tick.
+#[skyline::hook(offset=0x13e7710)]
+unsafe fn item_available(holder:usize,name:*const u64)->u64{
+ if !super::arena::active(){return original!()(holder,name);}
+ if name.is_null(){return 0;}
+ let manager=p(base()+0x52c4070) as *mut smash::app::ItemManager;
+ let root=p(base()+0x532f730);if manager.is_null()||root==0{return 0;}
+ let params=p(p(root+8)+616);
+ let resolve:unsafe extern "C" fn(usize,u64)->u32=core::mem::transmute(base()+0x3280b10);
+ let classify:unsafe extern "C" fn(usize,u64)->u32=core::mem::transmute(base()+0x3280000);
+ let kind=resolve(params,*name);let class=classify(params,*name);
+ let total=ItemManager::get_num_of_active_item_all(manager);
+ // Native planner's active-count limits: Assist at +15bbad8, shared
+ // Poke/Master Ball group at +15bb7ec. Read counts only; never invoke the
+ // planner from rendering. Pending summons and other native constraints are
+ // still checked by actual creation on the agreed tick.
+ let counts=p(manager as usize+0x58);
+ if counts==0{return 0;}
+ let grouped=match kind{0=>p(counts),6|7=>p(counts+6*8)+p(counts+7*8),_=>0};
+ let within=match kind{0=>grouped<2,6|7=>grouped<3,_=>true};
+ let available=kind<=200&&class!=14&&class!=15&&total<8&&within;
+ if matches!(kind,0|6|7){
+  let slot=if kind==0{0}else{kind as usize-5};
+  let key=(available as u32)|((grouped as u32)<<1)|((total as u32)<<8);
+  if LIMIT_VIEW[slot].swap(key,Ordering::Relaxed)!=key{crate::arena_probe::record(112,kind,[available as u64,grouped as u64,total,0,0,0,0,0]);}
+ }
+ available as u64
+}
+#[skyline::hook(offset=0x13e7cdc,inline)]
+unsafe fn item_catalogue(ctx:&mut InlineCtx){
+ if crate::arena_probe::arena_active(){let out=(ctx.registers[29].x() as usize-176) as *mut u32;for i in 0..7{out.add(i).write(if i==6{0x1ff}else{u32::MAX});}}
+}
+// Input produces commands only; native item creation runs from agreed input.
+pub unsafe fn input(c:&mut crate::common::input::Controller){
+ let frame=INPUT_FRAME.load(Ordering::Relaxed);if INPUT_LAST.swap(frame,Ordering::Relaxed)==frame{return;}
+ let raw=u32::from_le_bytes(c.current_buttons.into_bytes());
+ let (edges,repeat)=training_mod_sync::lock_write(&INPUT).sample(raw);
+ let down=crate::common::input::ButtonBitfield::from_bytes(edges.to_le_bytes());
+ let view=super::arena_menu::display_view();let menu=MENU.load(Ordering::Relaxed);if menu==0{return;}
+ let mut consumed=false;
+ if view==64{
+  let item=ITEM_VIEW.load(Ordering::Relaxed);let cat=(item>>16) as u8;let index=(item&65535) as u16;
+  let grid=p(menu+0x7c0);if grid==0{return;}let count=w(grid+648);let cols=w(grid+652);
+  if down.b(){super::arena_menu::submit_view(5);shared_view(5);consumed=true;}
+  else if down.l()||down.r(){if down.l()!=down.r(){super::arena_menu::item_submit((cat+if down.r(){1}else{3})%4,0,false);}consumed=true;}
+  else if down.dpad_up()||down.dpad_down()||down.dpad_left()||down.dpad_right()||repeat!=0{
+   if count>0&&count<=128&&cols>0&&cols<=128{
+    let bits=u32::from_le_bytes(down.into_bytes())|repeat;
+    let delta=if bits&1!=0{-(cols as i32)}else if bits&4!=0{cols as i32}else if bits&2!=0{1}else{-1};
+    super::arena_menu::item_submit(cat,(index as i32+delta).max(0).min(count as i32-1) as u16,false);
+   }consumed=true;
+  }else if down.a(){if index==0{super::arena_menu::submit_view(5);shared_view(5);}else{super::arena_menu::item_submit(cat,index,true);}consumed=true;}
+ }else if view<64{
+  let page=(view>>5)&1;let row=view&31;
+  if down.dpad_up()||down.dpad_down()||repeat&5!=0{
+   let rows:&[u16]=if page==0{&[0,1,2,3,4,5,6,13]}else{&[7,8,9,10,11,12,13]};
+   let i=rows.iter().position(|r|*r==row).unwrap_or(0);let next=rows[(i+if down.dpad_down()||repeat&4!=0{1}else{rows.len()-1})%rows.len()]|(page<<5);
+   super::arena_menu::submit_view(next);shared_view(next);consumed=true;
+  }else if down.a(){
+   let target=if row==13{super::arena_menu::native_exit();None}else if page==0&&row==5{Some(64)}else if page==0&&row==6{Some(39)}else{None};
+   if let Some(v)=target{super::arena_menu::submit_view(v);shared_view(v);}consumed=true;
+  }else if down.b()&&page==1{super::arena_menu::submit_view(6);shared_view(6);consumed=true;}
+ }
+ // Keep native processing from seeing held navigation/confirmation on frames
+ // between our edges as well. Left/right value edits on main pages stay native.
+ let owned=if view==64{15|32|64|256|512}else{5|32|if (view>>5)&1==1{64}else{0}};
+ let _=consumed;
+ // Mapping can run more than once per frame. Leave the source intact so each
+ // invocation sees the same held buttons; mask only during the native UI call.
+ INPUT_MASK.store(owned,Ordering::Relaxed);INPUT_CONTROLLER.store(c as *mut _ as usize,Ordering::Relaxed);
+}
+pub unsafe fn spawn(src:usize,category:u8,index:u16,clock:u32,serial:u32){
+ let menu=MENU.load(Ordering::Relaxed);let boma=HUMAN[src].load(Ordering::Relaxed) as *mut BattleObjectModuleAccessor;
+ let mgr=p(base()+0x52c4070) as *mut smash::app::ItemManager;
+ let mut result=0;let mut kind=u32::MAX;let mut count=0;
+ if menu!=0&&!boma.is_null()&&!mgr.is_null()&&super::arena_wire::item_valid(category,index){
+  let start=p(menu+2648+24*category as usize);let end=p(menu+2656+24*category as usize);
+  if start!=0&&end>=start&&(index as usize)<(end-start)/8{
+   let name=p(start+8*index as usize);let root=p(base()+0x532f730);let params=p(p(root+8)+616);
+   let resolve:unsafe extern "C" fn(usize,u64)->u32=core::mem::transmute(base()+0x3280b10);
+   let classify:unsafe extern "C" fn(usize,u64)->u32=core::mem::transmute(base()+0x3280000);
+   kind=resolve(params,name as u64);let class=classify(params,name as u64);
+   count=ItemManager::get_num_of_active_item_all(mgr) as u32;
+   // Special summons require their own loader; refuse without touching gameplay.
+   if kind<=200&&class!=14&&class!=15&&count<8&&!ItemModule::is_have_item(boma,0){
+    ItemModule::have_item(boma,smash::app::ItemKind(kind as i32),0,0,false,false);
+    if ItemModule::get_have_item_kind(boma,0)==kind as i32{
+     let pos=*PostureModule::pos(boma);let target=smash::phx::Vector3f{x:pos.x,y:pos.y+12.0,z:pos.z};
+     ItemModule::warp_item(boma,&target,0);ItemModule::drop_item(boma,0.0,0.0,0);
+     result=(ItemManager::get_num_of_active_item_all(mgr) as u32==count+1) as u32;
+    }
+   }
+  }
+ }
+ crate::arena_probe::record(102,src as u32,[category as u64,index as u64,kind as u64,result as u64,count as u64,clock as u64,serial as u64,0]);
+}
+pub unsafe fn item_audit(clock:u32){
+ if clock%30!=0{return;}let mgr=p(base()+0x52c4070) as *mut smash::app::ItemManager;if mgr.is_null(){return;}
+ let count=ItemManager::get_num_of_active_item_all(mgr) as u32;if count>64{return;}
+ crate::arena_probe::record(103,0,[clock as u64,count as u64,0,0,0,0,0,0]);
+ for i in 0..count{let item=ItemManager::get_active_item(mgr,i as u64) as *mut smash::app::Item;
+  let boma=Item::item_module_accessor(item) as *mut BattleObjectModuleAccessor;let pos=*PostureModule::pos(boma);
+  crate::arena_probe::record(104,0,[clock as u64,Item::get_battle_object_id(item),smash::app::utility::get_kind(&mut *boma) as u64,StatusModule::status_kind(boma) as u64,pos.x.to_bits() as u64,pos.y.to_bits() as u64,pos.z.to_bits() as u64,0]);
+ }
+}
+#[skyline::hook(offset=0x13b3ed0,inline)]
+unsafe fn enable(ctx:&mut InlineCtx){
+ if crate::arena_probe::arena_active(){let root=ctx.registers[19].x() as usize;put(root+0x1d0,1);crate::arena_probe::record(83,0,[1,w(base()+0x53050f0) as u64,b(base()+0x52c51b0) as u64,0,0,0,0,0]);}
+}
+unsafe fn field(menu:usize,row:u8)->u32{match row{0=>w(menu+0xb40),1=>w(menu+0xb44),2=>b(menu+0xb48) as u32,4=>w(menu+0xb4c),12=>w(menu+0xb64),_=>0}}
+/// Whether Arena practice owns the Training menu's row setter (0x1bbacc0) this frame. The setter has one hook,
+/// doubles::training_row_set_hook (two hooks on one function crash at boot); it hands the call here.
+pub fn owns_row_set()->bool {NATIVE_HOOKED.load(Ordering::Relaxed)&&super::arena::active()}
+static NATIVE_HOOKED:AtomicBool=AtomicBool::new(false);
+pub unsafe fn arena_native_set(holder:usize,row:*const u32,value:*const u32,original:&dyn Fn(usize,*const u32,*const u32)){
+ if !super::arena::active()||INTERNAL.load(Ordering::Relaxed){original(holder,row,value);return;}
+ let r=*row;let v=(*value as i32).max(0).min(999) as u16;
+ if r<=12&&native_valid(r as u8,v)&&super::arena_menu::paused()&&!super::arena_menu::is_open()&&!super::arena_menu::exiting(){
+  // Native UI also calls this setter each frame to refresh its current row.
+  // Only a change from the displayed value represents a new local intent.
+  if super::arena_wire::native_intent_changed(r as u8,field(p(holder+8),r as u8),v){
+   DRAFT[native_slot(r as u8).unwrap()].store(v as u32,Ordering::Relaxed);
+   crate::arena_probe::record(87,0,[r as u64,v as u64,0,0,0,0,0,0]);
+  }
+  original(holder,row,&(v as u32));
+ }
+ // Other rows stay unchanged: their gameplay adapters are not implemented.
+}
+unsafe fn display_value(menu:usize,row:u8,value:u32){
+ if field(menu,row)==value{return;}
+ INTERNAL.store(true,Ordering::Relaxed);
+ let holder=[0usize,menu];let setter:unsafe extern "C" fn(usize,*const u32,*const u32)=core::mem::transmute(base()+0x1bbacc0);
+ setter(holder.as_ptr() as usize,&(row as u32),&value);
+ INTERNAL.store(false,Ordering::Relaxed);
+}
+#[skyline::hook(offset=0x13e8a60)]
+unsafe fn arena_native_update(component:usize){
+ if !super::arena::active(){original!()(component);return;}
+ let epoch=INPUT_FRAME.fetch_add(1,Ordering::Relaxed)+1;
+ if epoch%120==0 {let t=super::arena_pause::trace();crate::arena_probe::record(106,0,[epoch as u64,t[0],t[1],t[2],t[3],w(base()+0x52b92e8) as u64,w(base()+0x52b92ec) as u64,0]);}
+ let state=p(component+0x50);let task=if state==0{0}else{p(state+8)};let menu=if task==0{0}else{p(task+0x80)};
+ if menu==0{original!()(component);return;}MENU.store(menu,Ordering::Relaxed);
+ if crate::arena_probe::sim()>180&&!STARTED.swap(true,Ordering::Relaxed){put(state+0x228,1);put(state+0x232,0);display_value(menu,0,2);crate::arena_probe::record(84,0,[w(menu+0xb40) as u64,w(menu+0xb44) as u64,w(menu+0xb4c) as u64,0,0,0,0,0]);}
+ let open=super::arena_menu::paused()&&!super::arena_menu::is_open()&&!super::arena_menu::exiting();let old=OPEN.swap(open,Ordering::Relaxed);
+ if open&&!old {
+  // Reopen the agreed/drafted view, not each console's remembered native page.
+  let view=super::arena_menu::display_view();shared_view(if view&256==0{view}else{0});
+  put(state+0x229,1);put(state+0x22d,0);put(state+0x22e,0);put(state+0x22a,0);putw(state+0x210,0);putw(state+0x214,PAD.load(Ordering::Relaxed));
+ }
+ if !open&&old {NAV.store(0,Ordering::Relaxed);put(state+0x22a,1);}
+ let controller=INPUT_CONTROLLER.load(Ordering::Relaxed) as *mut crate::common::input::Controller;
+ let saved=if open&&!controller.is_null(){
+  let c=&mut *controller;let saved=(c.current_buttons,c.just_down,c.autorepeat_keys);let mask=!INPUT_MASK.load(Ordering::Relaxed);
+  c.current_buttons=crate::common::input::ButtonBitfield::from_bytes((u32::from_le_bytes(c.current_buttons.into_bytes())&mask).to_le_bytes());
+  c.just_down=crate::common::input::ButtonBitfield::from_bytes((u32::from_le_bytes(c.just_down.into_bytes())&mask).to_le_bytes());c.autorepeat_keys&=mask;Some(saved)
+ }else{None};
+ original!()(component);
+ if let Some((current,down,repeat))=saved{let c=&mut *controller;c.current_buttons=current;c.just_down=down;c.autorepeat_keys=repeat;}
+ let fsm=w(state+0x200);
+ if open&&(5..=10).contains(&fsm){
+  let view=VIEW.load(Ordering::Relaxed);
+  if view!=u32::MAX {
+   let item=ITEM_VIEW.load(Ordering::Relaxed);let page=if view==64{2+(item>>16)}else{(view>>5)&1};let row=view&31;let wanted=5+page;
+   if fsm!=wanted {
+    // Use the same hide/animation/wait stack as native Other Settings/Back.
+    // Replacing only the logical state leaves the old panel drawn.
+    let depth=w(state+0x1fc);if depth<18{
+     if fsm>=7&&wanted>=7{
+      let category:unsafe extern "C" fn(usize,u32)=core::mem::transmute(base()+0x1bb9290);category(menu,page-2);putw(state+0x1b0+depth as usize*4,wanted);
+     }else{
+     let hide:unsafe extern "C" fn(usize)=core::mem::transmute(base()+0x1bb9c00);
+     let animate:unsafe extern "C" fn(f32,usize)=core::mem::transmute(base()+0x377aee0);
+     hide(menu);animate(1.0,menu+if page>=2{0x98}else if page==1{0x88}else if fsm>=7{0xb8}else{0xa8});
+     putw(state+0x1b0+depth as usize*4,wanted);
+     putw(state+0x1fc,depth+1);putw(state+0x1b0+(depth as usize+1)*4,4);
+     }
+     crate::arena_probe::record(94,0,[view as u64,fsm as u64,wanted as u64,depth as u64,0,0,0,0]);
+    }
+   }else{
+    if view==64{
+     let select:unsafe extern "C" fn(usize,i32,u32,u32)=core::mem::transmute(base()+0x3783c10);select(menu+0x7c0,(item&65535) as i32,0,1);
+     crate::arena_probe::record(101,0,[(item>>16) as u64,(item&65535) as u64,w(p(menu+0x7c0)+648) as u64,0,0,0,0,0]);
+    }else if w(menu+0x7f0)!=row {
+     let select:unsafe extern "C" fn(usize,i32,u32)=core::mem::transmute(base()+0x3771a80);
+     for (offset,on) in [(0x7a8,row!=13),(0x7b8,row==13)] {
+      let group=p(menu+offset);if group!=0{let activate:unsafe extern "C" fn(usize,bool)=core::mem::transmute(p(p(group)+0x70));activate(group,on);}
+     }
+     select(menu+if row==13{0x7b8}else{0x7a8},if row==13{0}else{row as i32},0);
+     // Native update must observe the row transition to switch arrow input owner.
+     // Writing the cached row here bypasses that transition.
+    }
+    VIEW.store(u32::MAX,Ordering::Relaxed);
+    crate::arena_probe::record(93,0,[view as u64,fsm as u64,w(menu+0x7f0) as u64,0,0,0,0,0]);
+   }
+  }else if fsm<=6&&NAV.load(Ordering::Relaxed)>0 {
+   NAV.fetch_sub(1,Ordering::Relaxed);let value=w(menu+0x7f0)|((fsm-5)<<5);
+   if super::arena_wire::view_valid(value as u16)&&NAV_LAST.swap(value,Ordering::Relaxed)!=value{super::arena_menu::submit_view(value as u16);}
+  }
+ }
+ // 22e is an earlier quit request, NOT a resume flag. 22d is the final quit.
+ if b(state+0x22d)!=0&&!EXIT_SENT.load(Ordering::Relaxed)&&super::arena_menu::native_exit(){EXIT_SENT.store(true,Ordering::Relaxed);crate::arena_probe::record(90,0,[1,0,0,0,0,0,0,0]);}
+ let values=super::arena_menu::native_values();
+ for i in 0..4 {
+  let draft=DRAFT[i].load(Ordering::Relaxed);
+  if draft!=u32::MAX {super::arena_menu::native_submit(ROWS[i],draft as u16);}
+  let preview=DRAFT[i].load(Ordering::Relaxed);display_value(menu,ROWS[i],if preview==u32::MAX{values[i] as u32}else{preview});
+ }
+ let stamp=w(state+0x200)|(b(state+0x22d) as u32)<<8|(b(state+0x22e) as u32)<<9|(b(state+0x22f) as u32)<<10|(w(menu+0x7f0)<<16);
+ if LAST.swap(stamp,Ordering::Relaxed)!=stamp{crate::arena_probe::record(85,0,[stamp as u64,w(menu+0xb40) as u64,w(menu+0xb44) as u64,w(menu+0xb4c) as u64,w(menu+0xb54) as u64,w(menu+0xb64) as u64,PAD.load(Ordering::Relaxed) as u64,b(menu+0xb48) as u64]);}
+}
+// Apply on each fighter's first simulation callback after agreement/resume.
+// Never run Training's battle controller or mutate gameplay from native UI.
+pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
+ if entry>=4||crate::arena_probe::sim()<180{return;}
+ if entry<2{HUMAN[entry].store(boma as *mut _ as usize,Ordering::Relaxed);}
+ let status=StatusModule::status_kind(boma) as u32;
+ if STATUS[entry].swap(status,Ordering::Relaxed)!=status&&(status==*FIGHTER_STATUS_KIND_REBIRTH as u32||status==*FIGHTER_STATUS_KIND_ENTRY as u32){BEHAVIOR[entry].store(u32::MAX,Ordering::Relaxed);FIXED[entry].store(u32::MAX,Ordering::Relaxed);DAMAGE_REV[entry].store(u32::MAX,Ordering::Relaxed);}
+ if entry>=2 {
+  let fixed=VALUE[1].load(Ordering::Relaxed);if FIXED[entry].swap(fixed,Ordering::Relaxed)!=fixed{DamageModule::set_damage_lock(boma,fixed!=0);crate::arena_probe::record(89,entry as u32,[2,fixed as u64,0,0,0,0,0,0]);}
+  let behavior=VALUE[2].load(Ordering::Relaxed);
+  if BEHAVIOR[entry].load(Ordering::Relaxed)!=behavior{
+   let mgr=*(training_mod_sync::read(&crate::common::FIGHTER_MANAGER_ADDR) as *mut *mut smash::app::FighterManager);
+   let fighter=FighterManager::get_fighter_entry(mgr,smash::app::FighterEntryID(entry as i32)) as usize;
+   if fighter!=0&&p(fighter+0x4178)!=0 {
+    let ai=p(fighter+0x4178);let mode=[0,1,0,2,5,3,25,26][behavior as usize];
+    let set_mode:unsafe extern "C" fn(usize,u32)=core::mem::transmute(base()+0x6b82b0);
+    let set_level:unsafe extern "C" fn(usize,u32)=core::mem::transmute(base()+0x6b8400);
+    set_mode(ai,mode);put(fighter+0x35,mode as u8);let level=if behavior==2{1}else{100};set_level(ai,level);put(fighter+0x37,level as u8);
+    BEHAVIOR[entry].store(behavior,Ordering::Relaxed);crate::arena_probe::record(89,entry as u32,[4,behavior as u64,mode as u64,level as u64,0,0,0,0]);
+   }
+  }
+ }
+ if entry==1{return;}
+ let slot=if entry>=2{0}else{3};let revision=REV[slot].load(Ordering::Relaxed);
+ if DAMAGE_REV[entry].swap(revision,Ordering::Relaxed)!=revision {
+  let value=VALUE[slot].load(Ordering::Relaxed);set_damage(boma,entry,value as f32);
+  crate::arena_probe::record(89,entry as u32,[ROWS[slot] as u64,value as u64,revision as u64,DamageModule::damage(boma,0).to_bits() as u64,0,0,0,0]);
+ }
+}
+unsafe fn set_damage(boma:&mut BattleObjectModuleAccessor,entry:usize,value:f32){DamageModule::set_damage_lock(boma,false);DamageModule::heal(boma,-DamageModule::damage(boma,0),0);DamageModule::add_damage(boma,value,0);if entry>=2{DamageModule::set_damage_lock(boma,VALUE[1].load(Ordering::Relaxed)!=0);}}
+pub unsafe fn reset_damage(boma:&mut BattleObjectModuleAccessor,entry:usize){let value=if entry>=2{VALUE[0].load(Ordering::Relaxed)}else if entry==0{VALUE[3].load(Ordering::Relaxed)}else{0};set_damage(boma,entry,value as f32);}
+unsafe fn hide(root:*mut Pane,depth:u32)->u32{
+ if root.is_null()||depth>24{return 0;}let name=skyline::from_c_str((*root).name.as_ptr());let mut count=0;
+ if name.to_ascii_lowercase().contains("stock"){(*root).set_visible(false);count+=1;}
+ let sentinel=&(*root).children_list as *const PaneNode as *mut PaneNode;let mut at=(*root).children_list.next;let mut i=0;
+ while !at.is_null()&&at!=sentinel&&i<500 {count+=hide((at as *mut u8).sub(8) as *mut Pane,depth+1);at=(*at).next;i+=1;}count
+}
+pub unsafe fn draw(root:&Pane){let count=hide(root as *const Pane as *mut Pane,0);if count>0&&!STOCK.swap(true,Ordering::Relaxed){crate::arena_probe::record(86,0,[count as u64,0,0,0,0,0,0,0]);}}
+unsafe fn label(menu:usize,offset:usize,text:&str){let handle=p(menu+offset);if handle!=0{let pane=p(handle+0x10);if pane!=0{(*(pane as *mut TextBox)).set_text_string(text);}}}
+pub unsafe fn draw_training(){
+ if !super::arena::active(){return;}let menu=MENU.load(Ordering::Relaxed);if menu==0{return;}
+ label(menu,0x3b0,"2 (fixed)");
+ let pending=DRAFT.iter().any(|d|d.load(Ordering::Relaxed)!=u32::MAX);
+ let row=w(menu+0x7f0);
+ let help=if pending{"Sending shared edit... Gameplay updates on resume."}else{match row{1=>"Both CPUs: shared damage, applied on resume.",2=>"Both CPUs: shared fixed damage, applied on resume.",3=>"Two CPUs are available to both players.",4=>"Shared CPU behavior (Control unavailable). B+Up: mash options.",5=>"Items: L/R category, D-pad select, A create, B back. Native limits apply.",12=>"Shared P1 damage (first human). Applied on resume.",13=>"Quit Training for both players and return to the Arena.",6=>"Other Settings: P1 damage is supported.",_=>"Not yet available online. + Resume | B+Up CPU menu"}};
+ // Text references have their pane handle at +8; numeric references above
+ // already name that handle. Do not mistake the reference vtable for a pane.
+ label(menu,0x350,help);
+ for offset in [0x498,0x4a8,0x538,0x548,0x588,0x598,0x5d8,0x5e8,0x628,0x638,0x678,0x688]{label(menu,offset+8,"Unavailable");}
+ // Training's combo accumulator is not part of the Arena controller.
+ for offset in [0x2e8,0x308,0x318]{label(menu,offset+8,"--");}
+ for offset in [0x2f8,0x328]{label(menu,offset+8,"");}
+}
+pub fn install(){
+ let signatures:[(usize,[u8;16]);14]=[
+ (0x13e7710,[246,87,189,169,244,79,1,169,253,123,2,169,253,131,0,145]),
+ (0x13e7cdc,[251,115,68,169,127,3,28,235,128,13,0,84,72,250,1,144]),
+ (0x1bb9290,[255,195,6,209,252,103,22,169,248,95,23,169,246,87,24,169]),
+ (0x3783c10,[255,3,1,209,246,87,1,169,244,79,2,169,253,123,3,169]),
+ (0x3280b10,[255,67,1,209,248,95,1,169,246,87,2,169,244,79,3,169]),
+ (0x3280000,[255,67,1,209,248,95,1,169,246,87,2,169,244,79,3,169]),
+ (0x1bb9c00,[0xf3,0x0f,0x1e,0xf8,0xfd,0x7b,0x01,0xa9,0xfd,0x43,0x00,0x91,0x08,0x0c,0x40,0xf9]),
+ (0x377aee0,[0xe8,0x0f,0x1c,0xfc,0xf6,0x57,0x01,0xa9,0xf4,0x4f,0x02,0xa9,0xfd,0x7b,0x03,0xa9]),
+ (0x3771a80,[0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x01,0xa9,0xfd,0x7b,0x02,0xa9,0xfd,0x83,0x00,0x91]),
+ (0x13b3ed0,[0x1f,0x25,0,0x71,0x60,0,0,0x54,0x7f,0x82,0x25,0x39,0x7f,0xe2,0x26,0x39]),
+ (0x13e8a60,[0xf6,0x57,0xbd,0xa9,0xf4,0x4f,1,0xa9,0xfd,0x7b,2,0xa9,0xfd,0x83,0,0x91]),
+ (0x1bbacc0,[0xfc,0x67,0xbb,0xa9,0xf8,0x5f,1,0xa9,0xf6,0x57,2,0xa9,0xf4,0x4f,3,0xa9]),
+ (0x6b82b0,[0xe8,0x5f,2,0xd0,8,0xed,0x47,0xf9,0x88,1,0,0xb4,0,0x2c,0x40,0xf9]),
+ (0x6b8400,[0xf5,0x0f,0x1d,0xf8,0xf4,0x4f,1,0xa9,0xfd,0x7b,2,0xa9,0xfd,0x83,0,0x91])];
+ if signatures.iter().all(|(o,s)|s.iter().enumerate().all(|(i,v)|unsafe{b(base()+o+i)==*v})){skyline::install_hooks!(enable,arena_native_update,item_catalogue,item_available);NATIVE_HOOKED.store(true,Ordering::Relaxed);}
+}

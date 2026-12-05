@@ -1504,7 +1504,17 @@ static TEAM_ATTACK_FLAG_BSS: LazyLock<usize> = LazyLock::new(|| by_version(0x52c
 static P2_TOGGLE_TIMER: AtomicU32 = AtomicU32::new(0);
 
 pub fn is_team_mode() -> bool {
-    TEAM_MODE.load(Ordering::Relaxed)
+    TEAM_MODE.load(Ordering::Relaxed) || crate::arena_probe::training_active()
+}
+
+// Experimental Arena bridge: CSS never ran the Doubles Training setup.
+// Do not invent local hardware mappings for the remote human.
+pub fn prepare_arena_training() {
+    for i in 0..4 {
+        CSS_ENTRY_IS_HUMAN[i].store(i<2, Ordering::Relaxed);
+        TEAM_COLORS[i].store(if i<2 {0}else{1}, Ordering::Relaxed);
+    }
+    invalidate_hit_teams();
 }
 
 /// Team/Solo changed. With jugeeya's plugin on the SD card, Team Training is ours and the rest his: route the shared
@@ -1550,12 +1560,15 @@ pub unsafe fn sync_team_battle_flag() {
     let text_base = skyline::hooks::getRegionAddress(
         skyline::hooks::Region::Text,
     ) as usize;
-    let team_mode = TEAM_MODE.load(Ordering::Relaxed);
+    let team_mode = is_team_mode();
     let flag_ptr = (text_base + *TEAM_BATTLE_FLAG_BSS) as *mut u8;
     let attack_ptr = (text_base + *TEAM_ATTACK_FLAG_BSS) as *mut u8;
     save_game_team_bytes(attack_ptr, flag_ptr);
     core::ptr::write_volatile(flag_ptr, team_mode as u8);
-    core::ptr::write_volatile(attack_ptr, (team_mode && team_attack_enabled()) as u8);
+    // Arena practice keeps the room's own team attack rule; only Team Training sets it from the menu.
+    if !crate::arena_probe::training_active() {
+        core::ptr::write_volatile(attack_ptr, (team_mode && team_attack_enabled()) as u8);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2959,7 +2972,8 @@ pub fn kb_mode_doubles() -> bool {
 /// Trajectory Guide.
 #[skyline::hook(offset = OFFSET_TRAINING_ROW_GET)]
 pub unsafe fn training_row_get_hook(adapter: *mut u8, row: *const u32) -> u32 {
-    if is_team_mode() && !adapter.is_null() && !row.is_null() {
+    // Arena practice shows the native rows as they are (its own menu adapter, arena_native_menu).
+    if is_team_mode() && !crate::training::arena_native_menu::owns_row_set() && !adapter.is_null() && !row.is_null() {
         let menu = *(adapter.add(8) as *const *mut u8);
         if !menu.is_null() {
             match *row {
@@ -2977,6 +2991,11 @@ pub unsafe fn training_row_get_hook(adapter: *mut u8, row: *const u32) -> u32 {
 /// P1 Damage % (+0xB64, which the mod uses for P1's damage) alone. Labels are drawn in cpu_behavior_menu_draw.
 #[skyline::hook(offset = OFFSET_TRAINING_ROW_SET)]
 pub unsafe fn training_row_set_hook(adapter: *mut u8, row: *const u32, value: *const u32) {
+    if crate::training::arena_native_menu::owns_row_set() {
+        let original = |h: usize, r: *const u32, v: *const u32| call_original!(h as *mut u8, r, v);
+        crate::training::arena_native_menu::arena_native_set(adapter as usize, row, value, &original);
+        return;
+    }
     if is_team_mode() && !adapter.is_null() && !row.is_null() && !value.is_null() {
         let menu = *(adapter.add(8) as *const *mut u8);
         if !menu.is_null() {
@@ -5931,6 +5950,7 @@ unsafe fn save_css_state_for_reentry() {
 /// counts. Entries are positional, so P3 None with P4 in use still gives 3 and
 /// P3 is then a clone of P2. Without saved CSS state, keeps the old default of 3.
 pub fn team_mode_cpu_count() -> u32 {
+    if crate::arena_probe::training_active() {return 3;}
     let saved = SAVED_CSS_SLOT_COUNT.load(Ordering::Relaxed).min(4);
     if saved < 2 {
         return 3;

@@ -1,0 +1,146 @@
+//! Narrow matched-peer Arena CPU experiment. Does not add a network station.
+use super::*;
+use std::sync::atomic::AtomicU32;
+
+const ARENA: u32 = 0x07010200;
+const SLOT: usize = 0x5308770;
+const STRIDE: usize = 0x1c8;
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static PREPARING: AtomicBool = AtomicBool::new(false);
+static SETUPS: AtomicU32 = AtomicU32::new(0);
+
+const EXPECTED: [(usize, [u8;16]); 5] = [
+    (0x178e200, [0xfc,0x6f,0xba,0xa9,0xfa,0x67,0x01,0xa9,0xf8,0x5f,0x02,0xa9,0xf6,0x57,0x03,0xa9]),
+    (0x1789230, [0xff,0x03,0x02,0xd1,0xfc,0x6f,0x02,0xa9,0xfa,0x67,0x03,0xa9,0xf8,0x5f,0x04,0xa9]),
+    (0x3adef0, [0x68,0x16,0x40,0xf9,0x88,0x00,0x00,0xb5,0xc9,0x02,0x40,0xf9,0xe8,0x03,0x15,0xaa]),
+    (0x3adf9c, [0x68,0x16,0x40,0xf9,0x88,0x00,0x00,0xb5,0xe9,0x02,0x40,0xf9,0xe8,0x03,0x16,0xaa]),
+    (0x3ae034, [0x68,0x16,0x40,0xf9,0x88,0x00,0x00,0xb5,0xc9,0x02,0x40,0xf9,0xe8,0x03,0x15,0xaa]),
+];
+pub fn signatures_match() -> bool {
+    EXPECTED.iter().all(|(offset, bytes)| (0..16).all(|i| unsafe {
+        core::ptr::read_volatile((base()+offset+i) as *const u8)==bytes[i]
+    }))
+}
+unsafe fn byte(a:usize)->u8 { core::ptr::read_volatile(a as *const u8) }
+unsafe fn put32(a:usize,v:u32) { core::ptr::write_volatile(a as *mut u32,v); }
+unsafe fn put8(a:usize,v:u8) { core::ptr::write_volatile(a as *mut u8,v); }
+fn note(op:u32, slot:u32, values:[u64;8]) {
+    unsafe { let mut e=event(op,slot,CALL.fetch_add(1,Ordering::Relaxed),0); e.values=values; push(e); }
+}
+
+#[skyline::hook(offset=0x178e200)]
+unsafe fn prepare() {
+    if word(base()+0x53050f0)==ARENA {
+        let ordinal=SETUPS.fetch_add(1,Ordering::Relaxed);
+        let mut kinds=[0u64;8];
+        for i in 0..8 { kinds[i]=word(base()+SLOT+i*STRIDE+0x30) as u64; }
+        note(10,ordinal,kinds);
+        let hash=pointer(base()+SLOT+0x40) as u64;
+        // Both humans already assigned, all later slots unused, a resolved character.
+        // No lobby, spectator-only, four-human, Quickplay or Training activation.
+        let valid=kinds[0]==0 && kinds[1]==0 && kinds[2..].iter().all(|v|*v==3)
+            && hash>>56==0xc1 && hash&0xffffffffff!=0;
+        ACTIVE.store(false,Ordering::Relaxed);
+        if valid {
+            let src=base()+SLOT;
+            for slot in 2..4 {
+            let dst=src+slot*STRIDE;
+            // Copy only the inline fighter selection/rule portion, not station,
+            // account, name, controller, or owning pointer records. The native
+            // empty slot's station byte and separate controller record stay intact.
+            for i in 0x28..0x60 { put8(dst+i,byte(src+i)); }
+            put32(dst+0x28,(slot+1) as u32); // native one-based slot index
+            put32(dst+0x30,1); // CPU kind
+            put32(dst+0x34,slot as u32);
+            put8(dst+0x48,(byte(src+0x48)+slot as u8-1)%8);
+            put8(dst+0x49,1); // level 1; native AI (not Training Stop)
+            ACTIVE.store(true,Ordering::Relaxed);
+            note(11,slot as u32,[hash,1,byte(dst+0x48) as u64,byte(dst) as u64,
+                0,0,0,0]);
+            }
+        }
+    }
+    PREPARING.store(true,Ordering::Relaxed);
+    original!()();
+    PREPARING.store(false,Ordering::Relaxed);
+    if word(base()+0x53050f0)==ARENA {
+        let mut kinds=[0u64;8];
+        for i in 0..8 { kinds[i]=byte(base()+0x52c5730+i*0x260+10) as u64; }
+        note(12,0,kinds);
+    }
+}
+
+#[skyline::hook(offset=0x1789230)]
+unsafe fn finalize() {
+    let eligible=PREPARING.load(Ordering::Relaxed) && ACTIVE.load(Ordering::Relaxed)
+        && word(base()+0x53050f0)==ARENA
+        && (2..4).all(|s|byte(base()+0x52c5730+s*0x260+10)==1)
+        && byte(base()+0x52c573a)==0 && byte(base()+0x52c599a)==0
+        && word(base()+0x5314494)==3;
+    original!()();
+    if eligible {
+        for slot in 2..4 {
+        let p=base()+0x52c5730+slot*0x260;
+        let after=byte(p+10);
+        // Arena's mask rejects slots 2/3. Keep the network mask unchanged and
+        // give this local CPU its own fighter index, no controller selector.
+        put8(p+10,1);
+        put32(p+0xc,slot as u32);
+        put32(p+0x10,(slot+1) as u32);
+        put32(p+0x14,slot as u32);
+        put32(p+0x1c,u32::MAX);
+        put32(p+0x24,slot as u32);
+        note(14,slot as u32,[1,after as u64,word(base()+0x5314494) as u64,
+            byte(p+10) as u64,word(p+0xc) as u64,word(p+0x1c) as u64,0,0]);
+        }
+    }
+}
+
+extern "C" {
+    #[link_name="_ZN3app8lua_bind24WorkModule__get_int_implEPNS_26BattleObjectModuleAccessorEi"]
+    fn entry(accessor:usize,id:i32)->i32;
+    #[link_name="_ZN3app8lua_bind30StatusModule__status_kind_implEPNS_26BattleObjectModuleAccessorE"]
+    fn status(accessor:usize)->i32;
+    #[link_name="_ZN3app8lua_bind25PostureModule__pos_x_implEPNS_26BattleObjectModuleAccessorE"]
+    fn x(accessor:usize)->f32;
+    #[link_name="_ZN3app8lua_bind25PostureModule__pos_y_implEPNS_26BattleObjectModuleAccessorE"]
+    fn y(accessor:usize)->f32;
+    #[link_name="_ZN3app8lua_bind25DamageModule__damage_implEPNS_26BattleObjectModuleAccessorEi"]
+    fn damage(accessor:usize,index:i32)->f32;
+    #[link_name="_ZN3app8lua_bind22PostureModule__lr_implEPNS_26BattleObjectModuleAccessorE"]
+    fn lr(accessor:usize)->f32;
+    #[link_name="_ZN3app8lua_bind24MotionModule__frame_implEPNS_26BattleObjectModuleAccessorE"]
+    fn motion(accessor:usize)->f32;
+}
+unsafe fn observe(ctx:&InlineCtx,site:u32) {
+    if !ACTIVE.load(Ordering::Relaxed) || word(base()+0x53050f0)!=ARENA {return;}
+    let object=ctx.registers[19].x() as usize;
+    if object==0 || word(object+8)>>28!=0 {return;}
+    let accessor=pointer(object+0x20);
+    if accessor==0 {return;}
+    let slot=entry(accessor,0x10000000);
+    if !(0..4).contains(&slot) {return;}
+    if site==0 {
+        crate::training::arena::practice_tick(&mut *(accessor as *mut smash::app::BattleObjectModuleAccessor));
+    }
+    let frame=word(base()+0x52c5184);
+    if frame%10!=0 {return;}
+    const INIT:AtomicU32=AtomicU32::new(u32::MAX);
+    static LAST:[AtomicU32;12]=[INIT;12];
+    if LAST[slot as usize*3+site as usize].swap(frame,Ordering::Relaxed)==frame {return;}
+    let mut e=event(20,slot as u32,CALL.fetch_add(1,Ordering::Relaxed),0);
+    e.callback=site;
+    e.values=[word(object+0xc) as u64,status(accessor) as u64,x(accessor).to_bits() as u64,
+        y(accessor).to_bits() as u64,damage(accessor,0).to_bits() as u64,
+        lr(accessor).to_bits() as u64,motion(accessor).to_bits() as u64,word(object+8) as u64];
+    push(e);
+}
+#[skyline::hook(offset=0x3adef0,inline)]
+unsafe fn phase_a(ctx:&mut InlineCtx) {observe(ctx,0);}
+#[skyline::hook(offset=0x3adf9c,inline)]
+unsafe fn phase_b(ctx:&mut InlineCtx) {observe(ctx,1);}
+#[skyline::hook(offset=0x3ae034,inline)]
+unsafe fn phase_c(ctx:&mut InlineCtx) {observe(ctx,2);}
+pub fn install() { crate::training::arena_native_menu::install(); crate::training::arena_pause::install(); crate::training::arena_session::install(); skyline::install_hooks!(prepare,finalize,phase_a,phase_b,phase_c); }
+
+pub fn active()->bool { ACTIVE.load(Ordering::Relaxed) && unsafe {word(base()+0x53050f0)==ARENA} }
