@@ -199,7 +199,7 @@ unsafe fn drive(c:&crate::common::input::Controller,edges:u32,repeat:u32,now:u32
  let mut app=lock_write(&QUICK_MENU_APP);
  // A greyed row doesn't open: its value stays as saved.
  if app.page==AppPage::SUBMENU&&disabled_reason(app.selected_submenu().id).is_some(){
-  if crate::common::button_config::button_mapping(crate::common::ButtonConfig::A,c.style,presses){presses.set_a(false);}
+  if crate::common::button_config::button_mapping(crate::common::consts::ButtonConfig::A,c.style,presses){presses.set_a(false);}
  }
  let target=app.edit_profile();
  let before:std::collections::HashMap<(bool,&'static str),SubMenu<'static>>=all_submenus(&mut app).into_iter().map(|(p,s)|((p,s.id),s.clone())).collect();
@@ -215,7 +215,7 @@ unsafe fn drive(c:&crate::common::input::Controller,edges:u32,repeat:u32,now:u32
 /// P1's console sends its saved shared rows that differ from the defaults, once both consoles are ready.
 fn send_start(state:&Session){
  if START_SENT.swap(true,Ordering::Relaxed){return;}
- let saved=*read(&SAVED);let sender=lock_read(&SENDER);let mut queue=lock_write(&OUTBOX);let mut n=0;
+ let saved=read(&SAVED);let sender=lock_read(&SENDER);let mut queue=lock_write(&OUTBOX);let mut n=0;
  for target in 0..2 {for r in 0..ROW_COUNT {
   let (want,have)=(&saved[target][r],&state.rows[target][r]);if want==have{continue;}
   if ROWS[r].3 {let p=match want.iter().position(|&v|v!=0){Some(t)=>row_packet(target as u8,r,t,want[t]),None=>row_packet(target as u8,r,0,0)};queue.push(&sender,p.cpu,p.field,p.index,p.on);n+=1;}
