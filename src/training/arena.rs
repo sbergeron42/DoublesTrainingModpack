@@ -27,6 +27,7 @@ pub fn begin_match(){
     #[cfg(feature="arena_transition_fixture")]
     transition_fixture::begin();
     super::arena_native_menu::begin();
+    super::arena_ui::forget_panes();
     super::arena_session::begin();
     super::arena_pause::begin();
     super::arena_menu::begin();

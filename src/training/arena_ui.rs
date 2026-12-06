@@ -93,26 +93,49 @@ pub unsafe fn inject(ctx:&mut skyline::hooks::InlineCtx)->bool {
  if let Some(b)=replacement {ctx.registers[21].set_x(b.as_ptr() as u64);for i in [1,23,24]{ctx.registers[i].set_x(b.len() as u64);}}
  true
 }
+/// Named panes the Arena draw code uses, found once per parent pane and checked by name before each use. Searching
+/// the layout tree for each of them every frame held Arena practice at 45 fps (TAIGA-1-US-172). Cleared at match start.
+static FOUND:std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(usize,u64),usize>>>=std::sync::LazyLock::new(Default::default);
+pub fn forget_panes(){if let Ok(mut f)=FOUND.lock(){f.clear();}LAST_TUI.store(u64::MAX,Ordering::Relaxed);}
+fn name_hash(name:&str)->u64{name.bytes().fold(0xcbf29ce484222325u64,|h,b|(h^b as u64).wrapping_mul(0x100000001b3))}
+unsafe fn named(pane:usize,name:&str)->bool{
+ let stored=&(*(pane as *const Pane)).name;let bytes=name.as_bytes();
+ bytes.len()<stored.len()&&bytes.iter().zip(stored.iter()).all(|(a,b)|*a==*b as u8)&&stored[bytes.len()]==0
+}
+unsafe fn find(parent:&Pane,name:&str)->Option<&'static mut Pane>{
+ let key=(parent as *const Pane as usize,name_hash(name));
+ let Ok(mut found)=FOUND.lock() else{return None;};
+ if let Some(&pane)=found.get(&key){
+  if pane==0{return None;}
+  if named(pane,name){return Some(&mut *(pane as *mut Pane));}
+ }
+ let pane=parent.find_pane_by_name_recursive(name).map_or(0,|p|p as *mut Pane as usize);
+ found.insert(key,pane);
+ if pane==0{None}else{Some(&mut *(pane as *mut Pane))}
+}
+static LAST_TUI:AtomicU64=AtomicU64::new(u64::MAX);
 pub unsafe fn draw(root:&Pane){
  super::arena_native_menu::draw(root);
- if let Some(panel)=root.find_pane_by_name_recursive("ArenaTui"){
+ if let Some(panel)=find(root,"ArenaTui"){
   let visible=super::arena_menu::exiting()||(!NATIVE.load(Ordering::Relaxed)&&(super::arena_menu::is_open()||super::arena_menu::paused()));
   panel.set_visible(visible);if !visible{return;}
   let lines=super::arena_menu::lines();
-  for i in 0..20 {if let Some(p)=panel.find_pane_by_name_recursive(&format!("ArenaTuiLine{:02}",i)){p.as_textbox().set_text_string(lines.get(i).map_or("",|s|s.as_str()));}}
+  let paint=lines.iter().fold(name_hash(""),|h,l|h.rotate_left(7)^name_hash(l));
+  if LAST_TUI.swap(paint,Ordering::Relaxed)==paint{return;}
+  for i in 0..20 {if let Some(p)=find(panel,&format!("ArenaTuiLine{:02}",i)){p.as_textbox().set_text_string(lines.get(i).map_or("",|s|s.as_str()));}}
  }
 }
 // Project the shared Arena menu into DTM's original layout. This does not run
 // the local Training menu's mutation/input path or enable its battle controller.
 pub unsafe fn draw_native(root:&Pane){
- let Some(panel)=root.find_pane_by_name_recursive("TrModMenu") else{return;};
+ let Some(panel)=find(root,"TrModMenu") else{return;};
  NATIVE.store(true,Ordering::Relaxed);
  let open=super::arena_menu::is_open();panel.set_visible(open);
  panel.alpha=255;panel.global_alpha=255;
  for name in ["LeftTab","CurrentTab","RightTab","SaveDefaults","ResetDefaults","ClearToggle","TrModDisplay","TrModDisp0","TrModInputLog","TrModSlider"]{
-  if let Some(p)=root.find_pane_by_name_recursive(name){p.set_visible(false);}
+  if let Some(p)=find(root,name){p.set_visible(false);}
  }
- for name in ["menu_L","status_R"]{if let Some(p)=root.find_pane_by_name_recursive(name){p.set_visible(!open);}}
+ for name in ["menu_L","status_R"]{if let Some(p)=find(root,name){p.set_visible(!open);}}
  if !open{return;}
  let lines=super::arena_menu::lines();let (view,profiles)=super::arena_menu::presentation();
  let mut paint=0xcbf29ce484222325u64;
@@ -120,26 +143,26 @@ pub unsafe fn draw_native(root:&Pane){
  if LAST_PAINT.swap(paint,Ordering::Relaxed)==paint{return;}
  let page=(view>>5)&3;let cpu=((view>>7)&1) as usize;let selected=(view&31) as usize;
  let heading=if page==2{String::from("Training Session")}else if page==3{format!("CPU {}: Shield",cpu+1)}else{format!("CPU {}: {}",cpu+1,if page==0{"Mash Triggers"}else{"Mash Action"})};
- if let Some(title)=root.find_pane_by_name_recursive("TrModTitle"){
-  for name in ["set_txt_00","set_txt_01"]{if let Some(p)=title.find_pane_by_name_recursive(name){p.as_textbox().set_text_string(&heading);}}
+ if let Some(title)=find(root,"TrModTitle"){
+  for name in ["set_txt_00","set_txt_01"]{if let Some(p)=find(title,name){p.as_textbox().set_text_string(&heading);}}
  }
- if let Some(p)=root.find_pane_by_name_recursive("FooterTxt"){
+ if let Some(p)=find(root,"FooterTxt"){
   p.as_textbox().set_text_string(&format!("{} | {}",lines.get(1).map_or("",String::as_str),lines.get(2).map_or("",String::as_str)));
  }
  let count=if page==2{2}else if page==3{1}else if page==1{super::arena_wire::ACTION_NAMES.len()}else{17};let mut found=0;
  for row in 0..8{
-  let Some(line)=root.find_pane_by_name_recursive(&format!("TrModMenuButtonRow{}",row)) else{continue;};
+  let Some(line)=find(root,&format!("TrModMenuButtonRow{}",row)) else{continue;};
   line.set_visible(row*4<count);
   for col in 0..4{
-   let i=row*4+col;let Some(button)=line.find_pane_by_name_recursive(&format!("Button{}",col)) else{continue;};
+   let i=row*4+col;let Some(button)=find(line,&format!("Button{}",col)) else{continue;};
    button.set_visible(i<count);if i>=count{continue;}
-   if let Some(text)=button.find_pane_by_name_recursive("TitleTxt"){
+   if let Some(text)=find(button,"TitleTxt"){
     let value=lines.get(i+3).map_or("",String::as_str);
     text.as_textbox().set_text_string(if page==2{value.trim_start_matches('>').trim()}else{value.get(6..).unwrap_or(value)});
     text.as_textbox().set_color(if selected==i{255}else{178},if selected==i{255}else{199},if selected==i{255}else{211},255);
     found+=1;
    }
-   if let Some(bg)=button.find_pane_by_name_recursive("TitleBg"){
+   if let Some(bg)=find(button,"TitleBg"){
     let mat=&mut *bg.as_picture().material;
     let (r,g,b)=if selected==i{(0,28,118)}else{(8,13,17)};
     mat.set_white_res_color(skyline::nn::ui2d::ResColor{r,g,b,a:255});
@@ -147,10 +170,10 @@ pub unsafe fn draw_native(root:&Pane){
    }
    // The original archive stacks its feature icons inside this container.
    // Text and the selection material carry state; don't expose stale icons.
-   for name in ["Icon","ValueTxt"]{if let Some(p)=button.find_pane_by_name_recursive(name){p.set_visible(false);}}
+   for name in ["Icon","ValueTxt"]{if let Some(p)=find(button,name){p.set_visible(false);}}
    let on=page==0&&profiles[cpu].triggers&(1<<i)!=0||page==1&&profiles[cpu].action as usize==i||page==3&&i==0&&profiles[cpu].shield_hold;
-   if let Some(p)=button.find_pane_by_name_recursive("check"){p.set_visible(on);}
-   if on{if let Some(text)=button.find_pane_by_name_recursive("TitleTxt"){
+   if let Some(p)=find(button,"check"){p.set_visible(on);}
+   if on{if let Some(text)=find(button,"TitleTxt"){
     let value=lines.get(i+3).map_or("",String::as_str);text.as_textbox().set_text_string(&format!("[x] {}",value.get(6..).unwrap_or(value)));
    }}
   }

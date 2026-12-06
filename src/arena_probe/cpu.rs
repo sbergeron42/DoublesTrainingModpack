@@ -8,9 +8,9 @@ const STRIDE: usize = 0x1c8;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static PREPARING: AtomicBool = AtomicBool::new(false);
 static SETUPS: AtomicU32 = AtomicU32::new(0);
-/// Arena practice CPUs fill slots 2..CPU_END. One CPU (slot 2) by default: with two, Arena practice ran at 45 fps
-/// on both consoles (TAIGA-1-US-172).
-const CPU_END: usize = 3;
+/// Arena practice CPUs fill slots 2..CPU_END (two CPUs). One CPU did not change the 45 fps of TAIGA-1-US-172: the
+/// cost was the Arena draw code, not the CPUs.
+const CPU_END: usize = 4;
 
 const EXPECTED: [(usize, [u8;16]); 5] = [
     (0x178e200, [0xfc,0x6f,0xba,0xa9,0xfa,0x67,0x01,0xa9,0xf8,0x5f,0x02,0xa9,0xf6,0x57,0x03,0xa9]),

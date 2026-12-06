@@ -42,7 +42,7 @@ unsafe fn w(a:usize)->u32{core::ptr::read_volatile(a as *const u32)}
 unsafe fn b(a:usize)->u8{core::ptr::read_volatile(a as *const u8)}
 unsafe fn put(a:usize,v:u8){core::ptr::write_volatile(a as *mut u8,v)}
 unsafe fn putw(a:usize,v:u32){core::ptr::write_volatile(a as *mut u32,v)}
-pub fn begin(){
+pub fn begin(){forget_stock_panes();LABELLED.store(u64::MAX,Ordering::Relaxed);
  *training_mod_sync::lock_write(&INPUT)=super::arena_wire::MenuButtons::new();
  INPUT_CONTROLLER.store(0,Ordering::Relaxed);INPUT_MASK.store(0,Ordering::Relaxed);
  INPUT_FRAME.store(0,Ordering::Relaxed);INPUT_LAST.store(u32::MAX,Ordering::Relaxed);
@@ -302,19 +302,43 @@ pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
 }
 unsafe fn set_damage(boma:&mut BattleObjectModuleAccessor,entry:usize,value:f32){DamageModule::set_damage_lock(boma,false);DamageModule::heal(boma,-DamageModule::damage(boma,0),0);DamageModule::add_damage(boma,value,0);if entry>=2{DamageModule::set_damage_lock(boma,VALUE[1].load(Ordering::Relaxed)!=0);}}
 pub unsafe fn reset_damage(boma:&mut BattleObjectModuleAccessor,entry:usize){let value=if entry>=2{VALUE[0].load(Ordering::Relaxed)}else if entry==0{VALUE[3].load(Ordering::Relaxed)}else{0};set_damage(boma,entry,value as f32);}
-unsafe fn hide(root:*mut Pane,depth:u32)->u32{
- if root.is_null()||depth>24{return 0;}let name=skyline::from_c_str((*root).name.as_ptr());let mut count=0;
- if name.to_ascii_lowercase().contains("stock"){(*root).set_visible(false);count+=1;}
- let sentinel=&(*root).children_list as *const PaneNode as *mut PaneNode;let mut at=(*root).children_list.next;let mut i=0;
- while !at.is_null()&&at!=sentinel&&i<500 {count+=hide((at as *mut u8).sub(8) as *mut Pane,depth+1);at=(*at).next;i+=1;}count
+/// Whether a pane's name contains "stock" (any case), read in place: no allocation (TAIGA-1-US-172).
+unsafe fn stock_name(pane:*const Pane)->bool{
+ let name=&(*pane).name;let len=name.iter().position(|c|*c==0).unwrap_or(name.len());
+ (0..len.saturating_sub(4)).any(|i|(0..5).all(|j|(name[i+j] as u8).to_ascii_lowercase()==b"stock"[j]))
 }
-pub unsafe fn draw(root:&Pane){let count=hide(root as *const Pane as *mut Pane,0);if count>0&&!STOCK.swap(true,Ordering::Relaxed){crate::arena_probe::record(86,0,[count as u64,0,0,0,0,0,0,0]);}}
+unsafe fn collect(root:*mut Pane,depth:u32,out:&mut Vec<usize>){
+ if root.is_null()||depth>24{return;}
+ if stock_name(root){out.push(root as usize);}
+ let sentinel=&(*root).children_list as *const PaneNode as *mut PaneNode;let mut at=(*root).children_list.next;let mut i=0;
+ while !at.is_null()&&at!=sentinel&&i<500 {collect((at as *mut u8).sub(8) as *mut Pane,depth+1,out);at=(*at).next;i+=1;}
+}
+/// The match HUD's stock panes, found once per HUD layout. Walking the whole HUD every frame (with two String
+/// allocations per pane) cost most of a frame and held Arena practice at 45 fps (TAIGA-1-US-172).
+static STOCK_PANES:std::sync::Mutex<(usize,Vec<usize>)>=std::sync::Mutex::new((0,Vec::new()));
+pub fn forget_stock_panes(){if let Ok(mut s)=STOCK_PANES.lock(){*s=(0,Vec::new());}}
+pub unsafe fn draw(root:&Pane){
+ let key=root as *const Pane as usize;let Ok(mut cached)=STOCK_PANES.lock() else{return;};
+ // A cached pane that no longer carries a stock name means the layout was rebuilt: find them again.
+ if cached.0!=key||cached.1.iter().any(|p|!stock_name(*p as *const Pane)){
+  let mut panes=Vec::new();collect(root as *const Pane as *mut Pane,0,&mut panes);*cached=(key,panes);
+ }
+ for p in &cached.1{(*(*p as *mut Pane)).set_visible(false);}
+ let count=cached.1.len() as u32;
+ if count>0&&!STOCK.swap(true,Ordering::Relaxed){crate::arena_probe::record(86,0,[count as u64,0,0,0,0,0,0,0]);}
+}
 unsafe fn label(menu:usize,offset:usize,text:&str){let handle=p(menu+offset);if handle!=0{let pane=p(handle+0x10);if pane!=0{(*(pane as *mut TextBox)).set_text_string(text);}}}
+/// The menu and help row last labelled: text is set again only when either changes (TAIGA-1-US-172).
+static LABELLED:core::sync::atomic::AtomicU64=core::sync::atomic::AtomicU64::new(u64::MAX);
 pub unsafe fn draw_training(){
  if !super::arena::active(){return;}let menu=MENU.load(Ordering::Relaxed);if menu==0{return;}
- label(menu,0x3b0,"2 (fixed)");
  let pending=DRAFT.iter().any(|d|d.load(Ordering::Relaxed)!=u32::MAX);
  let row=w(menu+0x7f0);
+ // Also every 30 frames, in case the native menu rewrote one of these labels itself.
+ let refresh=(crate::arena_probe::sim()/30) as u64;
+ let key=(menu as u64)<<20^(row as u64)<<12^(pending as u64)<<11^(refresh&0x7ff);
+ if LABELLED.swap(key,Ordering::Relaxed)==key{return;}
+ label(menu,0x3b0,"2 (fixed)");
  let help=if pending{"Sending shared edit... Gameplay updates on resume."}else{match row{1=>"Both CPUs: shared damage, applied on resume.",2=>"Both CPUs: shared fixed damage, applied on resume.",3=>"Two CPUs are available to both players.",4=>"Shared CPU behavior (Control unavailable). B+Up: mash options.",5=>"Items: L/R category, D-pad select, A create, B back. Native limits apply.",12=>"Shared P1 damage (first human). Applied on resume.",13=>"Quit Training for both players and return to the Arena.",6=>"Other Settings: P1 damage is supported.",_=>"Not yet available online. + Resume | B+Up CPU menu"}};
  // Text references have their pane handle at +8; numeric references above
  // already name that handle. Do not mistake the reference vtable for a pane.
