@@ -47,9 +47,11 @@ fn graft(data:&[u8])->Option<Vec<u8>> {
 }
 static CACHE:OnceLock<Option<Vec<u8>>>=OnceLock::new();
 
-/// The countdown's number panes in the start layout (TAIGA-1-US-169): 3, 2 and 1 (count_03..count_01, three pictures each) and
-/// the five-second count's 5 to 1 (count_15..count_11). GO is another pane (go_*): it stays.
-const COUNTDOWN_PANES: [&str; 8] = ["count_03", "count_02", "count_01", "count_15", "count_14", "count_13", "count_12", "count_11"];
+/// The start layout's panes hidden in Arena practice (TAIGA-1-US-169): the countdown's 3, 2 and 1 (count_03..count_01, three
+/// pictures each), the five-second count's 5 to 1 (count_15..count_11), and the "Ready" banner and "GO!" (ready, go). With the
+/// entrance state skipped (`arena_probe::training_init`) the match is already live under them: the user asked for no GO.
+const COUNTDOWN_PANES: [&str; 10] =
+    ["count_03", "count_02", "count_01", "count_15", "count_14", "count_13", "count_12", "count_11", "ready", "go"];
 
 /// Whether a drawn layout is the battle start/end layout with the countdown: `info_center` with its region suffix, as the game
 /// names it from its file (`blyt/info_center+us_en.bflyt`). Not `info_center_txt`.
