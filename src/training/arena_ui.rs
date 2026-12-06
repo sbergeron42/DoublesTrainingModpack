@@ -87,6 +87,43 @@ pub unsafe fn hide_countdown(root: &Pane, layout_name: &str) {
     }
 }
 
+static STAGE_SCREEN_SEEN: AtomicBool = AtomicBool::new(false);
+/// The sim frames from the quick start in which Pokémon Stadium's big screen is kept blank: the game still plays its "Ready" and
+/// "GO!" there (seen on both consoles with eb05bea, 2026-12-06: Ready from the match's first frame, GO! about 1.3 s in). 300 is
+/// five seconds, past both.
+const STAGE_SCREEN_QUIET_SIMS: u32 = 300;
+
+/// Pokémon Stadium (1 and 2) draws the start's Ready and GO! on its big screen through `info_aurora_pokesta`, apart from the HUD's
+/// `info_center` (TAIGA-1-US-169: the user saw a GO! with the HUD's hidden). In a quick-start match its text panes (the centre
+/// text, the info lines and the text parts) are hidden for the first `STAGE_SCREEN_QUIET_SIMS` frames; the screen's picture and
+/// anything it shows later stay. Operation 126 records the first such draw of a match: panes hidden and the sim frame.
+pub unsafe fn hide_stage_screen_start(root: &Pane, layout_name: &str) {
+    if layout_name != "info_aurora_pokesta" || !crate::arena_probe::quick_start() {
+        return;
+    }
+    let sim = crate::arena_probe::sim();
+    if sim >= STAGE_SCREEN_QUIET_SIMS {
+        return;
+    }
+    let mut hidden = 0u64;
+    let mut hide = |name: &str| {
+        if let Some(p) = find(root, name) {
+            p.set_visible(false);
+            hidden += 1;
+        }
+    };
+    hide("set_txt_00");
+    for i in 0..5 {
+        hide(&format!("set_txt_info_{:02}", i));
+    }
+    for i in 1..=40 {
+        hide(&format!("set_part_{:02}", i));
+    }
+    if !STAGE_SCREEN_SEEN.swap(true, Ordering::Relaxed) {
+        crate::arena_probe::record(126, 0, [hidden, sim as u64, 0, 0, 0, 0, 0, 0]);
+    }
+}
+
 pub unsafe fn inject(ctx:&mut skyline::hooks::InlineCtx)->bool {
  if !crate::arena_probe::arena_active(){return false;}
  let data=std::slice::from_raw_parts(ctx.registers[21].x() as *const u8,ctx.registers[1].x() as usize);
@@ -102,7 +139,7 @@ pub unsafe fn inject(ctx:&mut skyline::hooks::InlineCtx)->bool {
 /// Named panes the Arena draw code uses, found once per parent pane and checked by name before each use. Searching
 /// the layout tree for each of them every frame held Arena practice at 45 fps (TAIGA-1-US-172). Cleared at match start.
 static FOUND:std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(usize,u64),usize>>>=std::sync::LazyLock::new(Default::default);
-pub fn forget_panes(){if let Ok(mut f)=FOUND.lock(){f.clear();}LAST_TUI.store(u64::MAX,Ordering::Relaxed);COUNTDOWN_SEEN.store(false,Ordering::Relaxed);}
+pub fn forget_panes(){if let Ok(mut f)=FOUND.lock(){f.clear();}LAST_TUI.store(u64::MAX,Ordering::Relaxed);COUNTDOWN_SEEN.store(false,Ordering::Relaxed);STAGE_SCREEN_SEEN.store(false,Ordering::Relaxed);}
 fn name_hash(name:&str)->u64{name.bytes().fold(0xcbf29ce484222325u64,|h,b|(h^b as u64).wrapping_mul(0x100000001b3))}
 unsafe fn named(pane:usize,name:&str)->bool{
  let stored=&(*(pane as *const Pane)).name;let bytes=name.as_bytes();

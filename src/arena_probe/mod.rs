@@ -251,4 +251,6 @@ pub fn sim() -> u32 { unsafe {word(base()+0x52c5184)} }
 /// markers and the native menu. 180 cleared the vanilla entrances and READY/GO, and fighter input waited for it. With the
 /// quick start (TAIGA-1-US-169: the entrance state ends at sim 3, ready-go right after) it's 10, so players can move at
 /// once. Decided from this match's rules, the same on both consoles.
+/// This match took the quick start (TAIGA-1-US-169).
+pub fn quick_start() -> bool { training_init::quick_start() }
 pub fn practice_start_sim() -> u32 { if training_init::quick_start() {10} else {180} }

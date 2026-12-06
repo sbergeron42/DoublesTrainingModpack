@@ -71,6 +71,9 @@ pub unsafe fn dtm_handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u
     if crate::arena_probe::arena_active() && super::arena_ui::is_countdown_layout(layout_name) {
         super::arena_ui::hide_countdown(root_pane, layout_name);
     }
+    if crate::arena_probe::arena_active() {
+        super::arena_ui::hide_stage_screen_start(root_pane, layout_name);
+    }
     if layout_name == "main_menu" {
         // Out of Training: drop what its character select left set (TAIGA-1-US-47).
         crate::training::doubles::on_main_menu();
