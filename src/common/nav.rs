@@ -12,11 +12,13 @@
 //!   layouts [max_age_ms]               the layouts drawn in the last max_age_ms (default 250)
 //!   panes <layout> <prefix>[,<prefix>] every pane of that layout whose name starts with a prefix ("*" = all)
 //!   text <layout> <pane>               a text pane's string (the caller knows from the layout file it is a txt1 pane)
-//! One long-lived thread serves it (Smash aborts at about the 60th thread created in a boot). The draw hook never blocks
+//! One long-lived thread serves it (Smash aborts at about the 60th thread created in a boot): non-blocking sockets, up to
+//! MAX_CLIENTS at once, and a loopback self-check that binds the port again if the listener stops handing over
+//! connections (see poll_until_broken). Rare events go to EVENTS_FILE. The draw hook never blocks
 //! on it: it takes a pending request only with try_lock, and answers it the next time that layout draws.
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -130,16 +132,20 @@ fn serve() {
         std::thread::sleep(Duration::from_millis(500));
     }
     crate::logging::info!("nav: sockets up after {} ms", waited * 500);
-    let mut binds = 0u32;
+    // Clients outlive a rebind: only the listener is replaced.
+    let mut conns: Vec<Conn> = Vec::new();
     loop {
         let listener = bind();
-        binds += 1;
-        BINDS.store(binds as u64, Ordering::Relaxed);
-        crate::logging::info!("nav: listening on {NAV_PORT} (bind {binds})");
-        accept_until_broken(&listener);
-        // Drop the listener (closes it) and bind again. Seen on Switch 1 (2026-12-05/06): after Create Arena's name
-        // keyboard hands off to the password pad, 6973 still took connections but reset every request until Smash
-        // was relaunched; the old serve() kept the one listener forever.
+        let n = BINDS.fetch_add(1, Ordering::Relaxed) + 1;
+        event(&format!("listening on {NAV_PORT} (bind {n})"));
+        let why = if listener.set_nonblocking(true).is_ok() {
+            NONBLOCKING.store(true, Ordering::Relaxed);
+            poll_until_broken(&listener, &mut conns)
+        } else {
+            NONBLOCKING.store(false, Ordering::Relaxed);
+            accept_until_broken(&listener)
+        };
+        event(&format!("binding {NAV_PORT} again: {why}"));
         drop(listener);
         std::thread::sleep(Duration::from_millis(500));
         while !sockets_up() {
@@ -153,47 +159,264 @@ fn bind() -> TcpListener {
         match TcpListener::bind(("0.0.0.0", NAV_PORT)) {
             Ok(l) => return l,
             Err(e) => {
-                crate::logging::info!("nav: bind {NAV_PORT}: {e}; retrying");
+                event(&format!("bind {NAV_PORT}: {e}; retrying"));
                 std::thread::sleep(Duration::from_secs(2));
             }
         }
     }
 }
 
-/// Failures in a row (an accept error, or a client whose connection failed before it got any answer) after which the
-/// listener counts as broken and is bound again.
-const BROKEN_AFTER: u32 = 3;
+/// Rare service events (binds, rebinds and why), appended to an SD file with the boot time in ms, so a dead service can
+/// be explained after the fact. Not per connection: println! (the logger) on every accept was one more call that could
+/// block the only serving thread.
+const EVENTS_FILE: &str = "sd:/ultimate/TrainingModpack/nav_events.log";
 
-/// Serves clients one at a time until the listener looks broken.
-fn accept_until_broken(listener: &TcpListener) {
-    let mut failures = 0u32;
+fn event(what: &str) {
+    let truncate = std::fs::metadata(EVENTS_FILE).map(|m| m.len() > 64 * 1024).unwrap_or(false);
+    let file = std::fs::OpenOptions::new().create(true).append(!truncate).write(true).truncate(truncate).open(EVENTS_FILE);
+    if let Ok(mut f) = file {
+        let _ = writeln!(f, "{} {}", now_ms(), what);
+    }
+}
+
+/// Failures in a row after which the listener counts as broken and is bound again: accept errors, or (blocking
+/// fallback only) clients whose connection failed before any answer.
+const BROKEN_AFTER: u32 = 3;
+/// At most this many clients at once; a new one past it closes the one idle longest.
+const MAX_CLIENTS: usize = 8;
+/// A client that sends nothing for this long, with nothing left to send it, is closed: a connection that died without
+/// a FIN (an applet switch can do that) must not hold a socket forever.
+const CLIENT_IDLE: Duration = Duration::from_secs(300);
+/// Self-check: every SELF_CHECK_EVERY the service connects to itself on 127.0.0.1; the listener must hand that
+/// connection to accept() within SELF_CHECK_WAIT. SELF_CHECK_FAILS misses in a row = broken listener.
+const SELF_CHECK_EVERY: Duration = Duration::from_secs(3);
+const SELF_CHECK_WAIT: Duration = Duration::from_millis(1500);
+const SELF_CHECK_FAILS: u32 = 2;
+
+static NONBLOCKING: AtomicBool = AtomicBool::new(false);
+static ACCEPTS: AtomicU64 = AtomicU64::new(0);
+static CLIENTS: AtomicU64 = AtomicU64::new(0);
+static IDLE_CLOSED: AtomicU64 = AtomicU64::new(0);
+static SELF_OK: AtomicU64 = AtomicU64::new(0);
+static SELF_MISSED: AtomicU64 = AtomicU64::new(0);
+/// 0 = not tried yet, 1 = on, 2 = off (loopback connect unsupported here).
+static SELF_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+struct Conn {
+    stream: TcpStream,
+    pending: Vec<u8>,
+    out: Vec<u8>,
+    sent: usize,
+    last: Instant,
+}
+
+/// The self-check's own connection, held (not dropped, which would close it) until accept() hands over the other end.
+struct Probe {
+    #[allow(dead_code)]
+    stream: TcpStream,
+    local: Option<SocketAddr>,
+    since: Instant,
+}
+
+/// One thread, nothing blocking: the listener and every client are non-blocking and polled every few ms. Before
+/// (2026-12-06, Switch 1, 1 run in 4 of arena_lab's host route) the thread served one client at a time with blocking
+/// accept() and read(): a connection that went silent at the keyboard hand-off kept it in read() for good, new
+/// connections queued unaccepted, and 6973 reset every request until relaunch with no accept error to react to.
+fn poll_until_broken(listener: &TcpListener, conns: &mut Vec<Conn>) -> String {
+    let mut accept_errors = 0u32;
+    let mut probe: Option<Probe> = None;
+    let mut misses = 0u32;
+    let mut last_check = Instant::now();
     loop {
-        match listener.accept() {
-            Ok((stream, peer)) => {
-                crate::logging::info!("nav: client {peer}");
-                // One client at a time; a dropped connection just ends here.
-                let mut answered = 0u64;
-                match client(&stream, &mut answered) {
-                    Ok(()) => failures = 0,
-                    Err(e) => {
-                        crate::logging::info!("nav: client {peer} ended after {answered} answers: {e}");
-                        if answered > 0 {
-                            failures = 0;
-                        } else {
-                            failures += 1;
+        let mut busy = false;
+        loop {
+            match listener.accept() {
+                Ok((stream, peer)) => {
+                    accept_errors = 0;
+                    ACCEPTS.fetch_add(1, Ordering::Relaxed);
+                    if let Some(p) = &probe {
+                        let mine = match p.local {
+                            Some(local) => local == peer,
+                            None => peer.ip().is_loopback(),
+                        };
+                        if mine {
+                            probe = None;
+                            misses = 0;
+                            SELF_OK.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                    }
+                    if stream.set_nonblocking(true).is_err() {
+                        continue;
+                    }
+                    let _ = stream.set_nodelay(true);
+                    if conns.len() >= MAX_CLIENTS {
+                        if let Some(i) = (0..conns.len()).min_by_key(|&i| conns[i].last) {
+                            conns.remove(i);
+                        }
+                    }
+                    conns.push(Conn { stream, pending: Vec::with_capacity(1024), out: Vec::new(), sent: 0, last: Instant::now() });
+                    busy = true;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => {
+                    accept_errors += 1;
+                    if accept_errors >= BROKEN_AFTER {
+                        return format!("{accept_errors} accept errors in a row ({e})");
+                    }
+                    break;
+                }
+            }
+        }
+        conns.retain_mut(|c| service(c, &mut busy));
+        CLIENTS.store(conns.len() as u64, Ordering::Relaxed);
+
+        // Self-check.
+        if let Some(p) = &probe {
+            if p.since.elapsed() >= SELF_CHECK_WAIT {
+                probe = None;
+                misses += 1;
+                SELF_MISSED.fetch_add(1, Ordering::Relaxed);
+                if misses >= SELF_CHECK_FAILS {
+                    return format!("self-check: {misses} loopback connections in a row never reached accept()");
+                }
+            }
+        } else if SELF_STATE.load(Ordering::Relaxed) != 2 && last_check.elapsed() >= SELF_CHECK_EVERY {
+            last_check = Instant::now();
+            let addr = SocketAddr::from(([127, 0, 0, 1], NAV_PORT));
+            match TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+                Ok(stream) => {
+                    SELF_STATE.store(1, Ordering::Relaxed);
+                    let local = stream.local_addr().ok();
+                    probe = Some(Probe { stream, local, since: Instant::now() });
+                }
+                Err(e) => {
+                    use std::io::ErrorKind::*;
+                    match e.kind() {
+                        // Refused or unanswered on loopback: nothing is listening any more.
+                        TimedOut | WouldBlock | ConnectionRefused | ConnectionReset | ConnectionAborted
+                            if SELF_STATE.load(Ordering::Relaxed) == 1 =>
+                        {
+                            misses += 1;
+                            SELF_MISSED.fetch_add(1, Ordering::Relaxed);
+                            if misses >= SELF_CHECK_FAILS {
+                                return format!("self-check: loopback connect failed {misses} times in a row ({e})");
+                            }
+                        }
+                        _ => {
+                            // Never worked: this std or network stack can't do it. Run without the check.
+                            if SELF_STATE.load(Ordering::Relaxed) == 0 {
+                                SELF_STATE.store(2, Ordering::Relaxed);
+                                event(&format!("self-check off: loopback connect failed: {e} ({:?})", e.kind()));
+                            }
                         }
                     }
                 }
             }
-            Err(e) => {
-                crate::logging::info!("nav: accept: {e}");
+        }
+        if !busy {
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    }
+}
+
+/// Reads what has arrived, answers complete lines, sends what it can. False = close this client.
+fn service(c: &mut Conn, busy: &mut bool) -> bool {
+    let mut stream = &c.stream;
+    let mut chunk = [0u8; 2048];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => return false,
+            Ok(n) if n <= chunk.len() => {
+                c.pending.extend_from_slice(&chunk[..n]);
+                c.last = Instant::now();
+                *busy = true;
+                if c.pending.len() > 64 * 1024 {
+                    break;
+                }
+            }
+            Ok(_) => return false,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    // Answer a line only once the previous answer is sent, so a client that pipelines gets its answers in order and a
+    // slow reader can't grow the buffer without bound.
+    while c.sent >= c.out.len() {
+        let Some(end) = c.pending.iter().position(|&b| b == b'\n') else {
+            if c.pending.len() > 4096 {
+                c.pending.clear(); // no line that long is valid
+            }
+            break;
+        };
+        let line: Vec<u8> = c.pending.drain(..=end).collect();
+        let text = String::from_utf8_lossy(&line);
+        c.out.clear();
+        c.sent = 0;
+        c.out.extend_from_slice(handle(text.trim()).as_bytes());
+        c.out.push(b'\n');
+        *busy = true;
+        flush(c);
+        if c.sent < c.out.len() {
+            break;
+        }
+    }
+    if c.sent < c.out.len() {
+        if !flush(c) {
+            return false;
+        }
+        *busy = true;
+    } else if c.last.elapsed() >= CLIENT_IDLE {
+        IDLE_CLOSED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    true
+}
+
+/// Sends as much of the answer as the socket takes now. False = the connection failed.
+fn flush(c: &mut Conn) -> bool {
+    let mut stream = &c.stream;
+    while c.sent < c.out.len() {
+        match stream.write(&c.out[c.sent..]) {
+            Ok(0) => return false,
+            Ok(n) => {
+                c.sent += n;
+                c.last = Instant::now();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    if c.sent >= c.out.len() {
+        c.out.clear();
+        c.sent = 0;
+    }
+    true
+}
+
+/// Blocking fallback, if this std can't make the listener non-blocking: one client at a time, as before.
+fn accept_until_broken(listener: &TcpListener) -> String {
+    let mut failures = 0u32;
+    loop {
+        match listener.accept() {
+            Ok((stream, _peer)) => {
+                ACCEPTS.fetch_add(1, Ordering::Relaxed);
+                let mut answered = 0u64;
+                match client(&stream, &mut answered) {
+                    Ok(()) => failures = 0,
+                    Err(_) if answered > 0 => failures = 0,
+                    Err(_) => failures += 1,
+                }
+            }
+            Err(_) => {
                 failures += 1;
                 std::thread::sleep(Duration::from_millis(200));
             }
         }
         if failures >= BROKEN_AFTER {
-            crate::logging::info!("nav: {failures} failures in a row; binding {NAV_PORT} again");
-            return;
+            return format!("{failures} failures in a row (blocking fallback)");
         }
     }
 }
@@ -236,7 +459,11 @@ fn handle(line: &str) -> String {
     match words.next() {
         Some("ping") => serde_json::json!({
             "ok": true, "stamp": crate::common::build_stamp::DTM_BUILD_STAMP, "ms": now_ms(),
-            "draws": DRAWS.load(Ordering::Relaxed), "binds": BINDS.load(Ordering::Relaxed)
+            "draws": DRAWS.load(Ordering::Relaxed), "binds": BINDS.load(Ordering::Relaxed),
+            "nonblocking": NONBLOCKING.load(Ordering::Relaxed), "accepts": ACCEPTS.load(Ordering::Relaxed),
+            "clients": CLIENTS.load(Ordering::Relaxed), "idle_closed": IDLE_CLOSED.load(Ordering::Relaxed),
+            "self_check": (["untried", "on", "off"][SELF_STATE.load(Ordering::Relaxed).min(2) as usize]),
+            "self_ok": SELF_OK.load(Ordering::Relaxed), "self_missed": SELF_MISSED.load(Ordering::Relaxed)
         })
         .to_string(),
         // TAIGA-1-US-47: what Training left set, and the game's battle setting (read only).
