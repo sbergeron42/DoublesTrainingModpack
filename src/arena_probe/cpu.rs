@@ -60,9 +60,11 @@ unsafe fn prepare() {
         let format=room_format();
         let humans=kinds[0]==0 && kinds[1]==0 && kinds[2..].iter().all(|v|*v==3)
             && hash>>56==0xc1 && hash&0xffffffffff!=0;
-        // Two humans in a Team Battle Arena: the CPUs make it the 2v2 the format expects.
-        let valid=humans && format==Some(TEAM_BATTLE);
-        note(15,ordinal,[format.map_or(u64::MAX,|f|f as u64),humans as u64,valid as u64,0,0,0,0,0]);
+        // Two humans in a Team Battle Arena: the CPUs make it the 2v2 the format expects. Both consoles must run the
+        // mod (TAIGA-1-US-177): the handshake's answer as latched by this match's rules setup (training_init).
+        let peer=super::handshake::latched();
+        let valid=humans && format==Some(TEAM_BATTLE) && peer;
+        note(15,ordinal,[format.map_or(u64::MAX,|f|f as u64),humans as u64,valid as u64,peer as u64,0,0,0,0]);
         ACTIVE.store(false,Ordering::Relaxed);
         if valid {
             let src=base()+SLOT;
