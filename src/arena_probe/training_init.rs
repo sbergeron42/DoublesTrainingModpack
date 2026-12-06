@@ -32,7 +32,10 @@ unsafe fn init_rules(config:usize) {
     let valid=word(slots+0x30)==0 && word(slots+0x1c8+0x30)==0
         && (2..8).all(|i|word(slots+i*0x1c8+0x30)==3)
         && pointer(slots+0x40)>>56==0xc1;
-    if !valid {return;}
+    // Same gate as the CPUs (cpu::prepare): practice rules only in a Team Battle Arena (TAIGA-1-US-175).
+    let format=super::cpu::room_format();
+    record(48,0,[format.map_or(u64::MAX,|f|f as u64),valid as u64,0,0,0,0,0,0]);
+    if !valid || format!=Some(super::cpu::TEAM_BATTLE) {return;}
     let r=base()+0x52c51b0;
     if byte(r)!=0x14 {record(49,0,[byte(r) as u64,0,0,0,0,0,0,0]);return;}
     let round=ROUND.fetch_add(1,Ordering::Relaxed)+1;

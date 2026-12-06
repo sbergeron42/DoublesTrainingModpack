@@ -11,6 +11,22 @@ static SETUPS: AtomicU32 = AtomicU32::new(0);
 /// Arena practice CPUs fill slots 2..CPU_END (two CPUs). One CPU did not change the 45 fps of TAIGA-1-US-172: the
 /// cost was the Arena draw code, not the CPUs.
 const CPU_END: usize = 4;
+/// Arena practice runs only in a Team Battle Arena (TAIGA-1-US-175). The room's Format byte is the same on host and
+/// guest before match setup (agent repo knowledge/arena-room-settings.md): 1 = 4-Player Smash, 2 = 3-Player Smash,
+/// 3 = 1-on-1, 4 = Team Battle. Every other Arena, and Team Battle with three or four humans, stays vanilla.
+pub(super) const TEAM_BATTLE: u8 = 4;
+const ROOM_HOLDER: usize = 0x52c4c58;
+const ROOM_FORMAT: usize = 0x9dc7;
+/// The current Arena room's Format, read from *(*(*(main + 0x52c4c58) + 8) + 0x88) + 0x9dc7; None without a room.
+pub(super) unsafe fn room_format() -> Option<u8> {
+    let holder = pointer(base()+ROOM_HOLDER);
+    if holder==0 {return None;}
+    let manager = pointer(holder+8);
+    if manager==0 {return None;}
+    let room = pointer(manager+0x88);
+    if room==0 {return None;}
+    Some(byte(room+ROOM_FORMAT))
+}
 
 const EXPECTED: [(usize, [u8;16]); 5] = [
     (0x178e200, [0xfc,0x6f,0xba,0xa9,0xfa,0x67,0x01,0xa9,0xf8,0x5f,0x02,0xa9,0xf6,0x57,0x03,0xa9]),
@@ -41,8 +57,12 @@ unsafe fn prepare() {
         let hash=pointer(base()+SLOT+0x40) as u64;
         // Both humans already assigned, all later slots unused, a resolved character.
         // No lobby, spectator-only, four-human, Quickplay or Training activation.
-        let valid=kinds[0]==0 && kinds[1]==0 && kinds[2..].iter().all(|v|*v==3)
+        let format=room_format();
+        let humans=kinds[0]==0 && kinds[1]==0 && kinds[2..].iter().all(|v|*v==3)
             && hash>>56==0xc1 && hash&0xffffffffff!=0;
+        // Two humans in a Team Battle Arena: the CPUs make it the 2v2 the format expects.
+        let valid=humans && format==Some(TEAM_BATTLE);
+        note(15,ordinal,[format.map_or(u64::MAX,|f|f as u64),humans as u64,valid as u64,0,0,0,0,0]);
         ACTIVE.store(false,Ordering::Relaxed);
         if valid {
             let src=base()+SLOT;
