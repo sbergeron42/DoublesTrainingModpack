@@ -8,15 +8,17 @@
 //!   (`set_hand_NN`) are panes, so the PC steers a hand onto a tile from exact positions and checks each step.
 //!
 //! The PC asks over TCP (port NAV_PORT), one line per request, one JSON line per answer:
-//!   ping                               {"ok":true,"stamp":...}
+//!   ping                               {"ok":true,"stamp":...,"binds":n} (binds > 1: the listener was bound again)
 //!   layouts [max_age_ms]               the layouts drawn in the last max_age_ms (default 250)
 //!   panes <layout> <prefix>[,<prefix>] every pane of that layout whose name starts with a prefix ("*" = all)
 //!   text <layout> <pane>               a text pane's string (the caller knows from the layout file it is a txt1 pane)
-//! One long-lived thread serves it (Smash aborts at about the 60th thread created in a boot). The draw hook never blocks
+//! One long-lived thread serves it (Smash aborts at about the 60th thread created in a boot): non-blocking sockets, up to
+//! MAX_CLIENTS at once, and a loopback self-check that binds the port again if the listener stops handing over
+//! connections (see poll_until_broken). Rare events go to EVENTS_FILE. The draw hook never blocks
 //! on it: it takes a pending request only with try_lock, and answers it the next time that layout draws.
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -34,6 +36,8 @@ static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 static DRAWN: LazyLock<Mutex<HashMap<String, (u64, u64)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static DRAWS: AtomicU64 = AtomicU64::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// Listener binds since boot (ping's `binds`): more than 1 means the listener broke and was bound again.
+static BINDS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Serialize, Clone)]
 pub struct PaneInfo {
@@ -104,6 +108,61 @@ extern "C" {
     // runtime/nnnet_c4a.inc records and checks).
     fn nnsocketGetLastErrno() -> i32;
     fn nnsocketSetLastErrno(errno: i32);
+    // Closing: Skyline's std drops a socket with libc::close, which doesn't close an nn::socket descriptor (libc-nnsdk
+    // binds no nnsocketClose). Every connection the service accepted stayed open: after enough of them (arena_nav made
+    // one per poll) the game's sockets ran out and 6973 reset every request; a dropped listener kept the port
+    // (bind: os error 98, 2026-12-06).
+    fn nnsocketClose(fd: i32) -> i32;
+    fn nnsocketShutdown(fd: i32, how: i32) -> i32;
+}
+
+/// A std socket closed with the SDK's own close when dropped (see nnsocketClose above). std's TcpStream and TcpListener
+/// are just the descriptor (an i32) on this target and expose no AsRawFd, so it is read from their bytes; if their size
+/// ever differs, std's drop runs as before.
+struct Sock<T>(core::mem::ManuallyDrop<T>);
+
+const SHUT_RDWR: i32 = 2;
+
+fn sdk_close_works<T>() -> bool {
+    core::mem::size_of::<T>() == 4
+}
+
+impl<T> Sock<T> {
+    fn new(inner: T) -> Self {
+        Sock(core::mem::ManuallyDrop::new(inner))
+    }
+    fn fd(&self) -> Option<i32> {
+        sdk_close_works::<T>().then(|| unsafe { core::ptr::read(&*self.0 as *const T as *const i32) })
+    }
+}
+
+impl<T> core::ops::Deref for Sock<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> Drop for Sock<T> {
+    fn drop(&mut self) {
+        match self.fd() {
+            Some(fd) => unsafe {
+                nnsocketShutdown(fd, SHUT_RDWR);
+                nnsocketClose(fd);
+                // The std object is not dropped: its libc::close would act on a number that may be reused by now.
+            },
+            None => unsafe { core::mem::ManuallyDrop::drop(&mut self.0) },
+        }
+    }
+}
+
+/// EAGAIN is "unknown error (os error 11)" in this std: its decode_error_kind maps every errno to Other.
+fn would_block(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::WouldBlock || e.raw_os_error() == Some(11)
+}
+
+fn interrupted(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::Interrupted || e.raw_os_error() == Some(4)
 }
 
 /// Whether the game has initialized sockets: errno set to 0 reads back as 0 only once nn::socket is up. A socket call
@@ -128,29 +187,304 @@ fn serve() {
         std::thread::sleep(Duration::from_millis(500));
     }
     crate::logging::info!("nav: sockets up after {} ms", waited * 500);
-    let listener = loop {
+    // Clients outlive a rebind: only the listener is replaced.
+    let mut conns: Vec<Conn> = Vec::new();
+    loop {
+        let listener = Sock::new(bind());
+        let n = BINDS.fetch_add(1, Ordering::Relaxed) + 1;
+        event(&format!("listening on {NAV_PORT} (bind {n})"));
+        let why = if listener.set_nonblocking(true).is_ok() {
+            NONBLOCKING.store(true, Ordering::Relaxed);
+            poll_until_broken(&listener, &mut conns)
+        } else {
+            NONBLOCKING.store(false, Ordering::Relaxed);
+            accept_until_broken(&listener)
+        };
+        // Closed with the SDK's close (Sock), so the port is free to bind again.
+        event(&format!("binding {NAV_PORT} again: {why}"));
+        drop(listener);
+        std::thread::sleep(Duration::from_millis(500));
+        while !sockets_up() {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
+fn bind() -> TcpListener {
+    loop {
         match TcpListener::bind(("0.0.0.0", NAV_PORT)) {
-            Ok(l) => break l,
+            Ok(l) => return l,
             Err(e) => {
-                crate::logging::info!("nav: bind {NAV_PORT}: {e}; retrying");
+                event(&format!("bind {NAV_PORT}: {e}; retrying"));
                 std::thread::sleep(Duration::from_secs(2));
             }
         }
-    };
-    crate::logging::info!("nav: listening on {NAV_PORT}");
+    }
+}
+
+/// Rare service events (binds, rebinds and why), appended to an SD file with the boot time in ms, so a dead service can
+/// be explained after the fact. Not per connection: println! (the logger) on every accept was one more call that could
+/// block the only serving thread.
+const EVENTS_FILE: &str = "sd:/ultimate/TrainingModpack/nav_events.log";
+
+fn event(what: &str) {
+    let truncate = std::fs::metadata(EVENTS_FILE).map(|m| m.len() > 64 * 1024).unwrap_or(false);
+    let file = std::fs::OpenOptions::new().create(true).append(!truncate).write(true).truncate(truncate).open(EVENTS_FILE);
+    if let Ok(mut f) = file {
+        let _ = writeln!(f, "{} {}", now_ms(), what);
+    }
+}
+
+/// Failures in a row after which the listener counts as broken and is bound again: accept errors, or (blocking
+/// fallback only) clients whose connection failed before any answer.
+const BROKEN_AFTER: u32 = 3;
+/// At most this many clients at once; a new one past it closes the one idle longest.
+const MAX_CLIENTS: usize = 8;
+/// A client that sends nothing for this long, with nothing left to send it, is closed: a connection that died without
+/// a FIN (an applet switch can do that) must not hold a socket forever.
+const CLIENT_IDLE: Duration = Duration::from_secs(300);
+/// Self-check: every SELF_CHECK_EVERY the service connects to itself on 127.0.0.1; the listener must hand that
+/// connection to accept() within SELF_CHECK_WAIT. SELF_CHECK_FAILS misses in a row = broken listener.
+const SELF_CHECK_EVERY: Duration = Duration::from_secs(3);
+const SELF_CHECK_WAIT: Duration = Duration::from_millis(1500);
+const SELF_CHECK_FAILS: u32 = 2;
+
+static NONBLOCKING: AtomicBool = AtomicBool::new(false);
+static ACCEPTS: AtomicU64 = AtomicU64::new(0);
+static CLIENTS: AtomicU64 = AtomicU64::new(0);
+static IDLE_CLOSED: AtomicU64 = AtomicU64::new(0);
+/// The descriptor of the last accepted connection: numbers that keep climbing would mean sockets leak again.
+static LAST_FD: AtomicU64 = AtomicU64::new(0);
+static SELF_OK: AtomicU64 = AtomicU64::new(0);
+static SELF_MISSED: AtomicU64 = AtomicU64::new(0);
+/// 0 = not tried yet, 1 = on, 2 = off (loopback connect unsupported here).
+static SELF_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+struct Conn {
+    stream: Sock<TcpStream>,
+    pending: Vec<u8>,
+    out: Vec<u8>,
+    sent: usize,
+    last: Instant,
+}
+
+/// The self-check's own connection, held (not dropped, which would close it) until accept() hands over the other end.
+struct Probe {
+    #[allow(dead_code)]
+    stream: Sock<TcpStream>,
+    local: Option<SocketAddr>,
+    since: Instant,
+}
+
+/// One thread, nothing blocking: the listener and every client are non-blocking and polled every few ms. Before
+/// (2026-12-06, Switch 1, 1 run in 4 of arena_lab's host route) the thread served one client at a time with blocking
+/// accept() and read(): a connection that went silent at the keyboard hand-off kept it in read() for good, new
+/// connections queued unaccepted, and 6973 reset every request until relaunch with no accept error to react to.
+fn poll_until_broken(listener: &TcpListener, conns: &mut Vec<Conn>) -> String {
+    let mut accept_errors = 0u32;
+    let mut probe: Option<Probe> = None;
+    let mut misses = 0u32;
+    let mut last_check = Instant::now();
     loop {
-        match listener.accept() {
-            Ok((stream, peer)) => {
-                crate::logging::info!("nav: client {peer}");
-                // One client at a time; a dropped connection just ends here.
-                if let Err(e) = client(&stream) {
-                    crate::logging::info!("nav: client {peer} ended: {e}");
+        let mut busy = false;
+        loop {
+            match listener.accept() {
+                Ok((stream, peer)) => {
+                    let stream = Sock::new(stream);
+                    accept_errors = 0;
+                    ACCEPTS.fetch_add(1, Ordering::Relaxed);
+                    if let Some(fd) = stream.fd() {
+                        LAST_FD.store(fd as u64, Ordering::Relaxed);
+                    }
+                    if let Some(p) = &probe {
+                        let mine = match p.local {
+                            Some(local) => local == peer,
+                            None => peer.ip().is_loopback(),
+                        };
+                        if mine {
+                            probe = None;
+                            misses = 0;
+                            SELF_OK.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                    }
+                    if stream.set_nonblocking(true).is_err() {
+                        continue;
+                    }
+                    let _ = stream.set_nodelay(true);
+                    if conns.len() >= MAX_CLIENTS {
+                        if let Some(i) = (0..conns.len()).min_by_key(|&i| conns[i].last) {
+                            conns.remove(i);
+                        }
+                    }
+                    conns.push(Conn { stream, pending: Vec::with_capacity(1024), out: Vec::new(), sent: 0, last: Instant::now() });
+                    busy = true;
+                }
+                Err(e) if would_block(&e) => break,
+                Err(e) => {
+                    accept_errors += 1;
+                    if accept_errors >= BROKEN_AFTER {
+                        return format!("{accept_errors} accept errors in a row ({e})");
+                    }
+                    break;
                 }
             }
-            Err(e) => {
-                crate::logging::info!("nav: accept: {e}");
+        }
+        conns.retain_mut(|c| service(c, &mut busy));
+        CLIENTS.store(conns.len() as u64, Ordering::Relaxed);
+
+        // Self-check.
+        if let Some(p) = &probe {
+            if p.since.elapsed() >= SELF_CHECK_WAIT {
+                probe = None;
+                misses += 1;
+                SELF_MISSED.fetch_add(1, Ordering::Relaxed);
+                if misses >= SELF_CHECK_FAILS {
+                    return format!("self-check: {misses} loopback connections in a row never reached accept()");
+                }
+            }
+        } else if sdk_close_works::<TcpStream>()
+            && SELF_STATE.load(Ordering::Relaxed) != 2
+            && last_check.elapsed() >= SELF_CHECK_EVERY
+        {
+            last_check = Instant::now();
+            let addr = SocketAddr::from(([127, 0, 0, 1], NAV_PORT));
+            match TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+                Ok(stream) => {
+                    SELF_STATE.store(1, Ordering::Relaxed);
+                    let local = stream.local_addr().ok();
+                    probe = Some(Probe { stream: Sock::new(stream), local, since: Instant::now() });
+                }
+                Err(e) => {
+                    use std::io::ErrorKind::*;
+                    // Refused or unanswered on loopback: nothing is listening any more (raw: ETIMEDOUT 110,
+                    // ECONNREFUSED 111, ECONNRESET 104, ECONNABORTED 103, EAGAIN 11).
+                    let gone = matches!(e.kind(), TimedOut | WouldBlock | ConnectionRefused | ConnectionReset | ConnectionAborted)
+                        || matches!(e.raw_os_error(), Some(110 | 111 | 104 | 103 | 11));
+                    match gone {
+                        true if SELF_STATE.load(Ordering::Relaxed) == 1 =>
+                        {
+                            misses += 1;
+                            SELF_MISSED.fetch_add(1, Ordering::Relaxed);
+                            if misses >= SELF_CHECK_FAILS {
+                                return format!("self-check: loopback connect failed {misses} times in a row ({e})");
+                            }
+                        }
+                        _ => {
+                            // Never worked: this std or network stack can't do it. Run without the check.
+                            if SELF_STATE.load(Ordering::Relaxed) == 0 {
+                                SELF_STATE.store(2, Ordering::Relaxed);
+                                event(&format!("self-check off: loopback connect failed: {e} ({:?})", e.kind()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !busy {
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    }
+}
+
+/// Reads what has arrived, answers complete lines, sends what it can. False = close this client.
+fn service(c: &mut Conn, busy: &mut bool) -> bool {
+    let mut stream: &TcpStream = &c.stream;
+    let mut chunk = [0u8; 2048];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => return false,
+            Ok(n) if n <= chunk.len() => {
+                c.pending.extend_from_slice(&chunk[..n]);
+                c.last = Instant::now();
+                *busy = true;
+                if c.pending.len() > 64 * 1024 {
+                    break;
+                }
+            }
+            Ok(_) => return false,
+            Err(e) if would_block(&e) => break,
+            Err(e) if interrupted(&e) => continue,
+            Err(_) => return false,
+        }
+    }
+    // Answer a line only once the previous answer is sent, so a client that pipelines gets its answers in order and a
+    // slow reader can't grow the buffer without bound.
+    while c.sent >= c.out.len() {
+        let Some(end) = c.pending.iter().position(|&b| b == b'\n') else {
+            if c.pending.len() > 4096 {
+                c.pending.clear(); // no line that long is valid
+            }
+            break;
+        };
+        let line: Vec<u8> = c.pending.drain(..=end).collect();
+        let text = String::from_utf8_lossy(&line);
+        c.out.clear();
+        c.sent = 0;
+        c.out.extend_from_slice(handle(text.trim()).as_bytes());
+        c.out.push(b'\n');
+        *busy = true;
+        flush(c);
+        if c.sent < c.out.len() {
+            break;
+        }
+    }
+    if c.sent < c.out.len() {
+        if !flush(c) {
+            return false;
+        }
+        *busy = true;
+    } else if c.last.elapsed() >= CLIENT_IDLE {
+        IDLE_CLOSED.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    true
+}
+
+/// Sends as much of the answer as the socket takes now. False = the connection failed.
+fn flush(c: &mut Conn) -> bool {
+    let mut stream: &TcpStream = &c.stream;
+    while c.sent < c.out.len() {
+        match stream.write(&c.out[c.sent..]) {
+            Ok(0) => return false,
+            Ok(n) => {
+                c.sent += n;
+                c.last = Instant::now();
+            }
+            Err(e) if would_block(&e) => return true,
+            Err(e) if interrupted(&e) => continue,
+            Err(_) => return false,
+        }
+    }
+    if c.sent >= c.out.len() {
+        c.out.clear();
+        c.sent = 0;
+    }
+    true
+}
+
+/// Blocking fallback, if this std can't make the listener non-blocking: one client at a time, as before.
+fn accept_until_broken(listener: &TcpListener) -> String {
+    let mut failures = 0u32;
+    loop {
+        match listener.accept() {
+            Ok((stream, _peer)) => {
+                let stream = Sock::new(stream);
+                ACCEPTS.fetch_add(1, Ordering::Relaxed);
+                let mut answered = 0u64;
+                match client(&stream, &mut answered) {
+                    Ok(()) => failures = 0,
+                    Err(_) if answered > 0 => failures = 0,
+                    Err(_) => failures += 1,
+                }
+            }
+            Err(_) => {
+                failures += 1;
                 std::thread::sleep(Duration::from_millis(200));
             }
+        }
+        if failures >= BROKEN_AFTER {
+            return format!("{failures} failures in a row (blocking fallback)");
         }
     }
 }
@@ -158,7 +492,7 @@ fn serve() {
 /// Plain read() and write() on the stream. Not BufReader or try_clone: on the Switch, BufReader's read_buf path panics
 /// in Skyline's std ("assertion failed: filled <= self.buf.init", core/src/io/borrowed_buf.rs, 2026-11-28), and the
 /// sockets have no dup.
-fn client(stream: &TcpStream) -> std::io::Result<()> {
+fn client(stream: &TcpStream, answered: &mut u64) -> std::io::Result<()> {
     let _ = stream.set_nodelay(true);
     let mut reader = stream;
     let mut out = stream;
@@ -171,6 +505,7 @@ fn client(stream: &TcpStream) -> std::io::Result<()> {
             let answer = handle(text.trim());
             out.write_all(answer.as_bytes())?;
             out.write_all(b"\n")?;
+            *answered += 1;
         }
         if pending.len() > 4096 {
             pending.clear(); // no line that long is valid
@@ -192,7 +527,12 @@ fn handle(line: &str) -> String {
     match words.next() {
         Some("ping") => serde_json::json!({
             "ok": true, "stamp": crate::common::build_stamp::DTM_BUILD_STAMP, "ms": now_ms(),
-            "draws": DRAWS.load(Ordering::Relaxed)
+            "draws": DRAWS.load(Ordering::Relaxed), "binds": BINDS.load(Ordering::Relaxed),
+            "nonblocking": NONBLOCKING.load(Ordering::Relaxed), "accepts": ACCEPTS.load(Ordering::Relaxed),
+            "clients": CLIENTS.load(Ordering::Relaxed), "idle_closed": IDLE_CLOSED.load(Ordering::Relaxed),
+            "self_check": (["untried", "on", "off"][SELF_STATE.load(Ordering::Relaxed).min(2) as usize]),
+            "self_ok": SELF_OK.load(Ordering::Relaxed), "self_missed": SELF_MISSED.load(Ordering::Relaxed),
+            "last_fd": LAST_FD.load(Ordering::Relaxed), "sdk_close": sdk_close_works::<TcpStream>()
         })
         .to_string(),
         // TAIGA-1-US-47: what Training left set, and the game's battle setting (read only).
