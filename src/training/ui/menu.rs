@@ -328,6 +328,12 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
                     },
                 }
 
+                // Arena practice (TAIGA-1-US-174): a row Arena can't run is greyed, and its help line says why. None offline.
+                let arena_reason = crate::training::arena_menu::disabled_reason(submenu.id);
+                if arena_reason.is_some() {
+                    unused = true;
+                }
+
                 // In the actual 'layout.arc' file, every icon image is stacked
                 // into a single container pane, with each image directly on top of another.
                 // Hide all icon images, and strategically mark the icon that
@@ -368,7 +374,7 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
                     root_pane
                         .find_pane_by_name_recursive_expect("FooterTxt")
                         .as_textbox()
-                        .set_text_string(submenu.help_text);
+                        .set_text_string(arena_reason.unwrap_or(submenu.help_text));
 
                     title_bg_material.set_white_res_color(BG_LEFT_ON_WHITE_COLOR);
                     title_bg_material.set_black_res_color(BG_LEFT_ON_BLACK_COLOR);

@@ -117,7 +117,8 @@ static LAST_TUI:AtomicU64=AtomicU64::new(u64::MAX);
 pub unsafe fn draw(root:&Pane){
  super::arena_native_menu::draw(root);
  if let Some(panel)=find(root,"ArenaTui"){
-  let visible=super::arena_menu::exiting()||(!NATIVE.load(Ordering::Relaxed)&&(super::arena_menu::is_open()||super::arena_menu::paused()));
+  // The TUI itself is Build 5's, drawn in Training's layout (draw_native); this panel only says what the other side is doing.
+  let visible=super::arena_menu::exiting()||super::arena_menu::remote_open()||(!NATIVE.load(Ordering::Relaxed)&&super::arena_menu::paused());
   panel.set_visible(visible);if !visible{return;}
   let lines=super::arena_menu::lines();
   let paint=lines.iter().fold(name_hash(""),|h,l|h.rotate_left(7)^name_hash(l));
@@ -125,59 +126,17 @@ pub unsafe fn draw(root:&Pane){
   for i in 0..20 {if let Some(p)=find(panel,&format!("ArenaTuiLine{:02}",i)){p.as_textbox().set_text_string(lines.get(i).map_or("",|s|s.as_str()));}}
  }
 }
-// Project the shared Arena menu into DTM's original layout. This does not run
-// the local Training menu's mutation/input path or enable its battle controller.
+// Build 5's TUI (TAIGA-1-US-174) in Training's layout, through its own draw (ui::menu::draw), while this console's player
+// has it open and while it fades out after closing. Its buttons are driven in arena_menu::mapping, never by the offline
+// input path (which doesn't run in Arena).
 pub unsafe fn draw_native(root:&Pane){
  let Some(panel)=find(root,"TrModMenu") else{return;};
  NATIVE.store(true,Ordering::Relaxed);
- let open=super::arena_menu::is_open();panel.set_visible(open);
- panel.alpha=255;panel.global_alpha=255;
- for name in ["LeftTab","CurrentTab","RightTab","SaveDefaults","ResetDefaults","ClearToggle","TrModDisplay","TrModDisp0","TrModInputLog","TrModSlider"]{
-  if let Some(p)=find(root,name){p.set_visible(false);}
- }
- for name in ["menu_L","status_R"]{if let Some(p)=find(root,name){p.set_visible(!open);}}
- if !open{return;}
- let lines=super::arena_menu::lines();let (view,profiles)=super::arena_menu::presentation();
- let mut paint=0xcbf29ce484222325u64;
- for line in &lines{for byte in line.bytes(){paint=(paint^byte as u64).wrapping_mul(0x100000001b3);}}
- if LAST_PAINT.swap(paint,Ordering::Relaxed)==paint{return;}
- let page=(view>>5)&3;let cpu=((view>>7)&1) as usize;let selected=(view&31) as usize;
- let heading=if page==2{String::from("Training Session")}else if page==3{format!("CPU {}: Shield",cpu+1)}else{format!("CPU {}: {}",cpu+1,if page==0{"Mash Triggers"}else{"Mash Action"})};
- if let Some(title)=find(root,"TrModTitle"){
-  for name in ["set_txt_00","set_txt_01"]{if let Some(p)=find(title,name){p.as_textbox().set_text_string(&heading);}}
- }
- if let Some(p)=find(root,"FooterTxt"){
-  p.as_textbox().set_text_string(&format!("{} | {}",lines.get(1).map_or("",String::as_str),lines.get(2).map_or("",String::as_str)));
- }
- let count=if page==2{2}else if page==3{1}else if page==1{super::arena_wire::ACTION_NAMES.len()}else{17};let mut found=0;
- for row in 0..8{
-  let Some(line)=find(root,&format!("TrModMenuButtonRow{}",row)) else{continue;};
-  line.set_visible(row*4<count);
-  for col in 0..4{
-   let i=row*4+col;let Some(button)=find(line,&format!("Button{}",col)) else{continue;};
-   button.set_visible(i<count);if i>=count{continue;}
-   if let Some(text)=find(button,"TitleTxt"){
-    let value=lines.get(i+3).map_or("",String::as_str);
-    text.as_textbox().set_text_string(if page==2{value.trim_start_matches('>').trim()}else{value.get(6..).unwrap_or(value)});
-    text.as_textbox().set_color(if selected==i{255}else{178},if selected==i{255}else{199},if selected==i{255}else{211},255);
-    found+=1;
-   }
-   if let Some(bg)=find(button,"TitleBg"){
-    let mat=&mut *bg.as_picture().material;
-    let (r,g,b)=if selected==i{(0,28,118)}else{(8,13,17)};
-    mat.set_white_res_color(skyline::nn::ui2d::ResColor{r,g,b,a:255});
-    mat.set_black_res_color(skyline::nn::ui2d::ResColor{r:0,g:0,b:0,a:0});
-   }
-   // The original archive stacks its feature icons inside this container.
-   // Text and the selection material carry state; don't expose stale icons.
-   for name in ["Icon","ValueTxt"]{if let Some(p)=find(button,name){p.set_visible(false);}}
-   let on=page==0&&profiles[cpu].triggers&(1<<i)!=0||page==1&&profiles[cpu].action as usize==i||page==3&&i==0&&profiles[cpu].shield_hold;
-   if let Some(p)=find(button,"check"){p.set_visible(on);}
-   if on{if let Some(text)=find(button,"TitleTxt"){
-    let value=lines.get(i+3).map_or("",String::as_str);text.as_textbox().set_text_string(&format!("[x] {}",value.get(6..).unwrap_or(value)));
-   }}
-  }
- }
- let key=view as u64|((profiles[cpu].triggers as u64)<<16)|((profiles[cpu].action as u64)<<48);
- if LAST_NATIVE.swap(key,Ordering::Relaxed)!=key{crate::arena_probe::record(111,0,[view as u64,found,profiles[cpu].triggers as u64,profiles[cpu].action as u64,0,0,0,0]);}
+ for name in ["TrModDisplay","TrModDisp0","TrModInputLog"]{if let Some(p)=find(root,name){p.set_visible(false);}}
+ let open=super::arena_menu::is_open();
+ if let Some(p)=find(root,"menu_L"){p.set_visible(!open);}
+ let fading=super::frame_counter::get_frame_count(*crate::common::menu::MENU_CLOSE_FRAME_COUNTER)>0;
+ if open||fading{super::ui::menu::draw(root);}else{panel.set_visible(false);}
+ let key=open as u64|((fading as u64)<<1);
+ if LAST_NATIVE.swap(key,Ordering::Relaxed)!=key{crate::arena_probe::record(111,0,[open as u64,fading as u64,0,0,0,0,0,0]);}
 }

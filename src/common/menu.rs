@@ -232,6 +232,20 @@ fn close_menu(app: &training_mod_tui::App<'static>) {
     ));
 }
 
+/// Arena practice closes the TUI (TAIGA-1-US-174): save as `close_menu` does, except each CPU's profile choice, which
+/// Arena fixes for the match (`keep_assign` is the choice it found). The shared rows in PROFILES are the agreed values.
+pub fn arena_close(app: &training_mod_tui::App<'static>, keep_assign: [u8; training_mod_tui::MAX_CPU_SLOTS]) {
+    frame_counter::start_counting(*MENU_CLOSE_FRAME_COUNTER);
+    assign(&QUICK_MENU_ACTIVE, false);
+    let Ok(mut full) = serde_json::from_str::<MenuJsonStruct>(&build_menu_json(app)) else {
+        warn!("Arena: could not build the menu to save");
+        return;
+    };
+    full.menu.cpu_profile_assign = keep_assign;
+    set_menu_from_json(&serde_json::to_string(&full).expect("Could not serialize full menu JSON"));
+    lock_write(&MENU).cpu_profile_assign = app.cpu_profile_assign;
+}
+
 /// Open the mod menu for `owner` (the player whose combo opened it).
 pub fn spawn_menu(owner: i32) {
     MENU_OWNER.store(if is_menu_player(owner) { owner } else { 0 }, Ordering::Relaxed);
@@ -316,7 +330,7 @@ pub static MENU_CLOSE_FRAME_COUNTER: LazyLock<usize> =
     LazyLock::new(|| frame_counter::register_counter(frame_counter::FrameCounterType::Real));
 
 /// Load a profile's data into the app's profile tabs
-fn load_profile_into_tabs(app: &mut training_mod_tui::App<'static>, profile_idx: usize) {
+pub(crate) fn load_profile_into_tabs(app: &mut training_mod_tui::App<'static>, profile_idx: usize) {
     let profiles = read(&PROFILES);
     let profile = if profile_idx < MAX_PROFILES {
         profiles[profile_idx]
@@ -339,6 +353,133 @@ fn save_profile_from_tabs(app: &training_mod_tui::App<'static>, profile_idx: usi
     } else {
         warn!("Could not deserialize profile from tabs!");
     }
+}
+
+/// The TUI's buttons, as offline (A, B, X, Y, the tab and CPU buttons, the directions): shared with Arena practice
+/// (TAIGA-1-US-174), which samples its own edges. `hold` is Left, Right, Up, Down held long enough to repeat.
+/// Returns whether any button acted.
+pub fn drive_menu(
+    app: &mut training_mod_tui::App<'static>,
+    style: ControllerStyle,
+    button_presses: ButtonBitfield,
+    button_current_held: ButtonBitfield,
+    just_release: ButtonBitfield,
+    hold: [bool; 4],
+) -> bool {
+    let mut received_input = false;
+    button_config::button_mapping(ButtonConfig::A, style, button_presses).then(|| {
+        app.on_a();
+        received_input = true;
+    });
+    button_config::button_mapping(ButtonConfig::B, style, button_presses).then(|| {
+        received_input = true;
+        app.on_b();
+    });
+    button_config::button_mapping(ButtonConfig::X, style, button_presses).then(|| {
+        app.on_x();
+        received_input = true;
+    });
+
+    // Y clears a weighted option when released, unless it was held for a chord (Y+R reset on a Pro
+    // Controller, Y+L/R switch CPU on a GameCube controller).
+    let y_held = button_config::button_mapping(ButtonConfig::Y, style, button_current_held);
+    if button_config::button_mapping(ButtonConfig::Y, style, button_presses) {
+        assign(&Y_CHORDED, false);
+    }
+    let mut chord = false;
+    if style == ControllerStyle::GCController {
+        // L/R switch tabs, Y+L/R switch CPU, Z resets
+        button_config::button_mapping(ButtonConfig::ZL, style, button_presses).then(|| {
+            if y_held {
+                chord = true;
+                app.switch_cpu(-1);
+            } else {
+                app.on_zl();
+            }
+            received_input = true;
+        });
+        button_config::button_mapping(ButtonConfig::ZR, style, button_presses).then(|| {
+            if y_held {
+                chord = true;
+                app.switch_cpu(1);
+            } else {
+                app.on_zr();
+            }
+            received_input = true;
+        });
+        button_config::button_mapping(ButtonConfig::R, style, button_presses).then(|| {
+            app.on_r();
+            received_input = true;
+        });
+    } else {
+        // ZL/ZR switch tabs, L/R switch CPU, Y+R resets
+        button_config::button_mapping(ButtonConfig::ZL, style, button_presses).then(|| {
+            app.on_zl();
+            received_input = true;
+        });
+        button_config::button_mapping(ButtonConfig::ZR, style, button_presses).then(|| {
+            app.on_zr();
+            received_input = true;
+        });
+        button_config::button_mapping(ButtonConfig::L, style, button_presses).then(|| {
+            chord |= y_held;
+            app.on_l();
+            received_input = true;
+        });
+        button_config::button_mapping(ButtonConfig::R, style, button_presses).then(|| {
+            if y_held {
+                chord = true;
+                app.on_r();
+            } else {
+                app.switch_cpu(1);
+            }
+            received_input = true;
+        });
+    }
+    if chord {
+        assign(&Y_CHORDED, true);
+    }
+    if button_config::button_mapping(ButtonConfig::Y, style, just_release) {
+        if !read(&Y_CHORDED) {
+            app.on_y();
+            received_input = true;
+        }
+        assign(&Y_CHORDED, true);
+    }
+
+    (button_presses.dpad_left()
+        || button_presses.l_left()
+        || button_presses.r_left()
+        || hold[0])
+    .then(|| {
+        received_input = true;
+        app.on_left();
+    });
+    (button_presses.dpad_right()
+        || button_presses.l_right()
+        || button_presses.r_right()
+        || hold[1])
+    .then(|| {
+        received_input = true;
+        app.on_right();
+    });
+    (button_presses.dpad_up()
+        || button_presses.l_up()
+        || button_presses.r_up()
+        || hold[2])
+    .then(|| {
+        received_input = true;
+        app.on_up();
+    });
+    (button_presses.dpad_down()
+        || button_presses.l_down()
+        || button_presses.r_down()
+        || hold[3])
+    .then(|| {
+        received_input = true;
+        app.on_down();
+    });
+    received_input
 }
 
 pub unsafe fn handle_final_input_mapping(
@@ -411,122 +552,17 @@ pub unsafe fn handle_final_input_mapping(
                     }
                 });
 
-            let mut app = lock_write(&QUICK_MENU_APP);
-            button_config::button_mapping(ButtonConfig::A, style, button_presses).then(|| {
-                app.on_a();
-                received_input = true;
-            });
-            button_config::button_mapping(ButtonConfig::B, style, button_presses).then(|| {
-                received_input = true;
-                app.on_b();
-            });
-            button_config::button_mapping(ButtonConfig::X, style, button_presses).then(|| {
-                app.on_x();
-                received_input = true;
-            });
-
-            // Y clears a weighted option when released, unless it was held for a chord (Y+R reset on a Pro
-            // Controller, Y+L/R switch CPU on a GameCube controller).
-            let y_held = button_config::button_mapping(ButtonConfig::Y, style, button_current_held);
-            if button_config::button_mapping(ButtonConfig::Y, style, button_presses) {
-                assign(&Y_CHORDED, false);
-            }
-            let mut chord = false;
-            if style == ControllerStyle::GCController {
-                // L/R switch tabs, Y+L/R switch CPU, Z resets
-                button_config::button_mapping(ButtonConfig::ZL, style, button_presses).then(|| {
-                    if y_held {
-                        chord = true;
-                        app.switch_cpu(-1);
-                    } else {
-                        app.on_zl();
-                    }
-                    received_input = true;
-                });
-                button_config::button_mapping(ButtonConfig::ZR, style, button_presses).then(|| {
-                    if y_held {
-                        chord = true;
-                        app.switch_cpu(1);
-                    } else {
-                        app.on_zr();
-                    }
-                    received_input = true;
-                });
-                button_config::button_mapping(ButtonConfig::R, style, button_presses).then(|| {
-                    app.on_r();
-                    received_input = true;
-                });
-            } else {
-                // ZL/ZR switch tabs, L/R switch CPU, Y+R resets
-                button_config::button_mapping(ButtonConfig::ZL, style, button_presses).then(|| {
-                    app.on_zl();
-                    received_input = true;
-                });
-                button_config::button_mapping(ButtonConfig::ZR, style, button_presses).then(|| {
-                    app.on_zr();
-                    received_input = true;
-                });
-                button_config::button_mapping(ButtonConfig::L, style, button_presses).then(|| {
-                    chord |= y_held;
-                    app.on_l();
-                    received_input = true;
-                });
-                button_config::button_mapping(ButtonConfig::R, style, button_presses).then(|| {
-                    if y_held {
-                        chord = true;
-                        app.on_r();
-                    } else {
-                        app.switch_cpu(1);
-                    }
-                    received_input = true;
-                });
-            }
-            if chord {
-                assign(&Y_CHORDED, true);
-            }
-            if button_config::button_mapping(ButtonConfig::Y, style, controller.just_release) {
-                if !read(&Y_CHORDED) {
-                    app.on_y();
-                    received_input = true;
-                }
-                assign(&Y_CHORDED, true);
-            }
-
             let hold_condition = |direction_button| {
                 direction_hold_frames[direction_button] > DIRECTION_HOLD_REPEAT_FRAMES
             };
-            (button_presses.dpad_left()
-                || button_presses.l_left()
-                || button_presses.r_left()
-                || [LLeft, RLeft].iter().any(hold_condition))
-            .then(|| {
-                received_input = true;
-                app.on_left();
-            });
-            (button_presses.dpad_right()
-                || button_presses.l_right()
-                || button_presses.r_right()
-                || [LRight, RRight].iter().any(hold_condition))
-            .then(|| {
-                received_input = true;
-                app.on_right();
-            });
-            (button_presses.dpad_up()
-                || button_presses.l_up()
-                || button_presses.r_up()
-                || [LUp, RUp].iter().any(hold_condition))
-            .then(|| {
-                received_input = true;
-                app.on_up();
-            });
-            (button_presses.dpad_down()
-                || button_presses.l_down()
-                || button_presses.r_down()
-                || [LDown, RDown].iter().any(hold_condition))
-            .then(|| {
-                received_input = true;
-                app.on_down();
-            });
+            let hold = [
+                [LLeft, RLeft].iter().any(hold_condition),
+                [LRight, RRight].iter().any(hold_condition),
+                [LUp, RUp].iter().any(hold_condition),
+                [LDown, RDown].iter().any(hold_condition),
+            ];
+            let mut app = lock_write(&QUICK_MENU_APP);
+            received_input |= drive_menu(&mut app, style, button_presses, button_current_held, controller.just_release, hold);
 
             if received_input {
                 crate::training::partner::hit_choice::capture(&mut app);

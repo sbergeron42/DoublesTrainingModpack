@@ -1,16 +1,23 @@
-//! Local profile UI; only synchronized, ordered commands mutate CPU profiles.
+//! Arena practice's mod menu is Build 5's offline TUI (TAIGA-1-US-174). Only the player who opened it drives it, on their
+//! own console; the other player keeps playing. A row that changes Arena gameplay (`arena_wire::ROWS`) goes out as wire
+//! commands and changes PROFILES only when applied, on both consoles on the same frame. Rows Arena can't run are greyed
+//! with a reason (`disabled_reason`) and keep their value. The rest (Auto-Update) stay on this console.
 use core::sync::atomic::{AtomicBool,AtomicI32,AtomicU32,AtomicU64,Ordering};
 use smash::app::{BattleObjectModuleAccessor,lua_bind::*};
 use smash::lib::lua_const::*;
-use crate::common::input::{SomeControllerStruct,MappedInputs,Buttons};
-use training_mod_consts::{MashTrigger,SubMenuTrait,Action,Shield,CpuProfile,PROFILES,MENU,refresh_current_profile};
+use crate::common::input::{SomeControllerStruct,MappedInputs,Buttons,ButtonBitfield};
+use crate::common::menu::{QUICK_MENU_APP,QUICK_MENU_ACTIVE,MENU_RECEIVED_INPUT};
+use training_mod_consts::{CpuProfile,PROFILES,MENU,refresh_current_profile};
 use training_mod_sync::*;
-use training_mod_tui::{SubMenu,SubMenuType,InputControl,StatefulTable,Toggle};
-use super::arena_wire::{self,Field,Decoder,Session,Sender,Applied,ACTION_NAMES};
+use training_mod_tui::{AppPage,SubMenu,MAX_CPU_SLOTS};
+use super::arena_wire::{self,Field,Decoder,Session,Sender,Applied,RowValues,ROWS,ROW_COUNT,row_of,row_packet};
 const MAX:AtomicU32=AtomicU32::new(u32::MAX);const EMPTY:AtomicU64=AtomicU64::new(0);
+/// This console's player has the TUI open.
 static OPEN:AtomicBool=AtomicBool::new(false);
-/// The console (local player index) whose player opened the TUI; -1 when closed. As offline, only that player drives
-/// the TUI and loses fighter input while it is open (TAIGA-1-US-173).
+/// The other console's player has theirs open (a View command): shown as one line, nothing else.
+static REMOTE_OPEN:AtomicBool=AtomicBool::new(false);
+/// The local player index that opened the TUI; -1 when closed. As offline, only that player drives the TUI and loses
+/// fighter input while it is open (TAIGA-1-US-173).
 static OWNER:AtomicI32=AtomicI32::new(-1);
 /// Frames + has been held, per local player. As offline (button_config): a tap under HOLD_FRAMES toggles the vanilla
 /// Training menu, holding HOLD_FRAMES opens the TUI.
@@ -18,10 +25,9 @@ static PLUS_FRAMES:[AtomicU32;2]=[AtomicU32::new(0),AtomicU32::new(0)];
 const HOLD_FRAMES:u32=10;
 static OPEN_HELD:AtomicBool=AtomicBool::new(false);
 static TUI_INPUT:RwLock<arena_wire::EpochMenuButtons>=RwLock::new(arena_wire::EpochMenuButtons::new());
-static TARGET:AtomicU32=AtomicU32::new(0);
-static PAGE:AtomicU32=AtomicU32::new(0);
-static SESSION_ROW:AtomicU32=AtomicU32::new(0);
-static CONFIRM_EXIT:AtomicBool=AtomicBool::new(false);
+/// The buttons held at the last UI epoch, for the releases the TUI's Y needs.
+static LAST_EPOCH:AtomicU32=AtomicU32::new(u32::MAX);
+static LAST_HELD:AtomicU32=AtomicU32::new(0);
 static LOCAL:AtomicI32=AtomicI32::new(-1);
 static OUTBOX:RwLock<arena_wire::Outbox>=RwLock::new(arena_wire::Outbox{items:std::collections::VecDeque::new()});
 static VIEW_DRAFT:AtomicU32=AtomicU32::new(u32::MAX);
@@ -36,102 +42,221 @@ static LAST_GUARD_AUDIT:[AtomicU32;2]=[MAX;2];
 static FLAGS:[AtomicI32;2]=[AtomicI32::new(0),AtomicI32::new(0)];
 static DIRTY:[AtomicBool;2]=[AtomicBool::new(true),AtomicBool::new(true)];
 static MISSING_PLAYER:[AtomicBool;2]=[AtomicBool::new(false),AtomicBool::new(false)];
-static TRIGGERS:LazyLock<RwLock<SubMenu<'static>>>=LazyLock::new(||{
- let mut menu=MashTrigger::to_submenu("Mash Triggers","mash_triggers","",SubMenuType::ToggleMultiple,false);
- menu.toggles=StatefulTable::with_items(17,1,menu.toggles.as_vec());RwLock::new(menu)
-});
-static ACTIONS:LazyLock<RwLock<SubMenu<'static>>>=LazyLock::new(||{
- let mut menu=Action::to_submenu("Mash Action","mash_state","",SubMenuType::ToggleSingle,false);
- menu.toggles=StatefulTable::with_items(ACTION_NAMES.len(),1,ACTION_NAMES.iter().map(|title|Toggle{title,value:0,max:1}).collect());RwLock::new(menu)
-});
-fn ui(page:u32)->&'static RwLock<SubMenu<'static>>{if page==0{&TRIGGERS}else{&ACTIONS}}
-fn action(index:u8)->Action{
- [Action::empty(),Action::JAB,Action::F_TILT,Action::U_TILT,Action::D_TILT,Action::F_SMASH,Action::U_SMASH,Action::D_SMASH,Action::NEUTRAL_B,Action::SIDE_B,Action::UP_B,Action::DOWN_B,Action::GRAB,Action::JUMP,Action::SPOT_DODGE,Action::ROLL_F,Action::ROLL_B,Action::NAIR,Action::FAIR,Action::BAIR,Action::UAIR,Action::DAIR][index as usize]
-}
+/// This console's saved shared rows of profiles 1 and 2 at the start, before both consoles start from the defaults.
+/// P1's console sends the ones that differ (`send_start`).
+static SAVED:RwLock<[[RowValues;ROW_COUNT];2]>=RwLock::new([[[0;32];ROW_COUNT];2]);
+static START_SENT:AtomicBool=AtomicBool::new(false);
+/// Each CPU's profile choice before Arena fixed it (CPU 1 = profile 1, CPU 2 = profile 2); put back at the end.
+static SAVED_ASSIGN:RwLock<Option<[u8;MAX_CPU_SLOTS]>>=RwLock::new(None);
+const ARENA_ASSIGN:[u8;MAX_CPU_SLOTS]=[0,0,1];
+/// An applied Row changed PROFILES: the open TUI reloads its profile tabs once nothing of this console is in flight.
+static RELOAD:AtomicBool=AtomicBool::new(false);
+/// The wire's row table matches this build's profile rows (counts); edits are off when it doesn't.
+static CATALOGUE_OK:AtomicBool=AtomicBool::new(false);
 fn record(op:u32,entry:u32,v:[u64;8]){crate::arena_probe::record(op,entry,v);}
+
+/// A profile's shared rows, as the TUI saves them: each row's toggle values.
+fn rows_of(p:&CpuProfile)->[RowValues;ROW_COUNT]{
+ let mut out=[[0;32];ROW_COUNT];let v=serde_json::to_value(p).unwrap_or_default();
+ for (i,row) in ROWS.iter().enumerate(){
+  if let Some(a)=v.get(row.0).and_then(|a|a.as_array()){for (j,x) in a.iter().enumerate().take(32){out[i][j]=x.as_u64().unwrap_or(0) as u8;}}
+ }out
+}
+fn catalogue_ok()->bool{
+ let v=serde_json::to_value(CpuProfile::default()).unwrap_or_default();
+ ROWS.iter().all(|row|v.get(row.0).and_then(|a|a.as_array()).map_or(false,|a|a.len()==row.1 as usize))
+}
+/// Write rows of one profile (both consoles, only from agreed values).
+fn set_rows(i:usize,rows:&[RowValues;ROW_COUNT],only:Option<usize>){
+ let mut profiles=lock_write(&PROFILES);let Ok(mut v)=serde_json::to_value(profiles[i]) else{return;};
+ for (r,row) in ROWS.iter().enumerate(){
+  if only.map_or(false,|o|o!=r){continue;}
+  v[row.0]=serde_json::json!(rows[r][..row.1 as usize].to_vec());
+ }
+ if let Ok(p)=serde_json::from_value(v){profiles[i]=p;}
+}
+fn trigger_mask(v:&RowValues)->u64{(0..32).fold(0,|m,j|m|(((v[j]!=0) as u64)<<j))}
+
+/// Why a TUI row does nothing in Arena practice, shown greyed with this as its help line; None when it works (or
+/// outside Arena).
+pub fn disabled_reason(id:&str)->Option<&'static str>{
+ if !super::arena::active()||row_of(id).is_some()||id=="update_policy"{return None;}
+ Some(match id {
+  "save_damage_cpu"|"save_damage_limits_cpu"|"save_state_mirroring"|"save_state_autoload"|"save_damage_player"|"save_damage_limits_player"
+  |"save_state_enable"|"save_state_slot"|"randomize_slots"|"character_item"
+   =>"Not in Arena: save states are offline only. Loading one on one console would desync the match.",
+  "recording_slot"|"recording_cpu"|"record_trigger"|"recording_duration"|"recording_crop"|"playback_button_slots"|"hitstun_playback"
+  |"save_state_playback"|"playback_loop"|"playback_mash"
+   =>"Not in Arena: input recording and playback are not shared between the two consoles.",
+  "menu_open_start_press"|"save_state_save"|"save_state_load"|"input_record"|"input_playback"|"arrange_fighters"
+   =>"Not in Arena: hold + to open this menu; the save state and recording buttons are offline only.",
+  "hitbox_vis"|"hud"|"frame_advantage"|"team_outlines"=>"Not in Arena: this display is drawn only in offline Training.",
+  "input_delay"=>"Not in Arena: the Arena's online play sets the input delay.",
+  "stage_hazards"|"team_attack"=>"Not in Arena: the Arena's own rules set this.",
+  "lra_reset"=>"Not in Arena: L+R+A always resets in Arena practice, on both consoles.",
+  id if id.starts_with("partner")=>"Not in Arena: the partner needs offline Team Training (save states, its own CPU control).",
+  _=>"Not in Arena yet: this setting's code runs only in offline Training.",
+ })
+}
+
 pub fn begin(){
  super::ledge::begin_arena();
  *lock_write(&TUI_INPUT)=arena_wire::EpochMenuButtons::new();
+ LAST_EPOCH.store(u32::MAX,Ordering::Relaxed);LAST_HELD.store(0,Ordering::Relaxed);
  super::arena_ui::begin();
- SESSION_ROW.store(0,Ordering::Relaxed);CONFIRM_EXIT.store(false,Ordering::Relaxed);
- for page in 0..2 {lock_write(ui(page)).toggles.select(0,0);}
- OPEN.store(false,Ordering::Relaxed);OPEN_HELD.store(false,Ordering::Relaxed);
- LOCAL.store(-1,Ordering::Relaxed);TARGET.store(0,Ordering::Relaxed);PAGE.store(0,Ordering::Relaxed);
+ OPEN.store(false,Ordering::Relaxed);REMOTE_OPEN.store(false,Ordering::Relaxed);OPEN_HELD.store(false,Ordering::Relaxed);
+ OWNER.store(-1,Ordering::Relaxed);LOCAL.store(-1,Ordering::Relaxed);
  *lock_write(&OUTBOX)=arena_wire::Outbox::default();VIEW_DRAFT.store(u32::MAX,Ordering::Relaxed);
- *lock_write(&SENDER)=Sender::new();*lock_write(&SESSION)=Session::new();*lock_write(&DECODERS)=[Decoder::new();2];
+ *lock_write(&SENDER)=Sender::new();*lock_write(&DECODERS)=[Decoder::new();2];
  for cells in &QUEUE {for c in cells {c.store(0,Ordering::Relaxed);}}
  LAST_COMMIT.store(u32::MAX,Ordering::Relaxed);LAST_CLOCK.store(0,Ordering::Relaxed);
- for i in 0..2 {LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);MISSING_PLAYER[i].store(false,Ordering::Relaxed);
-  let mut p=CpuProfile::default();p.mash_state=action(1);p.mash_triggers=MashTrigger::empty();p.follow_up=Action::empty();lock_write(&PROFILES)[i]=p;
+ START_SENT.store(false,Ordering::Relaxed);RELOAD.store(false,Ordering::Relaxed);
+ let ok=catalogue_ok();CATALOGUE_OK.store(ok,Ordering::Relaxed);
+ // Both consoles start from Build 5's defaults; P1's console then sends its saved rows that differ.
+ let defaults=rows_of(&CpuProfile::default());
+ {let profiles=read(&PROFILES);*lock_write(&SAVED)=[rows_of(&profiles[0]),rows_of(&profiles[1])];}
+ let mut session=Session::new();session.rows=[defaults;2];*lock_write(&SESSION)=session;
+ for i in 0..2 {
+  set_rows(i,&defaults,None);
+  LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);MISSING_PLAYER[i].store(false,Ordering::Relaxed);
  }
- let mut m=lock_write(&MENU);m.cpu_profile_assign[1]=0;m.cpu_profile_assign[2]=1;
+ {let mut m=lock_write(&MENU);let mut saved=lock_write(&SAVED_ASSIGN);if saved.is_none(){*saved=Some(m.cpu_profile_assign);}m.cpu_profile_assign=ARENA_ASSIGN;}
+ record(122,0,[ok as u64,session.signature() as u64,0,0,0,0,0,0]);
 }
-pub fn finish(){OPEN.store(false,Ordering::Relaxed);OWNER.store(-1,Ordering::Relaxed);for f in &PLUS_FRAMES{f.store(0,Ordering::Relaxed);}lock_write(&SENDER).pending=None;}
+pub fn finish(){
+ OPEN.store(false,Ordering::Relaxed);REMOTE_OPEN.store(false,Ordering::Relaxed);OWNER.store(-1,Ordering::Relaxed);
+ for f in &PLUS_FRAMES{f.store(0,Ordering::Relaxed);}lock_write(&SENDER).pending=None;
+ assign(&QUICK_MENU_ACTIVE,false);
+ if let Some(a)=lock_write(&SAVED_ASSIGN).take(){lock_write(&MENU).cpu_profile_assign=a;}
+}
 pub fn exiting()->bool{read(&SESSION).exiting}
 pub fn paused()->bool{read(&SESSION).paused}
+/// This console's player has the TUI open.
 pub fn is_open()->bool{OPEN.load(Ordering::Relaxed)}
-fn load_values(ui:&mut SubMenu<'static>,page:u32,p:arena_wire::Profile){
- for (i,t) in ui.toggles.iter_mut().enumerate(){if let Some(t)=t {t.value=if page==0{((p.triggers>>i)&1) as u8}else{(p.action as usize==i) as u8};}}
+
+/// Open Build 5's TUI for local player `idx`: CPU 1 and CPU 2 (entries 2 and 3) edit profiles 1 and 2.
+fn open_tui(idx:i32){
+ OPEN.store(true,Ordering::Relaxed);OWNER.store(idx,Ordering::Relaxed);
+ let mut app=lock_write(&QUICK_MENU_APP);
+ app.cpu_profile_assign=ARENA_ASSIGN;app.cpu_is_active=[false,true,true];
+ app.open();
+ let profile=app.edit_profile();crate::common::menu::load_profile_into_tabs(&mut app,profile);app.loaded_profile=Some(profile);
+ drop(app);
+ assign(&QUICK_MENU_ACTIVE,true);assign(&MENU_RECEIVED_INPUT,true);
+ submit_view(256);
+ record(60,idx as u32,[1,0,0,0,0,0,0,0]);
+}
+fn close_tui(idx:i32,save:bool){
+ OPEN.store(false,Ordering::Relaxed);OWNER.store(-1,Ordering::Relaxed);
+ if save {
+  let app=lock_read(&QUICK_MENU_APP);let keep=read(&SAVED_ASSIGN).unwrap_or(ARENA_ASSIGN);
+  crate::common::menu::arena_close(&app,keep);
+ }else{assign(&QUICK_MENU_ACTIVE,false);}
+ assign(&MENU_RECEIVED_INPUT,true);
+ submit_view(0);
+ record(60,idx as u32,[0,save as u64,0,0,0,0,0,0]);
+}
+fn all_submenus<'a>(app:&'a mut training_mod_tui::App<'static>)->Vec<(bool,&'a mut SubMenu<'static>)>{
+ let training_mod_tui::App{tabs,profile_tabs,groups,..}=app;
+ let ids:Vec<&str>=groups.keys().copied().collect();
+ let mut out:Vec<(bool,&mut SubMenu<'static>)>=Vec::new();
+ for tab in tabs.iter_mut(){for s in tab.submenus.iter_mut().flatten(){if !ids.contains(&s.id){out.push((false,s));}}}
+ for tab in groups.values_mut(){for s in tab.submenus.iter_mut().flatten(){out.push((false,s));}}
+ for tab in profile_tabs.iter_mut(){for s in tab.submenus.iter_mut().flatten(){out.push((true,s));}}
+ out
+}
+/// After the owner's buttons acted: send each changed shared row of the CPU being edited, keep local rows, put back any
+/// row Arena can't run (Reset All reaches them) and Arena's fixed profile choice.
+fn reconcile(app:&mut training_mod_tui::App<'static>,before:&std::collections::HashMap<(bool,&'static str),SubMenu<'static>>,target:usize){
+ let ready=read(&SESSION).ready()&&CATALOGUE_OK.load(Ordering::Relaxed);
+ let mut sends:Vec<(usize,usize,u8)>=Vec::new();
+ for (profile,s) in all_submenus(app){
+  let Some(old)=before.get(&(profile,s.id)) else{continue;};
+  if serde_json::to_value(&*s).ok()==serde_json::to_value(old).ok(){continue;}
+  match (profile,row_of(s.id)) {
+   (true,Some(r)) if ready&&target<2=>{
+    let new:Vec<u8>=s.toggles.iter().map(|t|t.value).collect();let was:Vec<u8>=old.toggles.iter().map(|t|t.value).collect();
+    if ROWS[r].3 {match new.iter().position(|&v|v!=0){Some(t)=>sends.push((r,t,new[t])),None=>sends.push((r,0,0))}}
+    else{for t in 0..new.len().min(32){if new[t]!=was.get(t).copied().unwrap_or(0){sends.push((r,t,new[t]));}}}
+   }
+   (false,_) if s.id=="update_policy"=>{},
+   _=>{record(124,target as u32,[row_of(s.id).map_or(99,|r|r as u64),profile as u64,ready as u64,0,0,0,0,0]);*s=old.clone();},
+  }
+ }
+ if !sends.is_empty(){
+  let sender=lock_read(&SENDER);let mut queue=lock_write(&OUTBOX);
+  for (r,t,v) in sends {let p=row_packet(target as u8,r,t,v);
+   if queue.push(&sender,p.cpu,p.field,p.index,p.on){record(123,target as u32,[r as u64,t as u64,v as u64,0,0,0,0,0]);}
+  }
+ }
+ if app.cpu_profile_assign!=ARENA_ASSIGN {app.cpu_profile_assign=ARENA_ASSIGN;app.editing_profile_idx=app.editing_profile_idx.map(|_|app.edit_profile());}
+}
+/// The owner's buttons this UI epoch, through Build 5's button handling.
+unsafe fn drive(c:&crate::common::input::Controller,edges:u32,repeat:u32,now:u32)->bool{
+ let released=if LAST_EPOCH.swap(super::arena_native_menu::input_epoch(),Ordering::Relaxed)!=super::arena_native_menu::input_epoch(){
+  LAST_HELD.swap(now,Ordering::Relaxed)&!now}else{0};
+ let mut presses=ButtonBitfield::from_bytes((edges|repeat).to_le_bytes());
+ let mut app=lock_write(&QUICK_MENU_APP);
+ // A greyed row doesn't open: its value stays as saved.
+ if app.page==AppPage::SUBMENU&&disabled_reason(app.selected_submenu().id).is_some(){
+  if crate::common::button_config::button_mapping(crate::common::ButtonConfig::A,c.style,presses){presses.set_a(false);}
+ }
+ let target=app.edit_profile();
+ let before:std::collections::HashMap<(bool,&'static str),SubMenu<'static>>=all_submenus(&mut app).into_iter().map(|(p,s)|((p,s.id),s.clone())).collect();
+ let acted=crate::common::menu::drive_menu(&mut app,c.style,presses,ButtonBitfield::from_bytes(now.to_le_bytes()),ButtonBitfield::from_bytes(released.to_le_bytes()),[false;4]);
+ if !acted {return false;}
+ reconcile(&mut app,&before,target);
+ // Switched CPU: show the other profile (its shared rows are the agreed values).
+ let want=app.edit_profile();
+ if app.loaded_profile!=Some(want){crate::common::menu::load_profile_into_tabs(&mut app,want);app.loaded_profile=Some(want);}
+ assign(&MENU_RECEIVED_INPUT,true);
+ true
+}
+/// P1's console sends its saved shared rows that differ from the defaults, once both consoles are ready.
+fn send_start(state:&Session){
+ if START_SENT.swap(true,Ordering::Relaxed){return;}
+ let saved=*read(&SAVED);let sender=lock_read(&SENDER);let mut queue=lock_write(&OUTBOX);let mut n=0;
+ for target in 0..2 {for r in 0..ROW_COUNT {
+  let (want,have)=(&saved[target][r],&state.rows[target][r]);if want==have{continue;}
+  if ROWS[r].3 {let p=match want.iter().position(|&v|v!=0){Some(t)=>row_packet(target as u8,r,t,want[t]),None=>row_packet(target as u8,r,0,0)};queue.push(&sender,p.cpu,p.field,p.index,p.on);n+=1;}
+  else{for t in 0..ROWS[r].1 as usize{if want[t]!=have[t]{let p=row_packet(target as u8,r,t,want[t].min(ROWS[r].2));queue.push(&sender,p.cpu,p.field,p.index,p.on);n+=1;}}}
+ }}
+ record(122,1,[n,0,0,0,0,0,0,0]);
 }
 pub unsafe fn mapping(idx:i32,s:&mut SomeControllerStruct,out:&mut MappedInputs)->bool {
  if !super::arena::active()||!(0..2).contains(&idx){return false;}
  super::arena_pause::mapping_trace();
  LOCAL.store(idx,Ordering::Relaxed);
- let c=&mut *s.controller;super::arena_native_menu::pad(c.controller_id);let b=c.current_buttons;let down=c.just_down;
- let (edges,repeat)=lock_write(&TUI_INPUT).sample(super::arena_native_menu::input_epoch(),u32::from_le_bytes(b.into_bytes()));
- let menu_down=crate::common::input::ButtonBitfield::from_bytes((edges|repeat).to_le_bytes());
+ let c=&mut *s.controller;super::arena_native_menu::pad(c.controller_id);let b=c.current_buttons;
+ let now=u32::from_le_bytes(b.into_bytes());
+ let (edges,repeat)=lock_write(&TUI_INPUT).sample(super::arena_native_menu::input_epoch(),now);
  let chord=b.b()&&b.dpad_up();let was=OPEN_HELD.swap(chord,Ordering::Relaxed);
  let state=read(&SESSION);
+ if state.ready()&&idx==0&&CATALOGUE_OK.load(Ordering::Relaxed){send_start(&state);}
  // + as offline: count the hold; a hold of HOLD_FRAMES opens the TUI, a shorter press toggles the vanilla menu on release.
  let held_frames=if b.plus()&&!state.exiting{PLUS_FRAMES[idx as usize].fetch_add(1,Ordering::Relaxed)+1}else{0};
  let released=if b.plus(){0}else{PLUS_FRAMES[idx as usize].swap(0,Ordering::Relaxed)};
  let hold_open=held_frames==HOLD_FRAMES&&!is_open();
- if (chord&&!was||hold_open)&&!is_open(){OPEN.store(true,Ordering::Relaxed);OWNER.store(idx,Ordering::Relaxed);record(60,idx as u32,[1,hold_open as u64,0,0,0,0,0,0]);}
- let open=is_open();
- let owner=OWNER.load(Ordering::Relaxed)==idx;
+ if (chord&&!was||hold_open)&&!is_open()&&!state.exiting{open_tui(idx);}
+ let open=is_open();let owner=OWNER.load(Ordering::Relaxed)==idx;
  if released>0&&released<HOLD_FRAMES&&!state.exiting&&!open {
   let sender=lock_write(&SENDER);let mut queue=lock_write(&OUTBOX);
-  let target=!queue.desired(&sender,0,Field::Control,0).map_or(state.paused,|v|v.1);
+  let target=!queue.desired(&sender,0,Field::Control,0).map_or(state.paused,|v|v.2);
   if queue.push(&sender,0,Field::Control,0,target){record(74,idx as u32,[target as u64,0,0,0,0,0,0,0]);}
  }
- if open&&owner&&!chord&&!state.exiting {
-  if menu_down.b(){if !CONFIRM_EXIT.swap(false,Ordering::Relaxed){OPEN.store(false,Ordering::Relaxed);OWNER.store(-1,Ordering::Relaxed);record(60,idx as u32,[0,0,0,0,0,0,0,0]);}}
-  if menu_down.x(){TARGET.fetch_xor(1,Ordering::Relaxed);}
-  if menu_down.y(){PAGE.store((PAGE.load(Ordering::Relaxed)+1)%4,Ordering::Relaxed);CONFIRM_EXIT.store(false,Ordering::Relaxed);}
-  let target=TARGET.load(Ordering::Relaxed) as usize;let page=PAGE.load(Ordering::Relaxed);
-  if page==2 {
-   if !CONFIRM_EXIT.load(Ordering::Relaxed)&&(menu_down.dpad_up()||menu_down.dpad_down()){SESSION_ROW.fetch_xor(1,Ordering::Relaxed);}
-   if menu_down.a(){
-    let exit=SESSION_ROW.load(Ordering::Relaxed)==1;
-    if exit&&!CONFIRM_EXIT.swap(true,Ordering::Relaxed){}else{
-     let sender=lock_write(&SENDER);
-     if lock_write(&OUTBOX).push(&sender,0,Field::Control,exit as u16,exit||!state.paused){record(78,idx as u32,[exit as u64,0,0,0,0,0,0,0]);CONFIRM_EXIT.store(false,Ordering::Relaxed);}
-    }
-   }
-  }else if page==3 {
-   if menu_down.a(){
-    let sender=lock_write(&SENDER);let mut queue=lock_write(&OUTBOX);
-    let held=queue.desired(&sender,target as u8,Field::Shield,22).map_or(state.profiles[target].shield_hold,|v|v.1);
-    queue.push(&sender,target as u8,Field::Shield,22,!held);
-   }
-  }else{
-  let mut menu=lock_write(ui(page));load_values(&mut menu,page,state.profiles[target]);
-  if menu_down.dpad_up(){menu.on_up();}if menu_down.dpad_down(){menu.on_down();}
-  if menu_down.a(){
-   let index=menu.toggles.state.selected_row().unwrap_or(0);
-   let field=if page==0{Field::Trigger}else{Field::Action};
-   let sender=lock_write(&SENDER);let mut queue=lock_write(&OUTBOX);
-   let on=page!=0||!queue.desired(&sender,target as u8,field,index as u16).map_or(state.profiles[target].triggers&(1<<index)!=0,|v|v.1);
-   queue.push(&sender,target as u8,field,index as u16,on);
+ if open&&owner&&state.exiting{close_tui(idx,false);}
+ else if open&&owner&&!(chord&&!was)&&!hold_open {
+  // Presses, held repeats, and releases (the TUI's Y acts on release).
+  let releasing=LAST_HELD.load(Ordering::Relaxed)&!now!=0;
+  if (edges|repeat!=0||releasing)&&drive(c,edges,repeat,now)&&lock_read(&QUICK_MENU_APP).page==AppPage::CLOSE{close_tui(idx,true);}
+  // Agreed rows changed (the other player's edit, or ours applied): show them once nothing of ours is in flight.
+  if is_open()&&RELOAD.load(Ordering::Relaxed)&&!lock_read(&OUTBOX).busy(&lock_read(&SENDER)){
+   RELOAD.store(false,Ordering::Relaxed);
+   let mut app=lock_write(&QUICK_MENU_APP);let p=app.edit_profile();crate::common::menu::load_profile_into_tabs(&mut app,p);
+   assign(&MENU_RECEIVED_INPUT,true);
   }
  }
- }
- if (chord&&!was&&owner)||hold_open||(open&&owner&&(menu_down.b()||menu_down.x()||menu_down.y()||menu_down.dpad_up()||menu_down.dpad_down()||menu_down.a())) {
-  let page=PAGE.load(Ordering::Relaxed);let row=if page==2{SESSION_ROW.load(Ordering::Relaxed)}else if page==3{0}else{lock_read(ui(page)).toggles.state.selected_row().unwrap_or(0) as u32};
-  let value=if is_open(){256|row|(page<<5)|(TARGET.load(Ordering::Relaxed)<<7)|((CONFIRM_EXIT.load(Ordering::Relaxed) as u32)<<9)}else{0};
-  submit_view(value as u16);
- }
- if state.paused&&!open&&!state.exiting&&!chord{super::arena_native_menu::input(c);}
+ if state.paused&&!is_open()&&!state.exiting&&!chord{super::arena_native_menu::input(c);}
  if state.ready(){let mut sender=lock_write(&SENDER);let before=sender.pending;lock_write(&OUTBOX).dispatch(&mut sender);if before.is_none(){if let Some(p)=sender.pending{record(97,idx as u32,[p.word() as u64,p.field as u64,p.index as u64,p.cpu as u64,0,0,0,0]);}}}
  let sender=lock_write(&SENDER);let sym=if crate::arena_probe::sim()>=180{sender.output()}else{0};let transmitting=sender.transmitting();
  // Fighter input stops while: this player drives the TUI, a shared command is in flight, the vanilla menu is open
@@ -156,8 +281,6 @@ pub unsafe fn tick(_b:&mut BattleObjectModuleAccessor,entry:i32,sim:u32){
   for i in 0..2 {LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);}
   record(70,0,[previous as u64,sim as u64,read(&SESSION).signature() as u64,0,0,0,0,0]);
  }
- // CPU cache lifecycle remains tied to simulation; wire decoding uses the
- // native agreed-input clock below, which must keep running during pause.
 }
 pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
  let local=LOCAL.load(Ordering::Relaxed);
@@ -167,7 +290,6 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
   if sender.tick!=before {record(61,local as u32,[sender.output() as u64,sender.tick as u64,sender.pending.map_or(0,|p|p.word()) as u64,sender.attempts as u64,sim as u64,symbols[local as usize] as u64,0,0]);}
   if sender.attempts!=attempts{record(68,local as u32,[sender.attempts as u64,0,sender.pending.map_or(0,|p|p.word()) as u64,sim as u64,0,0,0,0]);}
  }
-
  for entry in 0..2 {
   let decoded=lock_write(&DECODERS)[entry].push(symbols[entry],sim);
   if let Some(p)=decoded {let due=sim+2;
@@ -183,14 +305,11 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
    match result {
     Applied::ItemView=>{super::arena_native_menu::item_view(p.cpu,p.index);record(100,src as u32,[p.cpu as u64,p.index as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0,0]);},
     Applied::ItemSpawn=>{super::arena_native_menu::spawn(src,p.cpu,p.index,sim,state.item_serial);},
-    Applied::Edit{old,new}=>{
-     let i=p.cpu as usize;let profile=state.profiles[i];
-     let vals:Vec<u8>=(0..17).map(|j|((profile.triggers>>j)&1) as u8).collect();
-     {let mut profiles=lock_write(&PROFILES);profiles[i].mash_triggers=serde_json::from_value(serde_json::json!(vals)).unwrap();profiles[i].mash_state=action(profile.action);profiles[i].shield_state=if profile.shield_hold{Shield::HOLD}else{Shield::NONE};}
-     DIRTY[i].store(true,Ordering::Relaxed);
-     record(63,src as u32,[i as u64,p.index as u64,p.on as u64,old as u64,new as u64,sim as u64,p.field as u64,p.seq as u64]);
+    Applied::Row{target,row,toggle,old,new}=>{
+     set_rows(target,&state.rows[target],Some(row));DIRTY[target].store(true,Ordering::Relaxed);RELOAD.store(true,Ordering::Relaxed);
+     record(63,src as u32,[target as u64,row as u64,toggle as u64,old as u64,new as u64,sim as u64,p.seq as u64,state.signature() as u64]);
     },
-    Applied::View{value}=>{if LOCAL.load(Ordering::Relaxed)!=src as i32{OWNER.store(if value&256!=0{src as i32}else{-1},Ordering::Relaxed);apply_view(value);}record(92,src as u32,[value as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0,0,0]);},
+    Applied::View{value}=>{if LOCAL.load(Ordering::Relaxed)!=src as i32{apply_view(value);}record(92,src as u32,[value as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0,0,0]);},
     Applied::Native{old,new}=>{super::arena_native_menu::agreed(p.cpu,new);record(88,src as u32,[p.cpu as u64,old as u64,new as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0]);},
     Applied::Exit{first}=>{if first{super::arena_session::request_exit();}record(79,src as u32,[first as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0,0,0]);},
     // The vanilla menu no longer pauses the game (offline it doesn't): input stops instead, in mapping (TAIGA-1-US-173).
@@ -202,7 +321,8 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
     if matching&&p.field==Field::View{let _=VIEW_DRAFT.compare_exchange(p.index as u32,u32::MAX,Ordering::Relaxed,Ordering::Relaxed);}
     if matching&&p.field==Field::Native{super::arena_native_menu::acknowledged(p.cpu,p.index);}
    }
-   record(67,src as u32,[state.signature() as u64,state.profiles[0].triggers as u64,state.profiles[1].triggers as u64,state.profiles[0].action as u64,state.profiles[1].action as u64,state.next[0] as u64,state.next[1] as u64,state.ready() as u64]);
+   let r=&state.rows;
+   record(67,src as u32,[state.signature() as u64,trigger_mask(&r[0][2]),trigger_mask(&r[1][2]),trigger_mask(&r[0][0]),trigger_mask(&r[1][0]),state.next[0] as u64,state.next[1] as u64,state.ready() as u64]);
   }
  }
  super::arena_native_menu::item_audit(sim);
@@ -225,56 +345,49 @@ pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
  }
  if MISSING_PLAYER[i].swap(false,Ordering::Relaxed){record(69,entry as u32,[0,0,0,0,0,0,0,0]);}
  super::set_current_entry_id(b);refresh_current_profile(entry);if DIRTY[i].swap(false,Ordering::Relaxed){super::mash::full_reset();}
- let state=read(&SESSION);let profile=state.profiles[i];
- let flag=if profile.action==0 {0}else{super::mash::get_command_flag_cat(b,cat)};FLAGS[i].store(flag,Ordering::Relaxed);if i==0 {super::frame_counter::tick_ingame();}
+ let state=read(&SESSION);
+ let flag=super::mash::get_command_flag_cat(b,cat);FLAGS[i].store(flag,Ordering::Relaxed);if i==0 {super::frame_counter::tick_ingame();}
  // The dedicated DTM handlers consume the same synchronized CPU profile.
  // Keep their state updates on the Arena command path, after entry/profile
  // selection, so each CPU advances once per agreed simulation frame.
- if cat==FIGHTER_PAD_COMMAND_CATEGORY1 {
-  super::shield::arena_tick(b);
-  super::ledge::arena_tick(b);
-  // Narrow status observer for hardware: the regular fighter probe samples
-  // every 10 frames and can miss short GuardDamage windows. Capture exact
-  // current/previous GuardDamage frames without changing CPU inputs.
-  let status=StatusModule::status_kind(b);
-  let previous=StatusModule::prev_status_kind(b,0);
-  if status==FIGHTER_STATUS_KIND_GUARD_DAMAGE||previous==FIGHTER_STATUS_KIND_GUARD_DAMAGE {
-   if LAST_GUARD_AUDIT[i].swap(sim,Ordering::Relaxed)!=sim {
-    record(119,entry as u32,[sim as u64,status as u64,previous as u64,
-     profile.triggers as u64,profile.action as u64,0,0,0]);
-   }
+ super::shield::arena_tick(b);
+ super::ledge::arena_tick(b);
+ // Narrow status observer for hardware: the regular fighter probe samples
+ // every 10 frames and can miss short GuardDamage windows. Capture exact
+ // current/previous GuardDamage frames without changing CPU inputs.
+ let status=StatusModule::status_kind(b);
+ let previous=StatusModule::prev_status_kind(b,0);
+ if status==FIGHTER_STATUS_KIND_GUARD_DAMAGE||previous==FIGHTER_STATUS_KIND_GUARD_DAMAGE {
+  if LAST_GUARD_AUDIT[i].swap(sim,Ordering::Relaxed)!=sim {
+   record(119,entry as u32,[sim as u64,status as u64,previous as u64,trigger_mask(&state.rows[i][2]),trigger_mask(&state.rows[i][0]),0,0,0]);
   }
  }
- if sim%10==0 {record(64,entry as u32,[profile.triggers as u64,flag as u32 as u64,StatusModule::status_kind(b) as u64,profile.action as u64,state.signature() as u64,MotionModule::motion_kind(b),0,0]);}flag
+ if sim%10==0 {record(64,entry as u32,[trigger_mask(&state.rows[i][2]),flag as u32 as u64,StatusModule::status_kind(b) as u64,trigger_mask(&state.rows[i][0]),state.signature() as u64,MotionModule::motion_kind(b),0,0]);}flag
 }
 pub unsafe fn aerial_kind(b:&mut BattleObjectModuleAccessor,original:i32)->i32 {
  if !super::arena::active(){return original;}
  let entry=WorkModule::get_int(b,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
  if !(2..4).contains(&entry){return original;}
- let state=read(&SESSION);let selected=state.profiles[entry as usize-2].action;
- if !state.ready()||state.exiting||!(17..22).contains(&selected){return original;}
+ let state=read(&SESSION);
+ if !state.ready()||state.exiting{return original;}
  super::set_current_entry_id(b);refresh_current_profile(entry);
  let kind=super::mash::get_attack_air_kind(b).unwrap_or(original);
- record(113,entry as u32,[selected as u64,original as u32 as u64,kind as u32 as u64,StatusModule::status_kind(b) as u64,MotionModule::motion_kind(b),0,0,0]);
+ if kind!=original{record(113,entry as u32,[trigger_mask(&state.rows[entry as usize-2][0]),original as u32 as u64,kind as u32 as u64,StatusModule::status_kind(b) as u64,MotionModule::motion_kind(b),0,0,0]);}
  kind
 }
+/// The text panel's lines (info_melee), used when Training's own layout isn't there: status only; the TUI itself is
+/// drawn in Training's layout (`arena_ui::draw_native`).
 pub fn lines()->Vec<String>{
  if exiting(){return vec![String::from("Exiting Training..."),String::from("Returning both players to the Arena")];}
- if PAGE.load(Ordering::Relaxed)==2&&is_open(){let row=SESSION_ROW.load(Ordering::Relaxed);let state=read(&SESSION);return vec![String::from("Training Session / No time limit"),String::from("Up/Down A Select | Y Page | B Back"),
-  if CONFIRM_EXIT.load(Ordering::Relaxed){String::from("Exit for both players? A Confirm | B Cancel")}else{String::from("Changes apply to both players")},
-  format!("{} {}",if row==0{">"}else{" "},if state.paused{"Close Training Menu"}else{"Open Training Menu"}),format!("{} Exit Training",if row==1{">"}else{" "})];}
- if PAGE.load(Ordering::Relaxed)==3&&is_open(){let target=TARGET.load(Ordering::Relaxed) as usize;let state=read(&SESSION);let profile=state.profiles[target];let status=if lock_read(&SENDER).pending.is_some(){String::from("Awaiting shared edit")}else{String::from("Applied to both players")};return vec![format!("CPU {}: Shield",target+1),String::from("A Toggle | X CPU | Y Page | B Back"),status,format!("{} [{}] Hold Shield",if profile.shield_hold{">"}else{">"},if profile.shield_hold{"x"}else{" "})];}
-
- if !is_open()&&paused(){return vec![String::from("Training Menu | + Close | Hold + Mod Menu")];}
- let target=TARGET.load(Ordering::Relaxed) as usize;let page=PAGE.load(Ordering::Relaxed);let state=read(&SESSION);let mut menu=lock_write(ui(page));load_values(&mut menu,page,state.profiles[target]);
- let selected=menu.toggles.state.selected_row().unwrap_or(0);let sender=lock_write(&SENDER);
- let status=if sender.failed {String::from("Waiting for agreed input; automatic recovery")}
-  else if let Some(p)=sender.pending{format!("Awaiting {} / attempt {}",if p.field==Field::Hello{"peer setup"}else{"shared edit"},sender.attempts)}
-  else if !state.ready(){if crate::arena_probe::sim()>=900 {String::from("Peer setup missing / mismatched; edits disabled")}else{String::from("Waiting for compatible peer setup...")}}
-  else{format!("Applied | Action: {}",ACTION_NAMES[state.profiles[target].action as usize])};
- let mut lines=vec![format!("{} / CPU {} / {}",if state.paused{"Menu open"}else{"Arena"},target+1,if page==0{"Mash Triggers"}else{"Mash Action"}),String::from("Up/Down A Set | X CPU | Y Page | B Close"),status];
- for (i,t) in menu.toggles.iter().enumerate(){lines.push(format!("{} [{}] {}",if selected==i {">"}else{" "},if t.value!=0 {"x"}else{" "},t.title));}lines
+ let mut lines=Vec::new();
+ if paused()&&!is_open(){lines.push(String::from("Training Menu | + Close | Hold + Mod Menu"));}
+ if REMOTE_OPEN.load(Ordering::Relaxed){lines.push(String::from("Your partner is in the mod menu"));}
+ let sender=lock_read(&SENDER);
+ if sender.failed{lines.push(String::from("Waiting for agreed input; automatic recovery"));}
+ else if !read(&SESSION).ready()&&crate::arena_probe::sim()>=900{lines.push(String::from("Peer setup missing / mismatched; menu edits disabled"));}
+ lines
 }
+pub fn remote_open()->bool{REMOTE_OPEN.load(Ordering::Relaxed)}
 
 // Native UI submits intent; the engine is changed only by agreed network commands.
 pub fn native_submit(row:u8,value:u16)->bool{
@@ -282,7 +395,6 @@ pub fn native_submit(row:u8,value:u16)->bool{
  let sender=lock_write(&SENDER);lock_write(&OUTBOX).push(&sender,row,Field::Native,value,true)
 }
 pub fn native_values()->[u16;4]{read(&SESSION).native}
-pub fn presentation()->(u16,[arena_wire::Profile;2]){(display_view(),read(&SESSION).profiles)}
 pub fn display_view()->u16{let v=VIEW_DRAFT.load(Ordering::Relaxed);if v==u32::MAX{read(&SESSION).view}else{v as u16}}
 pub fn native_exit()->bool{
  let state=read(&SESSION);if state.exiting{return true;}if !state.ready(){return false;}
@@ -294,9 +406,11 @@ pub fn item_submit(category:u8,index:u16,spawn:bool)->bool{
  let state=read(&SESSION);if !state.ready()||state.exiting||!state.paused{return false;}
  let sender=lock_read(&SENDER);lock_write(&OUTBOX).push(&sender,category,if spawn{Field::ItemSpawn}else{Field::ItemView},index,true)
 }
+/// The other console's view: 256 = its player opened the TUI, 0 = closed; below 64, the native menu's focus.
 fn apply_view(value:u16){
+ REMOTE_OPEN.store(value==256,Ordering::Relaxed);
+ if value==256{return;}
+ // A local draft of the native menu's focus wins until it is applied.
  let draft=VIEW_DRAFT.load(Ordering::Relaxed);if draft!=u32::MAX&&draft!=value as u32{return;}
- let open=value&256!=0;OPEN.store(open,Ordering::Relaxed);
- if open {let page=((value>>5)&3) as u32;PAGE.store(page,Ordering::Relaxed);TARGET.store(((value>>7)&1) as u32,Ordering::Relaxed);CONFIRM_EXIT.store(value&512!=0,Ordering::Relaxed);let row=(value&31) as usize;if page==2{SESSION_ROW.store(row as u32,Ordering::Relaxed);}else if page<2{lock_write(ui(page)).toggles.select(row,0);}}
- else{super::arena_native_menu::shared_view(value);}
+ super::arena_native_menu::shared_view(value);
 }
