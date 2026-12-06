@@ -8,7 +8,7 @@
 //!   (`set_hand_NN`) are panes, so the PC steers a hand onto a tile from exact positions and checks each step.
 //!
 //! The PC asks over TCP (port NAV_PORT), one line per request, one JSON line per answer:
-//!   ping                               {"ok":true,"stamp":...}
+//!   ping                               {"ok":true,"stamp":...,"binds":n} (binds > 1: the listener was bound again)
 //!   layouts [max_age_ms]               the layouts drawn in the last max_age_ms (default 250)
 //!   panes <layout> <prefix>[,<prefix>] every pane of that layout whose name starts with a prefix ("*" = all)
 //!   text <layout> <pane>               a text pane's string (the caller knows from the layout file it is a txt1 pane)
@@ -34,6 +34,8 @@ static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 static DRAWN: LazyLock<Mutex<HashMap<String, (u64, u64)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static DRAWS: AtomicU64 = AtomicU64::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// Listener binds since boot (ping's `binds`): more than 1 means the listener broke and was bound again.
+static BINDS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Serialize, Clone)]
 pub struct PaneInfo {
@@ -132,6 +134,7 @@ fn serve() {
     loop {
         let listener = bind();
         binds += 1;
+        BINDS.store(binds as u64, Ordering::Relaxed);
         crate::logging::info!("nav: listening on {NAV_PORT} (bind {binds})");
         accept_until_broken(&listener);
         // Drop the listener (closes it) and bind again. Seen on Switch 1 (2026-12-05/06): after Create Arena's name
@@ -233,7 +236,7 @@ fn handle(line: &str) -> String {
     match words.next() {
         Some("ping") => serde_json::json!({
             "ok": true, "stamp": crate::common::build_stamp::DTM_BUILD_STAMP, "ms": now_ms(),
-            "draws": DRAWS.load(Ordering::Relaxed)
+            "draws": DRAWS.load(Ordering::Relaxed), "binds": BINDS.load(Ordering::Relaxed)
         })
         .to_string(),
         // TAIGA-1-US-47: what Training left set, and the game's battle setting (read only).
