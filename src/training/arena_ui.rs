@@ -94,9 +94,10 @@ static STAGE_SCREEN_SEEN: AtomicBool = AtomicBool::new(false);
 const STAGE_SCREEN_QUIET_SIMS: u32 = 300;
 
 /// Pokémon Stadium (1 and 2) draws the start's Ready and GO! on its big screen through `info_aurora_pokesta`, apart from the HUD's
-/// `info_center` (TAIGA-1-US-169: the user saw a GO! with the HUD's hidden). In a quick-start match its text panes (the centre
-/// text, the info lines and the text parts) are hidden for the first `STAGE_SCREEN_QUIET_SIMS` frames; the screen's picture and
-/// anything it shows later stay. Operation 126 records the first such draw of a match: panes hidden and the sim frame.
+/// `info_center` (TAIGA-1-US-169: the user saw a GO! with the HUD's hidden). Those are the layout's `count_txt` group
+/// (`set_txt_count_01..05`, `set_txt_01..08`: the countdown, Ready and GO!), apart from its `info` group (the stage's own lines).
+/// In a quick-start match `count_txt` is hidden for the first `STAGE_SCREEN_QUIET_SIMS` frames; the screen's picture, its info
+/// and anything it shows later stay. Operation 126 records the first such draw of a match: panes hidden and the sim frame.
 pub unsafe fn hide_stage_screen_start(root: &Pane, layout_name: &str) {
     if layout_name != "info_aurora_pokesta" || !crate::arena_probe::quick_start() {
         return;
@@ -106,18 +107,9 @@ pub unsafe fn hide_stage_screen_start(root: &Pane, layout_name: &str) {
         return;
     }
     let mut hidden = 0u64;
-    let mut hide = |name: &str| {
-        if let Some(p) = find(root, name) {
-            p.set_visible(false);
-            hidden += 1;
-        }
-    };
-    hide("set_txt_00");
-    for i in 0..5 {
-        hide(&format!("set_txt_info_{:02}", i));
-    }
-    for i in 1..=40 {
-        hide(&format!("set_part_{:02}", i));
+    if let Some(p) = find(root, "count_txt") {
+        p.set_visible(false);
+        hidden = 1;
     }
     if !STAGE_SCREEN_SEEN.swap(true, Ordering::Relaxed) {
         crate::arena_probe::record(126, 0, [hidden, sim as u64, 0, 0, 0, 0, 0, 0]);
