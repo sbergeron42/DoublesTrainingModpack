@@ -9,6 +9,13 @@ use training_mod_tui::{SubMenu,SubMenuType,InputControl,StatefulTable,Toggle};
 use super::arena_wire::{self,Field,Decoder,Session,Sender,Applied,ACTION_NAMES};
 const MAX:AtomicU32=AtomicU32::new(u32::MAX);const EMPTY:AtomicU64=AtomicU64::new(0);
 static OPEN:AtomicBool=AtomicBool::new(false);
+/// The console (local player index) whose player opened the TUI; -1 when closed. As offline, only that player drives
+/// the TUI and loses fighter input while it is open (TAIGA-1-US-173).
+static OWNER:AtomicI32=AtomicI32::new(-1);
+/// Frames + has been held, per local player. As offline (button_config): a tap under HOLD_FRAMES toggles the vanilla
+/// Training menu, holding HOLD_FRAMES opens the TUI.
+static PLUS_FRAMES:[AtomicU32;2]=[AtomicU32::new(0),AtomicU32::new(0)];
+const HOLD_FRAMES:u32=10;
 static OPEN_HELD:AtomicBool=AtomicBool::new(false);
 static TUI_INPUT:RwLock<arena_wire::EpochMenuButtons>=RwLock::new(arena_wire::EpochMenuButtons::new());
 static TARGET:AtomicU32=AtomicU32::new(0);
@@ -59,7 +66,7 @@ pub fn begin(){
  }
  let mut m=lock_write(&MENU);m.cpu_profile_assign[1]=0;m.cpu_profile_assign[2]=1;
 }
-pub fn finish(){OPEN.store(false,Ordering::Relaxed);lock_write(&SENDER).pending=None;}
+pub fn finish(){OPEN.store(false,Ordering::Relaxed);OWNER.store(-1,Ordering::Relaxed);for f in &PLUS_FRAMES{f.store(0,Ordering::Relaxed);}lock_write(&SENDER).pending=None;}
 pub fn exiting()->bool{read(&SESSION).exiting}
 pub fn paused()->bool{read(&SESSION).paused}
 pub fn is_open()->bool{OPEN.load(Ordering::Relaxed)}
@@ -74,15 +81,21 @@ pub unsafe fn mapping(idx:i32,s:&mut SomeControllerStruct,out:&mut MappedInputs)
  let (edges,repeat)=lock_write(&TUI_INPUT).sample(super::arena_native_menu::input_epoch(),u32::from_le_bytes(b.into_bytes()));
  let menu_down=crate::common::input::ButtonBitfield::from_bytes((edges|repeat).to_le_bytes());
  let chord=b.b()&&b.dpad_up();let was=OPEN_HELD.swap(chord,Ordering::Relaxed);
- if chord&&!was&&!is_open(){OPEN.store(true,Ordering::Relaxed);record(60,idx as u32,[1,0,0,0,0,0,0,0]);}
- let open=is_open();let state=read(&SESSION);
- if down.plus()&&!state.exiting {
+ let state=read(&SESSION);
+ // + as offline: count the hold; a hold of HOLD_FRAMES opens the TUI, a shorter press toggles the vanilla menu on release.
+ let held_frames=if b.plus()&&!state.exiting{PLUS_FRAMES[idx as usize].fetch_add(1,Ordering::Relaxed)+1}else{0};
+ let released=if b.plus(){0}else{PLUS_FRAMES[idx as usize].swap(0,Ordering::Relaxed)};
+ let hold_open=held_frames==HOLD_FRAMES&&!is_open();
+ if (chord&&!was||hold_open)&&!is_open(){OPEN.store(true,Ordering::Relaxed);OWNER.store(idx,Ordering::Relaxed);record(60,idx as u32,[1,hold_open as u64,0,0,0,0,0,0]);}
+ let open=is_open();
+ let owner=OWNER.load(Ordering::Relaxed)==idx;
+ if released>0&&released<HOLD_FRAMES&&!state.exiting&&!open {
   let sender=lock_write(&SENDER);let mut queue=lock_write(&OUTBOX);
   let target=!queue.desired(&sender,0,Field::Control,0).map_or(state.paused,|v|v.1);
   if queue.push(&sender,0,Field::Control,0,target){record(74,idx as u32,[target as u64,0,0,0,0,0,0,0]);}
  }
- if open&&!chord&&!state.exiting {
-  if menu_down.b(){if !CONFIRM_EXIT.swap(false,Ordering::Relaxed){OPEN.store(false,Ordering::Relaxed);record(60,idx as u32,[0,0,0,0,0,0,0,0]);}}
+ if open&&owner&&!chord&&!state.exiting {
+  if menu_down.b(){if !CONFIRM_EXIT.swap(false,Ordering::Relaxed){OPEN.store(false,Ordering::Relaxed);OWNER.store(-1,Ordering::Relaxed);record(60,idx as u32,[0,0,0,0,0,0,0,0]);}}
   if menu_down.x(){TARGET.fetch_xor(1,Ordering::Relaxed);}
   if menu_down.y(){PAGE.store((PAGE.load(Ordering::Relaxed)+1)%4,Ordering::Relaxed);CONFIRM_EXIT.store(false,Ordering::Relaxed);}
   let target=TARGET.load(Ordering::Relaxed) as usize;let page=PAGE.load(Ordering::Relaxed);
@@ -113,7 +126,7 @@ pub unsafe fn mapping(idx:i32,s:&mut SomeControllerStruct,out:&mut MappedInputs)
   }
  }
  }
- if (chord&&!was)||(open&&(menu_down.b()||menu_down.x()||menu_down.y()||menu_down.dpad_up()||menu_down.dpad_down()||menu_down.a())) {
+ if (chord&&!was&&owner)||hold_open||(open&&owner&&(menu_down.b()||menu_down.x()||menu_down.y()||menu_down.dpad_up()||menu_down.dpad_down()||menu_down.a())) {
   let page=PAGE.load(Ordering::Relaxed);let row=if page==2{SESSION_ROW.load(Ordering::Relaxed)}else if page==3{0}else{lock_read(ui(page)).toggles.state.selected_row().unwrap_or(0) as u32};
   let value=if is_open(){256|row|(page<<5)|(TARGET.load(Ordering::Relaxed)<<7)|((CONFIRM_EXIT.load(Ordering::Relaxed) as u32)<<9)}else{0};
   submit_view(value as u16);
@@ -121,7 +134,9 @@ pub unsafe fn mapping(idx:i32,s:&mut SomeControllerStruct,out:&mut MappedInputs)
  if state.paused&&!open&&!state.exiting&&!chord{super::arena_native_menu::input(c);}
  if state.ready(){let mut sender=lock_write(&SENDER);let before=sender.pending;lock_write(&OUTBOX).dispatch(&mut sender);if before.is_none(){if let Some(p)=sender.pending{record(97,idx as u32,[p.word() as u64,p.field as u64,p.index as u64,p.cpu as u64,0,0,0,0]);}}}
  let sender=lock_write(&SENDER);let sym=if crate::arena_probe::sim()>=180{sender.output()}else{0};let transmitting=sender.transmitting();
- if open||transmitting||chord||state.paused||state.exiting||down.plus() {
+ // Fighter input stops while: this player drives the TUI, a shared command is in flight, the vanilla menu is open
+ // (for everyone, as offline), the session is exiting, or + is down (it opens a menu, never reaches a fighter).
+ if open&&owner||transmitting||chord||state.paused||state.exiting||b.plus()||released>0 {
   *out=MappedInputs::empty();
   if sym!=0 {out.buttons=if sym>>16==1{Buttons::APPEAL_HI|Buttons::APPEAL_SL|Buttons::APPEAL_SR}else{Buttons::APPEAL_LW|Buttons::APPEAL_SL|Buttons::APPEAL_SR};
    let bytes=sym.to_le_bytes();out.lstick_x=bytes[0] as i8;out.lstick_y=bytes[1] as i8;out.rstick_x=0;out.rstick_y=0;
@@ -175,10 +190,11 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
      DIRTY[i].store(true,Ordering::Relaxed);
      record(63,src as u32,[i as u64,p.index as u64,p.on as u64,old as u64,new as u64,sim as u64,p.field as u64,p.seq as u64]);
     },
-    Applied::View{value}=>{if LOCAL.load(Ordering::Relaxed)!=src as i32{apply_view(value);}record(92,src as u32,[value as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0,0,0]);},
+    Applied::View{value}=>{if LOCAL.load(Ordering::Relaxed)!=src as i32{OWNER.store(if value&256!=0{src as i32}else{-1},Ordering::Relaxed);apply_view(value);}record(92,src as u32,[value as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0,0,0]);},
     Applied::Native{old,new}=>{super::arena_native_menu::agreed(p.cpu,new);record(88,src as u32,[p.cpu as u64,old as u64,new as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0]);},
     Applied::Exit{first}=>{if first{super::arena_session::request_exit();}record(79,src as u32,[first as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0,0,0]);},
-    Applied::Pause{old,new}=>{super::arena_pause::set(new);record(75,src as u32,[old as u64,new as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0,0]);},
+    // The vanilla menu no longer pauses the game (offline it doesn't): input stops instead, in mapping (TAIGA-1-US-173).
+    Applied::Pause{old,new}=>{record(75,src as u32,[old as u64,new as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0,0]);},
     _=>record(66,src as u32,[match result{Applied::Hello=>1,Applied::Duplicate=>2,_=>3},p.word() as u64,state.ready() as u64,p.seq as u64,0,0,0,0]),
    }
    if result!=Applied::Rejected&&LOCAL.load(Ordering::Relaxed)==src as i32 {
@@ -246,17 +262,17 @@ pub fn lines()->Vec<String>{
  if exiting(){return vec![String::from("Exiting Training..."),String::from("Returning both players to the Arena")];}
  if PAGE.load(Ordering::Relaxed)==2&&is_open(){let row=SESSION_ROW.load(Ordering::Relaxed);let state=read(&SESSION);return vec![String::from("Training Session / No time limit"),String::from("Up/Down A Select | Y Page | B Back"),
   if CONFIRM_EXIT.load(Ordering::Relaxed){String::from("Exit for both players? A Confirm | B Cancel")}else{String::from("Changes apply to both players")},
-  format!("{} {}",if row==0{">"}else{" "},if state.paused{"Resume"}else{"Pause"}),format!("{} Exit Training",if row==1{">"}else{" "})];}
+  format!("{} {}",if row==0{">"}else{" "},if state.paused{"Close Training Menu"}else{"Open Training Menu"}),format!("{} Exit Training",if row==1{">"}else{" "})];}
  if PAGE.load(Ordering::Relaxed)==3&&is_open(){let target=TARGET.load(Ordering::Relaxed) as usize;let state=read(&SESSION);let profile=state.profiles[target];let status=if lock_read(&SENDER).pending.is_some(){String::from("Awaiting shared edit")}else{String::from("Applied to both players")};return vec![format!("CPU {}: Shield",target+1),String::from("A Toggle | X CPU | Y Page | B Back"),status,format!("{} [{}] Hold Shield",if profile.shield_hold{">"}else{">"},if profile.shield_hold{"x"}else{" "})];}
 
- if !is_open()&&paused(){return vec![String::from("PAUSED | + Resume | B+Up CPU Menu")];}
+ if !is_open()&&paused(){return vec![String::from("Training Menu | + Close | Hold + Mod Menu")];}
  let target=TARGET.load(Ordering::Relaxed) as usize;let page=PAGE.load(Ordering::Relaxed);let state=read(&SESSION);let mut menu=lock_write(ui(page));load_values(&mut menu,page,state.profiles[target]);
  let selected=menu.toggles.state.selected_row().unwrap_or(0);let sender=lock_write(&SENDER);
  let status=if sender.failed {String::from("Waiting for agreed input; automatic recovery")}
   else if let Some(p)=sender.pending{format!("Awaiting {} / attempt {}",if p.field==Field::Hello{"peer setup"}else{"shared edit"},sender.attempts)}
   else if !state.ready(){if crate::arena_probe::sim()>=900 {String::from("Peer setup missing / mismatched; edits disabled")}else{String::from("Waiting for compatible peer setup...")}}
   else{format!("Applied | Action: {}",ACTION_NAMES[state.profiles[target].action as usize])};
- let mut lines=vec![format!("{} / CPU {} / {}",if state.paused{"PAUSED"}else{"Arena"},target+1,if page==0{"Mash Triggers"}else{"Mash Action"}),format!("Up/Down A Set | X CPU | Y Page | + {}",if state.paused{"Resume"}else{"Pause"}),status];
+ let mut lines=vec![format!("{} / CPU {} / {}",if state.paused{"Menu open"}else{"Arena"},target+1,if page==0{"Mash Triggers"}else{"Mash Action"}),String::from("Up/Down A Set | X CPU | Y Page | B Close"),status];
  for (i,t) in menu.toggles.iter().enumerate(){lines.push(format!("{} [{}] {}",if selected==i {">"}else{" "},if t.value!=0 {"x"}else{" "},t.title));}lines
 }
 

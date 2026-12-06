@@ -339,7 +339,7 @@ pub unsafe fn draw_training(){
  let key=(menu as u64)<<20^(row as u64)<<12^(pending as u64)<<11^(refresh&0x7ff);
  if LABELLED.swap(key,Ordering::Relaxed)==key{return;}
  label(menu,0x3b0,"2 (fixed)");
- let help=if pending{"Sending shared edit... Gameplay updates on resume."}else{match row{1=>"Both CPUs: shared damage, applied on resume.",2=>"Both CPUs: shared fixed damage, applied on resume.",3=>"Two CPUs are available to both players.",4=>"Shared CPU behavior (Control unavailable). B+Up: mash options.",5=>"Items: L/R category, D-pad select, A create, B back. Native limits apply.",12=>"Shared P1 damage (first human). Applied on resume.",13=>"Quit Training for both players and return to the Arena.",6=>"Other Settings: P1 damage is supported.",_=>"Not yet available online. + Resume | B+Up CPU menu"}};
+ let help=if pending{"Sending shared edit..."}else{match row{1=>"Both CPUs: shared damage.",2=>"Both CPUs: shared fixed damage.",3=>"Two CPUs are available to both players.",4=>"Shared CPU behavior (Control unavailable). Hold +: mash options.",5=>"Items: L/R category, D-pad select, A create, B back. Native limits apply.",12=>"Shared P1 damage (first human).",13=>"Quit Training for both players and return to the Arena.",6=>"Other Settings: P1 damage is supported.",_=>"Not yet available online. + Close | Hold + mod menu"}};
  // Text references have their pane handle at +8; numeric references above
  // already name that handle. Do not mistake the reference vtable for a pane.
  label(menu,0x350,help);
