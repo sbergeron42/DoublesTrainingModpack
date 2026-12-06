@@ -94,7 +94,7 @@ pub unsafe fn practice_tick(b:&mut BattleObjectModuleAccessor){
         if HELD[entry as usize].swap(held,Ordering::Relaxed)!=held {
             crate::arena_probe::record(52,entry as u32,[held as u64,(sim+2) as u64,
                 crate::arena_probe::practice_round() as u64,0,0,0,0,0]);
-            if held!=0&&sim>=180 {
+            if held!=0&&sim>=crate::arena_probe::practice_start_sim() {
                 let due=sim+2;let cell=&QUEUE[due as usize%8];let old=cell.load(Ordering::Relaxed);
                 let mask=if (old>>32) as u32==due {old as u32}else{0};
                 cell.store(((due as u64)<<32)|(mask|(1<<entry)) as u64,Ordering::Relaxed);

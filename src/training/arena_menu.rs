@@ -133,7 +133,7 @@ pub unsafe fn mapping(idx:i32,s:&mut SomeControllerStruct,out:&mut MappedInputs)
  }
  if state.paused&&!open&&!state.exiting&&!chord{super::arena_native_menu::input(c);}
  if state.ready(){let mut sender=lock_write(&SENDER);let before=sender.pending;lock_write(&OUTBOX).dispatch(&mut sender);if before.is_none(){if let Some(p)=sender.pending{record(97,idx as u32,[p.word() as u64,p.field as u64,p.index as u64,p.cpu as u64,0,0,0,0]);}}}
- let sender=lock_write(&SENDER);let sym=if crate::arena_probe::sim()>=180{sender.output()}else{0};let transmitting=sender.transmitting();
+ let sender=lock_write(&SENDER);let sym=if crate::arena_probe::sim()>=crate::arena_probe::practice_start_sim(){sender.output()}else{0};let transmitting=sender.transmitting();
  // Fighter input stops while: this player drives the TUI, a shared command is in flight, the vanilla menu is open
  // (for everyone, as offline), the session is exiting, or + is down (it opens a menu, never reaches a fighter).
  if open&&owner||transmitting||chord||state.paused||state.exiting||b.plus()||released>0 {
@@ -161,7 +161,7 @@ pub unsafe fn tick(_b:&mut BattleObjectModuleAccessor,entry:i32,sim:u32){
 }
 pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
  let local=LOCAL.load(Ordering::Relaxed);
- if (0..2).contains(&local)&&crate::arena_probe::sim()>=180 {
+ if (0..2).contains(&local)&&crate::arena_probe::sim()>=crate::arena_probe::practice_start_sim() {
   let mut sender=lock_write(&SENDER);let before=sender.tick;let attempts=sender.attempts;
   sender.observe(symbols[local as usize]);
   if sender.tick!=before {record(61,local as u32,[sender.output() as u64,sender.tick as u64,sender.pending.map_or(0,|p|p.word()) as u64,sender.attempts as u64,sim as u64,symbols[local as usize] as u64,0,0]);}

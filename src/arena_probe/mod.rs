@@ -247,3 +247,8 @@ pub fn training_active() -> bool { training_init::enabled() }
 pub fn practice_round() -> u32 { training_init::round() }
 pub fn record(op:u32,slot:u32,values:[u64;8]) { unsafe { let mut e=event(op,slot,CALL.fetch_add(1,Ordering::Relaxed),0);e.values=values;push(e); } }
 pub fn sim() -> u32 { unsafe {word(base()+0x52c5184)} }
+/// The sim frame Arena practice starts its shared session at: the peers' handshake through the input stream, its held
+/// markers and the native menu. 180 cleared the vanilla entrances and READY/GO, and fighter input waited for it. With the
+/// quick start (TAIGA-1-US-169: the entrance state ends at sim 3, ready-go right after) it's 10, so players can move at
+/// once. Decided from this match's rules, the same on both consoles.
+pub fn practice_start_sim() -> u32 { if training_init::quick_start() {10} else {180} }

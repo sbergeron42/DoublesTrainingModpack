@@ -22,6 +22,8 @@ unsafe fn put8(p:usize,v:u8) {core::ptr::write_volatile(p as *mut u8,v);}
 unsafe fn put32(p:usize,v:u32) {core::ptr::write_volatile(p as *mut u32,v);}
 pub(super) fn enabled()->bool {false} // Never activate the full local Training runtime.
 pub(super) fn round()->u32 {ROUND.load(Ordering::Relaxed)}
+/// This match took the quick start (no entrances or READY/GO, TAIGA-1-US-169).
+pub fn quick_start()->bool {QUICK_START.load(Ordering::Relaxed)}
 fn observing()->bool {round()>0 && unsafe {word(base()+0x53050f0)==0x7010200}}
 unsafe fn snapshot(op:u32) {
     let r=base()+0x52c51b0;

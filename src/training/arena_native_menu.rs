@@ -203,7 +203,7 @@ unsafe fn arena_native_update(component:usize){
  if epoch%120==0 {let t=super::arena_pause::trace();crate::arena_probe::record(106,0,[epoch as u64,t[0],t[1],t[2],t[3],w(base()+0x52b92e8) as u64,w(base()+0x52b92ec) as u64,0]);}
  let state=p(component+0x50);let task=if state==0{0}else{p(state+8)};let menu=if task==0{0}else{p(task+0x80)};
  if menu==0{original!()(component);return;}MENU.store(menu,Ordering::Relaxed);
- if crate::arena_probe::sim()>180&&!STARTED.swap(true,Ordering::Relaxed){put(state+0x228,1);put(state+0x232,0);display_value(menu,0,2);crate::arena_probe::record(84,0,[w(menu+0xb40) as u64,w(menu+0xb44) as u64,w(menu+0xb4c) as u64,0,0,0,0,0]);}
+ if crate::arena_probe::sim()>crate::arena_probe::practice_start_sim()&&!STARTED.swap(true,Ordering::Relaxed){put(state+0x228,1);put(state+0x232,0);display_value(menu,0,2);crate::arena_probe::record(84,0,[w(menu+0xb40) as u64,w(menu+0xb44) as u64,w(menu+0xb4c) as u64,0,0,0,0,0]);}
  let open=super::arena_menu::paused()&&!super::arena_menu::is_open()&&!super::arena_menu::exiting();let old=OPEN.swap(open,Ordering::Relaxed);
  if open&&!old {
   // Reopen the agreed/drafted view, not each console's remembered native page.
@@ -274,7 +274,7 @@ unsafe fn arena_native_update(component:usize){
 // Apply on each fighter's first simulation callback after agreement/resume.
 // Never run Training's battle controller or mutate gameplay from native UI.
 pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
- if entry>=4||crate::arena_probe::sim()<180{return;}
+ if entry>=4||crate::arena_probe::sim()<crate::arena_probe::practice_start_sim(){return;}
  if entry<2{HUMAN[entry].store(boma as *mut _ as usize,Ordering::Relaxed);}
  let status=StatusModule::status_kind(boma) as u32;
  if STATUS[entry].swap(status,Ordering::Relaxed)!=status&&(status==*FIGHTER_STATUS_KIND_REBIRTH as u32||status==*FIGHTER_STATUS_KIND_ENTRY as u32){BEHAVIOR[entry].store(u32::MAX,Ordering::Relaxed);FIXED[entry].store(u32::MAX,Ordering::Relaxed);DAMAGE_REV[entry].store(u32::MAX,Ordering::Relaxed);}
