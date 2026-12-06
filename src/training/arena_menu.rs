@@ -196,6 +196,8 @@ unsafe fn drive(c:&crate::common::input::Controller,edges:u32,repeat:u32,now:u32
  let released=if LAST_EPOCH.swap(super::arena_native_menu::input_epoch(),Ordering::Relaxed)!=super::arena_native_menu::input_epoch(){
   LAST_HELD.swap(now,Ordering::Relaxed)&!now}else{0};
  let mut presses=ButtonBitfield::from_bytes((edges|repeat).to_le_bytes());
+ // The key help glyphs follow the owner's controller, as offline.
+ assign(&crate::common::menu::MENU_CONTROLLER_STYLE,c.style);
  let mut app=lock_write(&QUICK_MENU_APP);
  // A greyed row doesn't open: its value stays as saved.
  if app.page==AppPage::SUBMENU&&disabled_reason(app.selected_submenu().id).is_some(){
