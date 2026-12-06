@@ -67,6 +67,10 @@ pub unsafe fn dtm_handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u
     crate::common::nav::on_draw(layout_name, root_pane as *const Pane);
     if crate::arena_probe::arena_active() { super::arena::observe_layout(layout_name); }
     if layout_name == "info_melee" && crate::arena_probe::arena_active() { super::arena_ui::draw(root_pane); }
+    // Arena practice starts with no 3, 2, 1 (TAIGA-1-US-169): the start layout's number panes, hidden as it draws.
+    if crate::arena_probe::arena_active() && super::arena_ui::is_countdown_layout(layout_name) {
+        super::arena_ui::hide_countdown(root_pane, layout_name);
+    }
     if layout_name == "main_menu" {
         // Out of Training: drop what its character select left set (TAIGA-1-US-47).
         crate::training::doubles::on_main_menu();

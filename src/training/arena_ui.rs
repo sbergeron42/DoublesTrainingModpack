@@ -46,48 +46,52 @@ fn graft(data:&[u8])->Option<Vec<u8>> {
  root.insert(at?,part);arc.files[index].data=flyt(&base,root);let mut bytes=Vec::new();arc.write(&mut bytes).ok()?;Some(bytes)
 }
 static CACHE:OnceLock<Option<Vec<u8>>>=OnceLock::new();
-static COUNTDOWN_CACHE:OnceLock<Option<Vec<u8>>>=OnceLock::new();
 
-// The countdown animation owns pane visibility. Remove its number geometry
-// from the loaded layout so animation can still run and release Arena input.
-fn hide_countdown_numbers(mut arc: SarcFile, index: usize) -> Option<Vec<u8>> {
-    let layout = &arc.files[index].data;
-    let mut parts = sections(layout)?;
-    let mut hidden = 0;
-    for part in &mut parts {
-        if !part.starts_with(b"pic1") || part.len() < 84 { continue; }
-        let field = &part[12..36];
-        let len = field.iter().position(|&c| c == 0).unwrap_or(field.len());
-        if field[..len].starts_with(b"count_") {
-            pf(part, 76, 0.0);
-            pf(part, 80, 0.0);
+/// The countdown's number panes in the start layout (TAIGA-1-US-169): 3, 2 and 1 (count_03..count_01, three pictures each) and
+/// the five-second count's 5 to 1 (count_15..count_11). GO is another pane (go_*): it stays.
+const COUNTDOWN_PANES: [&str; 8] = ["count_03", "count_02", "count_01", "count_15", "count_14", "count_13", "count_12", "count_11"];
+
+/// Whether a drawn layout is the battle start/end layout with the countdown: `info_center` with its region suffix, as the game
+/// names it from its file (`blyt/info_center+us_en.bflyt`). Not `info_center_txt`.
+///
+/// The pilot's two attempts both looked for `info_center` exactly: the archive patch for `blyt/info_center.bflyt` (never in the
+/// archive, so operation 121 never ran) and, by the handoff's account, a draw-time hide of the same name.
+pub fn is_countdown_layout(name: &str) -> bool {
+    name == "info_center" || name.starts_with("info_center+")
+}
+
+static COUNTDOWN_SEEN: AtomicBool = AtomicBool::new(false);
+
+/// Arena practice starts with no 3, 2, 1 (TAIGA-1-US-169): the countdown's number panes are hidden as the start layout draws, each
+/// frame, after its animation set them. The animation, its timing and Arena's input release are untouched: only what's drawn
+/// changes. Operation 122 records the first such draw of a match with the layout's name.
+pub unsafe fn hide_countdown(root: &Pane, layout_name: &str) {
+    let mut hidden = 0u64;
+    for name in COUNTDOWN_PANES {
+        if let Some(p) = find(root, name) {
+            p.set_visible(false);
             hidden += 1;
         }
     }
-    // 3 pictures per digit for the normal countdown, plus 5 alternate digits.
-    if hidden != 14 { return None; }
-    arc.files[index].data = flyt(layout, parts);
-    let mut bytes = Vec::new();
-    arc.write(&mut bytes).ok()?;
-    Some(bytes)
+    if !COUNTDOWN_SEEN.swap(true, Ordering::Relaxed) {
+        let mut words = [0u64; 8];
+        words[0] = hidden;
+        for (i, chunk) in layout_name.as_bytes().chunks(8).take(7).enumerate() {
+            let mut w = [0u8; 8];
+            w[..chunk.len()].copy_from_slice(chunk);
+            words[i + 1] = u64::from_le_bytes(w);
+        }
+        crate::arena_probe::record(122, 0, words);
+    }
 }
 
 pub unsafe fn inject(ctx:&mut skyline::hooks::InlineCtx)->bool {
  if !crate::arena_probe::arena_active(){return false;}
  let data=std::slice::from_raw_parts(ctx.registers[21].x() as *const u8,ctx.registers[1].x() as usize);
  let Ok(arc)=SarcFile::read(data) else{return false;};
- if let Some(index)=arc.files.iter().position(|f| f.name.as_deref()==Some("blyt/info_center.bflyt")) {
-  let replacement=COUNTDOWN_CACHE.get_or_init(|| {
-   let result=hide_countdown_numbers(arc,index);
-   crate::arena_probe::record(121,0,[result.is_some() as u64,data.len() as u64,0,0,0,0,0,0]);
-   result
-  });
-  if let Some(b)=replacement {
-   ctx.registers[21].set_x(b.as_ptr() as u64);
-   for i in [1,23,24] {ctx.registers[i].set_x(b.len() as u64);}
-  }
-  return true;
- }
+ // The countdown archive's layout patch (operation 121) is gone (TAIGA-1-US-169): it looked for `blyt/info_center.bflyt`, which
+ // the archive names `blyt/info_center+us_en.bflyt`, and a fixed one would copy the 15 MB archive. `hide_countdown` hides the
+ // numbers as they draw instead.
  if !arc.files.iter().any(|f|f.name.as_deref()==Some("blyt/info_melee.bflyt")){return false;}
  let replacement=CACHE.get_or_init(||{let out=graft(data);crate::arena_probe::record(65,0,[data.len() as u64,out.as_ref().map_or(0,|b|b.len()) as u64,0,0,0,0,0,0]);out});
  if let Some(b)=replacement {ctx.registers[21].set_x(b.as_ptr() as u64);for i in [1,23,24]{ctx.registers[i].set_x(b.len() as u64);}}
@@ -96,7 +100,7 @@ pub unsafe fn inject(ctx:&mut skyline::hooks::InlineCtx)->bool {
 /// Named panes the Arena draw code uses, found once per parent pane and checked by name before each use. Searching
 /// the layout tree for each of them every frame held Arena practice at 45 fps (TAIGA-1-US-172). Cleared at match start.
 static FOUND:std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(usize,u64),usize>>>=std::sync::LazyLock::new(Default::default);
-pub fn forget_panes(){if let Ok(mut f)=FOUND.lock(){f.clear();}LAST_TUI.store(u64::MAX,Ordering::Relaxed);}
+pub fn forget_panes(){if let Ok(mut f)=FOUND.lock(){f.clear();}LAST_TUI.store(u64::MAX,Ordering::Relaxed);COUNTDOWN_SEEN.store(false,Ordering::Relaxed);}
 fn name_hash(name:&str)->u64{name.bytes().fold(0xcbf29ce484222325u64,|h,b|(h^b as u64).wrapping_mul(0x100000001b3))}
 unsafe fn named(pane:usize,name:&str)->bool{
  let stored=&(*(pane as *const Pane)).name;let bytes=name.as_bytes();
