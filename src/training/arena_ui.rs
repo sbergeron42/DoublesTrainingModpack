@@ -61,6 +61,48 @@ pub fn is_countdown_layout(name: &str) -> bool {
 }
 
 static COUNTDOWN_SEEN: AtomicBool = AtomicBool::new(false);
+static COUNTDOWN_TEXT_SEEN: AtomicU64 = AtomicU64::new(0);
+
+/// Every layout drawn in an Arena match, once each by name (operation 124: up to 56 bytes of the name): which layout draws what
+/// on screen (TAIGA-1-US-169's countdown search). Cleared at match start.
+static LAYOUTS_SEEN: std::sync::LazyLock<std::sync::Mutex<Vec<u64>>> = std::sync::LazyLock::new(Default::default);
+pub fn note_layout(name: &str) {
+    let h = name_hash(name);
+    let Ok(mut seen) = LAYOUTS_SEEN.lock() else { return };
+    if seen.contains(&h) || seen.len() >= 256 {
+        return;
+    }
+    seen.push(h);
+    let mut words = [0u64; 8];
+    for (i, chunk) in name.as_bytes().chunks(8).take(7).enumerate() {
+        let mut w = [0u8; 8];
+        w[..chunk.len()].copy_from_slice(chunk);
+        words[i + 1] = u64::from_le_bytes(w);
+    }
+    words[0] = seen.len() as u64;
+    crate::arena_probe::record(124, 0, words);
+}
+
+/// The start's text countdown (TAIGA-1-US-169): Arena also draws 3, 2, 1 as plain white text in `info_center_txt`'s
+/// `set_txt_center` (seen on both consoles with the picture numbers hidden, 2026-12-06). Hidden while that text is a bare
+/// number; any other text it shows stays. Operation 123 records each number hidden, once per match.
+pub unsafe fn hide_countdown_text(root: &Pane) {
+    let Some(p) = find(root, "set_txt_center") else { return };
+    let text = p.as_textbox();
+    let len = text.text_len as usize;
+    if len == 0 || len > 2 || text.text_buf.is_null() {
+        return;
+    }
+    let chars = core::slice::from_raw_parts(text.text_buf as *const u16, len);
+    if !chars.iter().all(|&c| (b'0' as u16..=b'9' as u16).contains(&c)) {
+        return;
+    }
+    p.set_visible(false);
+    let digit = chars.iter().fold(0u64, |n, &c| n * 10 + (c - b'0' as u16) as u64);
+    if digit < 64 && COUNTDOWN_TEXT_SEEN.fetch_or(1 << digit, Ordering::Relaxed) & (1 << digit) == 0 {
+        crate::arena_probe::record(123, 0, [digit, len as u64, 0, 0, 0, 0, 0, 0]);
+    }
+}
 
 /// Arena practice starts with no 3, 2, 1 (TAIGA-1-US-169): the countdown's number panes are hidden as the start layout draws, each
 /// frame, after its animation set them. The animation, its timing and Arena's input release are untouched: only what's drawn
@@ -100,7 +142,7 @@ pub unsafe fn inject(ctx:&mut skyline::hooks::InlineCtx)->bool {
 /// Named panes the Arena draw code uses, found once per parent pane and checked by name before each use. Searching
 /// the layout tree for each of them every frame held Arena practice at 45 fps (TAIGA-1-US-172). Cleared at match start.
 static FOUND:std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(usize,u64),usize>>>=std::sync::LazyLock::new(Default::default);
-pub fn forget_panes(){if let Ok(mut f)=FOUND.lock(){f.clear();}LAST_TUI.store(u64::MAX,Ordering::Relaxed);COUNTDOWN_SEEN.store(false,Ordering::Relaxed);}
+pub fn forget_panes(){if let Ok(mut f)=FOUND.lock(){f.clear();}LAST_TUI.store(u64::MAX,Ordering::Relaxed);COUNTDOWN_SEEN.store(false,Ordering::Relaxed);COUNTDOWN_TEXT_SEEN.store(0,Ordering::Relaxed);if let Ok(mut l)=LAYOUTS_SEEN.lock(){l.clear();}}
 fn name_hash(name:&str)->u64{name.bytes().fold(0xcbf29ce484222325u64,|h,b|(h^b as u64).wrapping_mul(0x100000001b3))}
 unsafe fn named(pane:usize,name:&str)->bool{
  let stored=&(*(pane as *const Pane)).name;let bytes=name.as_bytes();
