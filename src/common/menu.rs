@@ -232,18 +232,38 @@ fn close_menu(app: &training_mod_tui::App<'static>) {
     ));
 }
 
-/// Arena practice closes the TUI (TAIGA-1-US-174): save as `close_menu` does, except each CPU's profile choice, which
-/// Arena fixes for the match (`keep_assign` is the choice it found). The shared rows in PROFILES are the agreed values.
-pub fn arena_close(app: &training_mod_tui::App<'static>, keep_assign: [u8; training_mod_tui::MAX_CPU_SLOTS]) {
-    frame_counter::start_counting(*MENU_CLOSE_FRAME_COUNTER);
-    assign(&QUICK_MENU_ACTIVE, false);
-    let Ok(mut full) = serde_json::from_str::<MenuJsonStruct>(&build_menu_json(app)) else {
-        warn!("Arena: could not build the menu to save");
-        return;
-    };
-    full.menu.cpu_profile_assign = keep_assign;
-    set_menu_from_json(&serde_json::to_string(&full).expect("Could not serialize full menu JSON"));
-    lock_write(&MENU).cpu_profile_assign = app.cpu_profile_assign;
+/// Arena practice's shared TUI (TAIGA-1-US-174): both consoles start the session from the same menu, Build 5's defaults
+/// with each CPU's profile choice fixed (`assign`), its navigation fresh. The settings then arrive over arena_wire.
+pub fn arena_reset_app(assign: [u8; training_mod_tui::MAX_CPU_SLOTS]) {
+    let mut app = lock_write(&QUICK_MENU_APP);
+    *app = unsafe { create_app() };
+    let defaults = serde_json::to_string(&training_mod_consts::BASE_MENU).expect("Could not serialize BASE_MENU");
+    app.update_all_from_json(&defaults);
+    app.serialized_default_settings = defaults;
+    app.serialized_default_profile_settings =
+        serde_json::to_string(&CpuProfile::default()).expect("Could not serialize the default profile");
+    app.cpu_profile_assign = assign;
+    app.cpu_is_active = [false, true, true];
+}
+
+/// After Arena: the TUI as `load_from_file` leaves it, from this console's MENU, DEFAULTS_MENU and DEFAULT_PROFILES.
+pub fn arena_restore_app() {
+    let mut app = lock_write(&QUICK_MENU_APP);
+    *app = unsafe { create_app() };
+    app.serialized_default_settings =
+        serde_json::to_string(&read(&DEFAULTS_MENU)).expect("Could not serialize DEFAULTS_MENU");
+    app.update_all_from_json(&serde_json::to_string(&read(&MENU)).expect("Could not serialize MENU"));
+    app.serialized_default_profile_settings =
+        serde_json::to_string(&read(&DEFAULT_PROFILES)[0]).expect("Could not serialize default profile");
+    app.cpu_profile_assign = read_with(&MENU, |m| m.cpu_profile_assign);
+}
+
+/// Save MENU, PROFILES and the defaults to the settings file, as closing the TUI offline does.
+pub fn arena_save() {
+    let app = lock_read(&QUICK_MENU_APP);
+    let json = build_menu_json(&app);
+    drop(app);
+    set_menu_from_json(&json);
 }
 
 /// Open the mod menu for `owner` (the player whose combo opened it).
@@ -272,7 +292,7 @@ pub fn spawn_menu(owner: i32) {
 }
 
 /// Make the profile tabs hold the profile of the CPU being edited: save the profile they held, load the new one.
-fn sync_profile_tabs(app: &mut training_mod_tui::App<'static>) {
+pub(crate) fn sync_profile_tabs(app: &mut training_mod_tui::App<'static>) {
     let want = app.has_active_cpu().then(|| app.edit_profile());
     if app.loaded_profile != want {
         if let Some(old) = app.loaded_profile {
@@ -342,7 +362,7 @@ pub(crate) fn load_profile_into_tabs(app: &mut training_mod_tui::App<'static>, p
 }
 
 /// Save the app's profile tabs data back into PROFILES
-fn save_profile_from_tabs(app: &training_mod_tui::App<'static>, profile_idx: usize) {
+pub(crate) fn save_profile_from_tabs(app: &training_mod_tui::App<'static>, profile_idx: usize) {
     if profile_idx >= MAX_PROFILES {
         return;
     }

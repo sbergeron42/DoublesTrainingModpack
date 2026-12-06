@@ -118,7 +118,7 @@ pub unsafe fn draw(root:&Pane){
  super::arena_native_menu::draw(root);
  if let Some(panel)=find(root,"ArenaTui"){
   // The TUI itself is Build 5's, drawn in Training's layout (draw_native); this panel only says what the other side is doing.
-  let visible=super::arena_menu::exiting()||super::arena_menu::remote_open()||(!NATIVE.load(Ordering::Relaxed)&&super::arena_menu::paused());
+  let visible=super::arena_menu::exiting()||(!NATIVE.load(Ordering::Relaxed)&&super::arena_menu::paused());
   panel.set_visible(visible);if !visible{return;}
   let lines=super::arena_menu::lines();
   let paint=lines.iter().fold(name_hash(""),|h,l|h.rotate_left(7)^name_hash(l));
