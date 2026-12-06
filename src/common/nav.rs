@@ -108,6 +108,61 @@ extern "C" {
     // runtime/nnnet_c4a.inc records and checks).
     fn nnsocketGetLastErrno() -> i32;
     fn nnsocketSetLastErrno(errno: i32);
+    // Closing: Skyline's std drops a socket with libc::close, which doesn't close an nn::socket descriptor (libc-nnsdk
+    // binds no nnsocketClose). Every connection the service accepted stayed open: after enough of them (arena_nav made
+    // one per poll) the game's sockets ran out and 6973 reset every request; a dropped listener kept the port
+    // (bind: os error 98, 2026-12-06).
+    fn nnsocketClose(fd: i32) -> i32;
+    fn nnsocketShutdown(fd: i32, how: i32) -> i32;
+}
+
+/// A std socket closed with the SDK's own close when dropped (see nnsocketClose above). std's TcpStream and TcpListener
+/// are just the descriptor (an i32) on this target and expose no AsRawFd, so it is read from their bytes; if their size
+/// ever differs, std's drop runs as before.
+struct Sock<T>(core::mem::ManuallyDrop<T>);
+
+const SHUT_RDWR: i32 = 2;
+
+fn sdk_close_works<T>() -> bool {
+    core::mem::size_of::<T>() == 4
+}
+
+impl<T> Sock<T> {
+    fn new(inner: T) -> Self {
+        Sock(core::mem::ManuallyDrop::new(inner))
+    }
+    fn fd(&self) -> Option<i32> {
+        sdk_close_works::<T>().then(|| unsafe { core::ptr::read(&*self.0 as *const T as *const i32) })
+    }
+}
+
+impl<T> core::ops::Deref for Sock<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> Drop for Sock<T> {
+    fn drop(&mut self) {
+        match self.fd() {
+            Some(fd) => unsafe {
+                nnsocketShutdown(fd, SHUT_RDWR);
+                nnsocketClose(fd);
+                // The std object is not dropped: its libc::close would act on a number that may be reused by now.
+            },
+            None => unsafe { core::mem::ManuallyDrop::drop(&mut self.0) },
+        }
+    }
+}
+
+/// EAGAIN is "unknown error (os error 11)" in this std: its decode_error_kind maps every errno to Other.
+fn would_block(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::WouldBlock || e.raw_os_error() == Some(11)
+}
+
+fn interrupted(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::Interrupted || e.raw_os_error() == Some(4)
 }
 
 /// Whether the game has initialized sockets: errno set to 0 reads back as 0 only once nn::socket is up. A socket call
@@ -135,7 +190,7 @@ fn serve() {
     // Clients outlive a rebind: only the listener is replaced.
     let mut conns: Vec<Conn> = Vec::new();
     loop {
-        let listener = bind();
+        let listener = Sock::new(bind());
         let n = BINDS.fetch_add(1, Ordering::Relaxed) + 1;
         event(&format!("listening on {NAV_PORT} (bind {n})"));
         let why = if listener.set_nonblocking(true).is_ok() {
@@ -145,6 +200,7 @@ fn serve() {
             NONBLOCKING.store(false, Ordering::Relaxed);
             accept_until_broken(&listener)
         };
+        // Closed with the SDK's close (Sock), so the port is free to bind again.
         event(&format!("binding {NAV_PORT} again: {why}"));
         drop(listener);
         std::thread::sleep(Duration::from_millis(500));
@@ -197,13 +253,15 @@ static NONBLOCKING: AtomicBool = AtomicBool::new(false);
 static ACCEPTS: AtomicU64 = AtomicU64::new(0);
 static CLIENTS: AtomicU64 = AtomicU64::new(0);
 static IDLE_CLOSED: AtomicU64 = AtomicU64::new(0);
+/// The descriptor of the last accepted connection: numbers that keep climbing would mean sockets leak again.
+static LAST_FD: AtomicU64 = AtomicU64::new(0);
 static SELF_OK: AtomicU64 = AtomicU64::new(0);
 static SELF_MISSED: AtomicU64 = AtomicU64::new(0);
 /// 0 = not tried yet, 1 = on, 2 = off (loopback connect unsupported here).
 static SELF_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 struct Conn {
-    stream: TcpStream,
+    stream: Sock<TcpStream>,
     pending: Vec<u8>,
     out: Vec<u8>,
     sent: usize,
@@ -213,7 +271,7 @@ struct Conn {
 /// The self-check's own connection, held (not dropped, which would close it) until accept() hands over the other end.
 struct Probe {
     #[allow(dead_code)]
-    stream: TcpStream,
+    stream: Sock<TcpStream>,
     local: Option<SocketAddr>,
     since: Instant,
 }
@@ -232,8 +290,12 @@ fn poll_until_broken(listener: &TcpListener, conns: &mut Vec<Conn>) -> String {
         loop {
             match listener.accept() {
                 Ok((stream, peer)) => {
+                    let stream = Sock::new(stream);
                     accept_errors = 0;
                     ACCEPTS.fetch_add(1, Ordering::Relaxed);
+                    if let Some(fd) = stream.fd() {
+                        LAST_FD.store(fd as u64, Ordering::Relaxed);
+                    }
                     if let Some(p) = &probe {
                         let mine = match p.local {
                             Some(local) => local == peer,
@@ -258,7 +320,7 @@ fn poll_until_broken(listener: &TcpListener, conns: &mut Vec<Conn>) -> String {
                     conns.push(Conn { stream, pending: Vec::with_capacity(1024), out: Vec::new(), sent: 0, last: Instant::now() });
                     busy = true;
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if would_block(&e) => break,
                 Err(e) => {
                     accept_errors += 1;
                     if accept_errors >= BROKEN_AFTER {
@@ -281,21 +343,26 @@ fn poll_until_broken(listener: &TcpListener, conns: &mut Vec<Conn>) -> String {
                     return format!("self-check: {misses} loopback connections in a row never reached accept()");
                 }
             }
-        } else if SELF_STATE.load(Ordering::Relaxed) != 2 && last_check.elapsed() >= SELF_CHECK_EVERY {
+        } else if sdk_close_works::<TcpStream>()
+            && SELF_STATE.load(Ordering::Relaxed) != 2
+            && last_check.elapsed() >= SELF_CHECK_EVERY
+        {
             last_check = Instant::now();
             let addr = SocketAddr::from(([127, 0, 0, 1], NAV_PORT));
             match TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
                 Ok(stream) => {
                     SELF_STATE.store(1, Ordering::Relaxed);
                     let local = stream.local_addr().ok();
-                    probe = Some(Probe { stream, local, since: Instant::now() });
+                    probe = Some(Probe { stream: Sock::new(stream), local, since: Instant::now() });
                 }
                 Err(e) => {
                     use std::io::ErrorKind::*;
-                    match e.kind() {
-                        // Refused or unanswered on loopback: nothing is listening any more.
-                        TimedOut | WouldBlock | ConnectionRefused | ConnectionReset | ConnectionAborted
-                            if SELF_STATE.load(Ordering::Relaxed) == 1 =>
+                    // Refused or unanswered on loopback: nothing is listening any more (raw: ETIMEDOUT 110,
+                    // ECONNREFUSED 111, ECONNRESET 104, ECONNABORTED 103, EAGAIN 11).
+                    let gone = matches!(e.kind(), TimedOut | WouldBlock | ConnectionRefused | ConnectionReset | ConnectionAborted)
+                        || matches!(e.raw_os_error(), Some(110 | 111 | 104 | 103 | 11));
+                    match gone {
+                        true if SELF_STATE.load(Ordering::Relaxed) == 1 =>
                         {
                             misses += 1;
                             SELF_MISSED.fetch_add(1, Ordering::Relaxed);
@@ -322,7 +389,7 @@ fn poll_until_broken(listener: &TcpListener, conns: &mut Vec<Conn>) -> String {
 
 /// Reads what has arrived, answers complete lines, sends what it can. False = close this client.
 fn service(c: &mut Conn, busy: &mut bool) -> bool {
-    let mut stream = &c.stream;
+    let mut stream: &TcpStream = &c.stream;
     let mut chunk = [0u8; 2048];
     loop {
         match stream.read(&mut chunk) {
@@ -336,8 +403,8 @@ fn service(c: &mut Conn, busy: &mut bool) -> bool {
                 }
             }
             Ok(_) => return false,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if would_block(&e) => break,
+            Err(e) if interrupted(&e) => continue,
             Err(_) => return false,
         }
     }
@@ -376,7 +443,7 @@ fn service(c: &mut Conn, busy: &mut bool) -> bool {
 
 /// Sends as much of the answer as the socket takes now. False = the connection failed.
 fn flush(c: &mut Conn) -> bool {
-    let mut stream = &c.stream;
+    let mut stream: &TcpStream = &c.stream;
     while c.sent < c.out.len() {
         match stream.write(&c.out[c.sent..]) {
             Ok(0) => return false,
@@ -384,8 +451,8 @@ fn flush(c: &mut Conn) -> bool {
                 c.sent += n;
                 c.last = Instant::now();
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if would_block(&e) => return true,
+            Err(e) if interrupted(&e) => continue,
             Err(_) => return false,
         }
     }
@@ -402,6 +469,7 @@ fn accept_until_broken(listener: &TcpListener) -> String {
     loop {
         match listener.accept() {
             Ok((stream, _peer)) => {
+                let stream = Sock::new(stream);
                 ACCEPTS.fetch_add(1, Ordering::Relaxed);
                 let mut answered = 0u64;
                 match client(&stream, &mut answered) {
@@ -463,7 +531,8 @@ fn handle(line: &str) -> String {
             "nonblocking": NONBLOCKING.load(Ordering::Relaxed), "accepts": ACCEPTS.load(Ordering::Relaxed),
             "clients": CLIENTS.load(Ordering::Relaxed), "idle_closed": IDLE_CLOSED.load(Ordering::Relaxed),
             "self_check": (["untried", "on", "off"][SELF_STATE.load(Ordering::Relaxed).min(2) as usize]),
-            "self_ok": SELF_OK.load(Ordering::Relaxed), "self_missed": SELF_MISSED.load(Ordering::Relaxed)
+            "self_ok": SELF_OK.load(Ordering::Relaxed), "self_missed": SELF_MISSED.load(Ordering::Relaxed),
+            "last_fd": LAST_FD.load(Ordering::Relaxed), "sdk_close": sdk_close_works::<TcpStream>()
         })
         .to_string(),
         // TAIGA-1-US-47: what Training left set, and the game's battle setting (read only).
