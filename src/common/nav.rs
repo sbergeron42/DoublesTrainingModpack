@@ -128,29 +128,69 @@ fn serve() {
         std::thread::sleep(Duration::from_millis(500));
     }
     crate::logging::info!("nav: sockets up after {} ms", waited * 500);
-    let listener = loop {
+    let mut binds = 0u32;
+    loop {
+        let listener = bind();
+        binds += 1;
+        crate::logging::info!("nav: listening on {NAV_PORT} (bind {binds})");
+        accept_until_broken(&listener);
+        // Drop the listener (closes it) and bind again. Seen on Switch 1 (2026-12-05/06): after Create Arena's name
+        // keyboard hands off to the password pad, 6973 still took connections but reset every request until Smash
+        // was relaunched; the old serve() kept the one listener forever.
+        drop(listener);
+        std::thread::sleep(Duration::from_millis(500));
+        while !sockets_up() {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
+fn bind() -> TcpListener {
+    loop {
         match TcpListener::bind(("0.0.0.0", NAV_PORT)) {
-            Ok(l) => break l,
+            Ok(l) => return l,
             Err(e) => {
                 crate::logging::info!("nav: bind {NAV_PORT}: {e}; retrying");
                 std::thread::sleep(Duration::from_secs(2));
             }
         }
-    };
-    crate::logging::info!("nav: listening on {NAV_PORT}");
+    }
+}
+
+/// Failures in a row (an accept error, or a client whose connection failed before it got any answer) after which the
+/// listener counts as broken and is bound again.
+const BROKEN_AFTER: u32 = 3;
+
+/// Serves clients one at a time until the listener looks broken.
+fn accept_until_broken(listener: &TcpListener) {
+    let mut failures = 0u32;
     loop {
         match listener.accept() {
             Ok((stream, peer)) => {
                 crate::logging::info!("nav: client {peer}");
                 // One client at a time; a dropped connection just ends here.
-                if let Err(e) = client(&stream) {
-                    crate::logging::info!("nav: client {peer} ended: {e}");
+                let mut answered = 0u64;
+                match client(&stream, &mut answered) {
+                    Ok(()) => failures = 0,
+                    Err(e) => {
+                        crate::logging::info!("nav: client {peer} ended after {answered} answers: {e}");
+                        if answered > 0 {
+                            failures = 0;
+                        } else {
+                            failures += 1;
+                        }
+                    }
                 }
             }
             Err(e) => {
                 crate::logging::info!("nav: accept: {e}");
+                failures += 1;
                 std::thread::sleep(Duration::from_millis(200));
             }
+        }
+        if failures >= BROKEN_AFTER {
+            crate::logging::info!("nav: {failures} failures in a row; binding {NAV_PORT} again");
+            return;
         }
     }
 }
@@ -158,7 +198,7 @@ fn serve() {
 /// Plain read() and write() on the stream. Not BufReader or try_clone: on the Switch, BufReader's read_buf path panics
 /// in Skyline's std ("assertion failed: filled <= self.buf.init", core/src/io/borrowed_buf.rs, 2026-11-28), and the
 /// sockets have no dup.
-fn client(stream: &TcpStream) -> std::io::Result<()> {
+fn client(stream: &TcpStream, answered: &mut u64) -> std::io::Result<()> {
     let _ = stream.set_nodelay(true);
     let mut reader = stream;
     let mut out = stream;
@@ -171,6 +211,7 @@ fn client(stream: &TcpStream) -> std::io::Result<()> {
             let answer = handle(text.trim());
             out.write_all(answer.as_bytes())?;
             out.write_all(b"\n")?;
+            *answered += 1;
         }
         if pending.len() > 4096 {
             pending.clear(); // no line that long is valid
