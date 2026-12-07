@@ -78,6 +78,8 @@ unsafe fn display_tick(b:&mut BattleObjectModuleAccessor){
     if DISPLAY_LAST[entry as usize].swap(sim,Ordering::Relaxed)==sim{return;}
     crate::hitbox_visualizer::get_command_flag_cat(b);
     if entry==0 {super::combo::arena_once_per_frame(super::arena_menu::local_player());}
+    // Save states (TAIGA-1-US-181): both consoles, every fighter, the same frames.
+    super::save_states::save_states(b);
 }
 // Limited position/damage reset. Preserve native clock, score, RNG, articles.
 pub unsafe fn practice_tick(b:&mut BattleObjectModuleAccessor){

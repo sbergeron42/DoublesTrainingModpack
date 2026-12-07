@@ -5,7 +5,9 @@ pub const VERSION:u32=3;
 // branch merged into it (10, 12, 10), so a console on any one of those branches never pairs with this build.
 // 15: TAIGA-1-US-181, the in-game frame counter ticks in Arena practice, so the CPUs' delays count down (a build without
 // it plays those CPUs differently). 14 is TAIGA-1-US-182 (Agent Charlie); the playtest merge of both keeps 15.
-pub const SCHEMA:u16=15;
+// 16: TAIGA-1-US-181, save states in Arena practice: a Save State command (Field::SaveState) both consoles apply on the
+// same frame. A build of 15 would reject it, so the two never pair.
+pub const SCHEMA:u16=16;
 // Native UI input is consumed after sampling. Do not use the game's just_down
 // on the next frame: clearing its current buttons can synthesize another edge.
 pub struct MenuButtons { held:u32, ticks:u32 }
@@ -94,8 +96,10 @@ pub fn ack_native_draft(draft:&core::sync::atomic::AtomicU32,value:u16){
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 #[repr(u8)]
-pub enum Field {Row=0,RowHigh=1,Hello=2,Control=3,Native=4,View=5,ItemView=6,ItemSpawn=7,Menu=8}
-impl Field {fn wire_id(self)->u32{if self==Field::Menu{3}else{self as u32}}}
+/// SaveState (TAIGA-1-US-181): save (cpu 1) or load (cpu 2) the save state slot, on both consoles on the same frame.
+/// It shares wire id 3 with Control (cpu 0) and Menu (cpu bit 3).
+pub enum Field {Row=0,RowHigh=1,Hello=2,Control=3,Native=4,View=5,ItemView=6,ItemSpawn=7,Menu=8,SaveState=9}
+impl Field {fn wire_id(self)->u32{if self==Field::Menu||self==Field::SaveState{3}else{self as u32}}}
 pub fn item_valid(category:u8,index:u16)->bool{category<4&&index<[88,57,61,26][category as usize]}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Packet {pub cpu:u8,pub field:Field,pub index:u16,pub on:bool,pub seq:u8}
@@ -111,6 +115,7 @@ impl Packet {
    1=>Field::RowHigh,
    3 if cpu==0&&(index==0||index==1&&on)=>Field::Control,
    3 if cpu&8!=0&&on&&(index|(((cpu&7) as u16)<<10))!=0=>Field::Menu,
+   3 if (cpu==1||cpu==2)&&on&&index==0=>Field::SaveState,
    4 if on&&native_valid(cpu,index)=>Field::Native,
    5 if cpu==0&&on&&(index==64||view_valid(index))=>Field::View,
    6 if on&&item_valid(cpu,index)=>Field::ItemView,
@@ -166,12 +171,12 @@ impl Decoder {
  }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Applied {Hello,ItemView,ItemSpawn,View{value:u16},Row{row:usize,toggle:usize,value:u8},Menu{mask:u16},Native{old:u16,new:u16},Pause{old:bool,new:bool},Exit{first:bool},Duplicate,Rejected}
+pub enum Applied {Hello,ItemView,ItemSpawn,SaveState{load:bool},View{value:u16},Row{row:usize,toggle:usize,value:u8},Menu{mask:u16},Native{old:u16,new:u16},Pause{old:bool,new:bool},Exit{first:bool},Duplicate,Rejected}
 #[derive(Clone,Copy)]
-pub struct Session {pub item:[u16;2],pub item_serial:u32,pub view:u16,pub native:[u16;4],pub exiting:bool,pub paused:bool,pub hello:[bool;2],pub next:[u8;2],last:[Option<Packet>;2]}
+pub struct Session {pub item:[u16;2],pub item_serial:u32,pub states:u32,pub view:u16,pub native:[u16;4],pub exiting:bool,pub paused:bool,pub hello:[bool;2],pub next:[u8;2],last:[Option<Packet>;2]}
 impl Session {
  /// The order of commands from both sources; the shared menu and its settings are applied by the caller (arena_menu).
- pub const fn new()->Self {Self{item:[0,0],item_serial:0,view:0,native:[0,0,1,0],exiting:false,paused:false,hello:[false;2],next:[0;2],last:[None;2]}}
+ pub const fn new()->Self {Self{item:[0,0],item_serial:0,states:0,view:0,native:[0,0,1,0],exiting:false,paused:false,hello:[false;2],next:[0;2],last:[None;2]}}
  pub fn ready(&self)->bool{self.hello[0]&&self.hello[1]}
  pub fn apply(&mut self,src:usize,p:Packet)->Applied {
   if src>=2||Packet::from_word(p.word())!=Some(p){return Applied::Rejected;}
@@ -187,6 +192,7 @@ impl Session {
   match p.field {
    Field::ItemView=>{self.item=[p.cpu as u16,p.index];self.view=64;Applied::ItemView},
    Field::ItemSpawn=>{self.item_serial=self.item_serial.wrapping_add(1);Applied::ItemSpawn},
+   Field::SaveState=>{self.states=self.states.wrapping_add(1);Applied::SaveState{load:p.cpu==2}},
    Field::Control=>{let old=self.paused;self.paused=p.on;Applied::Pause{old,new:p.on}},
    Field::View=>{self.view=p.index;Applied::View{value:p.index}},
    Field::Native=>{let slot=native_slot(p.cpu).unwrap();let old=self.native[slot];self.native[slot]=p.index;Applied::Native{old,new:p.index}},
@@ -200,7 +206,7 @@ impl Session {
   let mut h=2166136261u32;let mut mix=|v:u32|{h=(h^v).wrapping_mul(16777619);};
   for i in 0..2 {mix(self.next[i] as u32);mix(self.hello[i] as u32);}
   mix(self.view as u32);
-  for v in [self.item[0] as u32,self.item[1] as u32,self.item_serial]{mix(v);}
+  for v in [self.item[0] as u32,self.item[1] as u32,self.item_serial,self.states]{mix(v);}
   for v in self.native {for b in v.to_le_bytes(){mix(b as u32);}}
   mix(self.paused as u32);mix(self.exiting as u32);h
  }
@@ -247,7 +253,7 @@ impl Outbox {
  pub fn push(&mut self,tx:&Sender,cpu:u8,field:Field,index:u16,on:bool)->bool{
   let p=Packet{cpu,field,index,on,seq:0};if field==Field::Hello||Packet::from_word(p.word())!=Some(p){return false;}
   // Every press and spawn counts; a setting or a focus change already wanted is not sent again.
-  if field!=Field::ItemSpawn&&field!=Field::Menu&&self.desired(tx,cpu,field,index,on)==Some((cpu,field,index,on)){return true;}
+  if field!=Field::ItemSpawn&&field!=Field::Menu&&field!=Field::SaveState&&self.desired(tx,cpu,field,index,on)==Some((cpu,field,index,on)){return true;}
   // Focus changes coalesce while settings/actions retain their order.
   if field==Field::View{self.items.retain(|v|v.1!=Field::View);}
   self.items.push_back((cpu,field,index,on));true
@@ -408,4 +414,23 @@ impl Outbox {
  #[test]fn view_values(){
   assert!(view_valid(256)&&view_valid(0)&&view_valid(13)&&view_valid(32|7));assert!(!view_valid(257)&&!view_valid(256|32)&&!view_valid(7));
  }
+}
+
+#[test]
+fn save_state_commands_round_trip_and_count(){
+ for (cpu,ok) in [(0u8,false),(1,true),(2,true),(3,false),(8,false)]{
+  let p=Packet{cpu,field:Field::SaveState,index:0,on:true,seq:3};
+  assert_eq!(Packet::from_word(p.word()).map(|q|q.field==Field::SaveState).unwrap_or(false),ok,"cpu {cpu}");
+ }
+ assert!(Packet::from_word(Packet{cpu:1,field:Field::SaveState,index:1,on:true,seq:0}.word()).map_or(true,|q|q.field!=Field::SaveState));
+ // Control and Menu keep their meaning on wire id 3.
+ assert_eq!(Packet::from_word(Packet{cpu:0,field:Field::Control,index:0,on:true,seq:0}.word()).unwrap().field,Field::Control);
+ let mut s=Session::new();s.apply(0,Packet::hello());s.apply(1,Packet::hello());
+ let before=s.signature();
+ assert_eq!(s.apply(0,Packet{cpu:1,field:Field::SaveState,index:0,on:true,seq:1}),Applied::SaveState{load:false});
+ assert_eq!(s.apply(1,Packet{cpu:2,field:Field::SaveState,index:0,on:true,seq:1}),Applied::SaveState{load:true});
+ assert_eq!(s.states,2);assert_ne!(s.signature(),before);
+ // Every press is sent, even the same one twice.
+ let tx=Sender::new();let mut q=Outbox::default();
+ assert!(q.push(&tx,2,Field::SaveState,0,true));assert!(q.push(&tx,2,Field::SaveState,0,true));assert_eq!(q.items.len(),2);
 }

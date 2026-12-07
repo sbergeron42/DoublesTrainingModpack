@@ -8,7 +8,7 @@ use smash::cpp::l2c_value::LuaConst;
 use smash::hash40;
 use smash::lib::lua_const::*;
 use smash::phx::{Hash40, Vector3f};
-use training_mod_consts::{current_profile_with, CharacterItem, SaveDamage, SaveStateSlot};
+use training_mod_consts::{current_profile_with, get_cpu_profile, CharacterItem, SaveDamage, SaveStateSlot};
 
 use SaveState::*;
 
@@ -261,8 +261,9 @@ static mut MIRROR_STATE: f32 = 1.0;
 static mut RANDOM_SLOT: usize = 0;
 
 unsafe fn get_slot() -> usize {
-    let random_slot = read_with(&MENU, |m| m.randomize_slots).get_random();
-    if random_slot != SaveStateSlot::empty() {
+    // Whether a random slot is in use, without drawing a random number: get_random() draws from the game's own stream,
+    // which in Arena practice both consoles must draw from alike (TAIGA-1-US-181).
+    if read_with(&MENU, |m| m.randomize_slots) != SaveStateSlot::empty() {
         RANDOM_SLOT
     } else {
         read_with(&MENU, |m| m.save_state_slot).into_idx().unwrap_or(0)
@@ -309,6 +310,61 @@ static ITEM_PENDING: [std::sync::atomic::AtomicBool; 4] = [
 ];
 
 static LOAD_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Arena practice (TAIGA-1-US-181): either player's save or load, applied on both consoles on the same frame
+/// (arena_menu's SaveState command): 1 save, 2 load, taken by the first fighter this runs for.
+static ARENA_REQUEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The slots saved in this Arena session (bit per slot). A load of any other slot does nothing.
+static ARENA_SAVED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// This console's own slots, put aside for the Arena session and put back after it.
+static ARENA_STASH: Mutex<Option<SaveStateSlots>> = Mutex::new(None);
+
+fn empty_slots() -> SaveStateSlots {
+    SaveStateSlots {
+        player: [default_save_state!(); NUM_SAVE_STATE_SLOTS],
+        cpu: [default_save_state!(); NUM_SAVE_STATE_SLOTS],
+        cpu2: [default_save_state!(); NUM_SAVE_STATE_SLOTS],
+        cpu3: [default_save_state!(); NUM_SAVE_STATE_SLOTS],
+    }
+}
+
+/// Arena practice starts: both consoles get empty slots and the same state (this console's own slots wait in
+/// ARENA_STASH). Nothing is written to save_states.toml until the session ends.
+pub unsafe fn arena_begin() {
+    use std::sync::atomic::Ordering::Relaxed;
+    {
+        let mut stash = ARENA_STASH.lock();
+        if stash.is_none() {
+            *stash = Some(*SAVE_STATE_SLOTS.data_ptr());
+        }
+    }
+    *SAVE_STATE_SLOTS.data_ptr() = empty_slots();
+    MIRROR_STATE = 1.0;
+    RANDOM_SLOT = 0;
+    ARENA_REQUEST.store(0, Relaxed);
+    ARENA_SAVED.store(0, Relaxed);
+    LOAD_REQUESTED.store(false, Relaxed);
+    for p in &ITEM_PENDING {
+        p.store(false, Relaxed);
+    }
+}
+
+/// Arena practice ends: this console's own slots back.
+pub unsafe fn arena_end() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if let Some(own) = ARENA_STASH.lock().take() {
+        *SAVE_STATE_SLOTS.data_ptr() = own;
+    }
+    ARENA_REQUEST.store(0, Relaxed);
+    MIRROR_STATE = 1.0;
+    RANDOM_SLOT = 0;
+}
+
+/// A save (`load` false) or load, from arena_menu on both consoles on the same frame. Returns the menu's slot (logged).
+pub fn arena_request(load: bool) -> usize {
+    ARENA_REQUEST.store(if load { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    read_with(&MENU, |m| m.save_state_slot).into_idx().unwrap_or(0)
+}
 
 /// How many saves have been made since the game started.
 static SAVES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -612,7 +668,12 @@ unsafe fn give_pending_item(module_accessor: &mut app::BattleObjectModuleAccesso
 }
 
 pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor) {
+    // Arena practice (TAIGA-1-US-181): run from arena.rs once per fighter per simulation frame on both consoles.
+    let arena = crate::training::arena::active();
     if read_with(&MENU, |m| m.save_state_enable) == OnOff::OFF {
+        if arena {
+            ARENA_REQUEST.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
         return;
     }
 
@@ -623,7 +684,7 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
     if entry_id >= 0 && entry_id < 4 {
         ENTRY_LAST_SEEN[entry_id as usize].store(frame_counter::ingame_frames(), std::sync::atomic::Ordering::Relaxed);
     }
-    let is_cpu = !doubles::is_human_entry(entry_id);
+    let is_cpu = if arena { entry_id >= 2 } else { !doubles::is_human_entry(entry_id) };
     let save_state = save_state_for_entry(entry_id, selected_slot);
 
     let fighter_kind = app::utility::get_kind(module_accessor);
@@ -636,7 +697,15 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         && save_state.state == NoAction
         && is_dead(module_accessor);
     let mut triggered_reset: bool = false;
-    if !is_operation_cpu(module_accessor) && !fighter_is_nana {
+    if arena {
+        // Online the combos come from arena_menu (either player, the same frame on both consoles), not this pad.
+        button_config::combo_passes(button_config::ButtonCombo::LoadState);
+        if !fighter_is_nana {
+            triggered_reset = ARENA_REQUEST
+                .compare_exchange(2, 0, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed)
+                .is_ok();
+        }
+    } else if !is_operation_cpu(module_accessor) && !fighter_is_nana {
         triggered_reset = button_config::combo_passes(button_config::ButtonCombo::LoadState);
     }
     if entry_id == 0 && !fighter_is_nana && LOAD_REQUESTED.swap(false, std::sync::atomic::Ordering::Relaxed) {
@@ -652,10 +721,27 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
                 selected_slot
             };
 
-            save_state_player(slot).state = KillPlayer;
-            if entry_is_active(1) { save_state_cpu(slot).state = KillPlayer; }
-            if entry_is_active(2) { save_state_cpu2(slot).state = KillPlayer; }
-            if entry_is_active(3) { save_state_cpu3(slot).state = KillPlayer; }
+            if arena {
+                // Online a load never KOs a fighter (Arena counts KOs): WaitForAlive clears its projectiles and items
+                // (on_death) and moves it to its saved spot at once, or after its respawn if it is KO'd (Auto Save
+                // States). Only a slot saved in this session loads; both consoles agree on which.
+                if ARENA_SAVED.load(std::sync::atomic::Ordering::Relaxed) & (1 << slot) == 0 {
+                    notifications::clear_notification("Save State");
+                    notifications::notification("Save State".to_string(), format!("Slot {} is empty", slot + 1), 120);
+                    return;
+                }
+                RANDOM_SLOT = slot;
+                for i in 0..4i32 {
+                    if i == entry_id || entry_is_active(i) {
+                        save_state_for_entry(i, slot).state = WaitForAlive;
+                    }
+                }
+            } else {
+                save_state_player(slot).state = KillPlayer;
+                if entry_is_active(1) { save_state_cpu(slot).state = KillPlayer; }
+                if entry_is_active(2) { save_state_cpu2(slot).state = KillPlayer; }
+                if entry_is_active(3) { save_state_cpu3(slot).state = KillPlayer; }
+            }
         }
         MIRROR_STATE = should_mirror();
         // end input recording playback
@@ -664,7 +750,15 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
     }
 
     // Check save combo once — combo_passes is consumptive (resets flag on read).
-    let save_combo_pressed = button_config::combo_passes(button_config::ButtonCombo::SaveState);
+    let save_combo_pressed = if arena {
+        button_config::combo_passes(button_config::ButtonCombo::SaveState);
+        !fighter_is_nana
+            && ARENA_REQUEST
+                .compare_exchange(1, 0, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed)
+                .is_ok()
+    } else {
+        button_config::combo_passes(button_config::ButtonCombo::SaveState)
+    };
 
     // NoAction fast path: skip expensive state machine setup.
     // Only need to check save trigger; all other states need full context below.
@@ -744,7 +838,8 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
 
         if save_state.situation_kind == SITUATION_KIND_GROUND {
             if status != FIGHTER_STATUS_KIND_WAIT {
-                StatusModule::change_status_request(
+                request_status(
+                    arena,
                     module_accessor,
                     *FIGHTER_STATUS_KIND_WAIT,
                     false,
@@ -754,7 +849,8 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
             }
         } else if save_state.situation_kind == SITUATION_KIND_AIR {
             if status != FIGHTER_STATUS_KIND_FALL {
-                StatusModule::change_status_request(
+                request_status(
+                    arena,
                     module_accessor,
                     *FIGHTER_STATUS_KIND_FALL,
                     false,
@@ -767,7 +863,8 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
                 && status != FIGHTER_STATUS_KIND_CLIFF_CATCH_MOVE
                 && status != FIGHTER_STATUS_KIND_CLIFF_CATCH
             {
-                StatusModule::change_status_request(
+                request_status(
+                    arena,
                     module_accessor,
                     *FIGHTER_STATUS_KIND_FALL,
                     false,
@@ -795,14 +892,18 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
                         );
                         set_damage(module_accessor, pct);
                     }
-                    SaveDamage::DEFAULT => {}
+                    SaveDamage::DEFAULT => {
+                        if arena {
+                            crate::training::arena_native_menu::reset_damage(module_accessor, entry_id as usize);
+                        }
+                    }
                     _ => panic!(
                         "Invalid value in save_states()::save_damage_player: {}",
                         read_with(&MENU, |m| m.save_damage_player)
                     ),
                 }
             } else if !test_target_percent(module_accessor) {
-                let profile = current_profile();
+                let profile = if arena { get_cpu_profile(entry_id) } else { current_profile() };
                 match profile.save_damage_cpu {
                     SaveDamage::SAVED => {
                         set_damage(module_accessor, save_state.percent);
@@ -815,7 +916,11 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
                         );
                         set_damage(module_accessor, pct);
                     }
-                    SaveDamage::DEFAULT => {}
+                    SaveDamage::DEFAULT => {
+                        if arena {
+                            crate::training::arena_native_menu::reset_damage(module_accessor, entry_id as usize);
+                        }
+                    }
                     _ => panic!(
                         "Invalid value in save_states()::save_damage_cpu: {}",
                         profile.save_damage_cpu
@@ -1004,8 +1109,23 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         });
         if all_saved {
             SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            std::thread::spawn(move || save_to_file());
+            if arena {
+                // The session's own slots: kept in memory for this Arena session, never written to the file.
+                ARENA_SAVED.fetch_or(1 << selected_slot, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                std::thread::spawn(move || save_to_file());
+            }
         }
+    }
+}
+
+/// The status a load puts a fighter in. Offline it has just respawned, so a request is enough; in Arena practice a load
+/// never KOs it (TAIGA-1-US-181), and a fighter in hitstun or a grab refuses a request, so the status is forced.
+unsafe fn request_status(arena: bool, module_accessor: &mut app::BattleObjectModuleAccessor, kind: i32, _: bool) {
+    if arena {
+        StatusModule::change_status_force(module_accessor, kind, false);
+    } else {
+        StatusModule::change_status_request(module_accessor, kind, false);
     }
 }
 

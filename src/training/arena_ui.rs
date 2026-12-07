@@ -168,11 +168,10 @@ pub unsafe fn draw_native(root:&Pane){
  let Some(panel)=find(root,"TrModMenu") else{return;};
  NATIVE.store(true,Ordering::Relaxed);
  for name in ["TrModDisplay","TrModDisp0","TrModInputLog"]{if let Some(p)=find(root,name){p.set_visible(false);}}
- // Frame Advantage's notifications (TAIGA-1-US-181). Drawn on this console only.
- if training_mod_sync::read_with(&training_mod_consts::MENU,|m|m.frame_advantage)==training_mod_consts::OnOff::ON {
-  if let Some(p)=find(root,"TrModDisplay"){p.set_visible(true);}
-  super::ui::display::draw(root);
- }
+ // Notifications (TAIGA-1-US-181): Frame Advantage and save states. Drawn on this console only; the box shows only
+ // while there is one (display::draw).
+ if let Some(p)=find(root,"TrModDisplay"){p.set_visible(true);}
+ super::ui::display::draw(root);
  let open=super::arena_menu::is_open();
  if let Some(p)=find(root,"menu_L"){p.set_visible(!open);}
  let fading=super::frame_counter::get_frame_count(*crate::common::menu::MENU_CLOSE_FRAME_COUNTER)>0;
