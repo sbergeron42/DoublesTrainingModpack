@@ -17,7 +17,7 @@ use crate::training::frame_counter;
 use training_mod_sync::*;
 
 mod damage;
-mod display;
+pub(crate) mod display;
 pub mod menu;
 pub mod notifications;
 pub mod pane_cache;
@@ -89,9 +89,9 @@ pub unsafe fn dtm_handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u
     }
     pane_cache::set_active(is_training_mode() && is_ready_go());
 
-    // Set HUD to invisible if HUD is toggled off (team mode only)
-    if crate::training::doubles::is_team_mode()
-        && is_training_mode()
+    // Set HUD to invisible if HUD is toggled off (team mode only, and Arena practice: TAIGA-1-US-181)
+    if ((crate::training::doubles::is_team_mode() && is_training_mode())
+        || crate::training::arena_menu::display_on())
         && is_ready_go()
         && [
             "info_playercursor",

@@ -53,7 +53,7 @@ pub(crate) mod arena;
 pub(crate) mod arena_pause;
 pub(crate) mod arena_session;
 mod arena_wire;
-mod arena_menu;
+pub(crate) mod arena_menu;
 mod arena_ui;
 mod reset;
 pub mod save_states;

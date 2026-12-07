@@ -246,6 +246,35 @@ pub fn arena_reset_app(assign: [u8; training_mod_tui::MAX_CPU_SLOTS]) {
     app.cpu_is_active = [false, true, true];
 }
 
+/// Arena practice (TAIGA-1-US-181): take the rows `hidden` names out of the session's TUI, so the menu shows only rows
+/// that work online. Each tab keeps its other rows in order (packed into the same table size); a root tab left empty
+/// goes (Partner, Input Recording, Buttons, Save States). Run after the session's setting catalogue is built from the
+/// full menu, so the wire's Row ids don't change; both consoles filter alike. `arena_restore_app` rebuilds the full menu.
+pub fn arena_hide_rows(hidden: fn(&str) -> bool) {
+    let mut app = lock_write(&QUICK_MENU_APP);
+    fn filter<'a>(tab: &mut training_mod_tui::Tab<'a>, hidden: fn(&str) -> bool) {
+        let kept: Vec<_> = tab.submenus.as_vec().into_iter().filter(|s| !hidden(s.id)).collect();
+        if kept.len() != tab.submenus.len() {
+            let (rows, cols) = (tab.submenus.rows, tab.submenus.cols);
+            tab.submenus = training_mod_tui::StatefulTable::with_items(rows, cols, kept);
+        }
+    }
+    let tabs: Vec<_> = app
+        .tabs
+        .items
+        .drain(..)
+        .filter_map(|mut tab| {
+            filter(&mut tab, hidden);
+            (tab.submenus.len() > 0).then_some(tab)
+        })
+        .collect();
+    app.tabs = training_mod_tui::StatefulList::with_items(tabs);
+    for tab in app.profile_tabs.items.iter_mut() {
+        filter(tab, hidden);
+    }
+    app.profile_tabs.state.select(Some(0));
+}
+
 /// After Arena: the TUI as `load_from_file` leaves it, from this console's MENU, DEFAULTS_MENU and DEFAULT_PROFILES.
 pub fn arena_restore_app() {
     let mut app = lock_write(&QUICK_MENU_APP);
