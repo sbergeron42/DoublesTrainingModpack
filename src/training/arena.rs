@@ -130,3 +130,6 @@ pub fn observe_layout(name:&str){
     let bit=match name {"info_melee"=>1,"info_training"=>2,"pause_training"=>4,_=>return};
     if LAYOUTS.fetch_or(bit,Ordering::Relaxed)&bit==0 {crate::arena_probe::record(33,0,[bit as u64,0,0,0,0,0,0,0]);}
 }
+
+/// This console's Arena CPU picks from its mod menu (TAIGA-1-US-183), for the handshake hello.
+pub fn cpu_picks()->[u8;4]{super::arena_menu::cpu_picks()}

@@ -140,7 +140,7 @@ unsafe fn run() {
     let mut own = [0u8; 4];
     let mut own_since = 0u64;
     loop {
-        let mine = crate::training::arena_menu::cpu_picks();
+        let mine = crate::training::arena::cpu_picks();
         if mine != own {
             own = mine;
             own_since = now_ms();
