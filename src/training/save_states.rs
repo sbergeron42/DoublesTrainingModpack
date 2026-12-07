@@ -856,6 +856,15 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         PostureModule::set_pos(module_accessor, &pos);
         PostureModule::set_lr(module_accessor, lr);
         if arena {
+            // Online the fighter may be anywhere when the load comes (offline it has just respawned): put it on the
+            // ground for a ground save (as HewDraw Remix re-grounds a fighter), in the air otherwise.
+            if save_state.situation_kind == SITUATION_KIND_GROUND {
+                GroundModule::attach_ground(module_accessor, false);
+                StatusModule::set_situation_kind(module_accessor, app::SituationKind(*SITUATION_KIND_GROUND), false);
+            } else {
+                StatusModule::set_situation_kind(module_accessor, app::SituationKind(*SITUATION_KIND_AIR), false);
+                GroundModule::set_correct(module_accessor, app::GroundCorrectKind(*GROUND_CORRECT_KIND_AIR));
+            }
             // op 131: a fighter put at its saved spot.
             crate::arena_probe::record(131, entry_id as u32, [pos.x.to_bits() as u64, pos.y.to_bits() as u64,
                 status as u64, save_state.situation_kind as u64, crate::arena_probe::sim() as u64, 0, 0, 0]);

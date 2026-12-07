@@ -78,8 +78,6 @@ unsafe fn display_tick(b:&mut BattleObjectModuleAccessor){
     if DISPLAY_LAST[entry as usize].swap(sim,Ordering::Relaxed)==sim{return;}
     crate::hitbox_visualizer::get_command_flag_cat(b);
     if entry==0 {super::combo::arena_once_per_frame(super::arena_menu::local_player());}
-    // Save states (TAIGA-1-US-181): both consoles, every fighter, the same frames.
-    super::save_states::save_states(b);
 }
 // Limited position/damage reset. Preserve native clock, score, RNG, articles.
 pub unsafe fn practice_tick(b:&mut BattleObjectModuleAccessor){
@@ -103,6 +101,9 @@ pub unsafe fn practice_tick(b:&mut BattleObjectModuleAccessor){
     if LAST[entry as usize].swap(sim,Ordering::Relaxed)==sim{return;}
     super::arena_menu::tick(b,entry,sim);
     super::arena_native_menu::tick(b,entry as usize);
+    // Save states (TAIGA-1-US-181): both consoles, every fighter, the same frames. Here, with L+R+A's reset, and not in
+    // the command hook: a fighter placed there mid-jump was put back on its old path by the frame's later update.
+    super::save_states::save_states(b);
     if entry<2 {
         let held=marker(b) as u32;
         if HELD[entry as usize].swap(held,Ordering::Relaxed)!=held {
