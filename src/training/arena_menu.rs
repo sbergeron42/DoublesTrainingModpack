@@ -63,6 +63,29 @@ struct Entry {target:u8,id:&'static str,single:bool,slider_end:Option<u8>}
 static CATALOGUE:RwLock<Vec<Entry>>=RwLock::new(Vec::new());
 fn record(op:u32,entry:u32,v:[u64;8]){crate::arena_probe::record(op,entry,v);}
 
+/// The menu options' random picks (byteflags' get_random: a setting with several options, weighted) draw from rand's
+/// thread_rng, which each console seeds from its own OS entropy: two consoles picked different mash actions from the same
+/// state and the game's sync check ended the match (No Contest, TAIGA-1-US-174). In Arena practice every thread that
+/// picks gets, at its first CPU hook of the session, a generator seeded from the game's own synchronized stream at that
+/// same simulation point on both consoles, and never reseeded (threshold 0).
+static RNG_EPOCH:AtomicU32=AtomicU32::new(0);
+std::thread_local!{static THREAD_EPOCH:core::cell::Cell<u32>=core::cell::Cell::new(0);}
+pub fn ensure_rng(entry:i32){
+ let epoch=RNG_EPOCH.load(Ordering::Relaxed);if epoch==0{return;}
+ if THREAD_EPOCH.with(|c|c.replace(epoch))==epoch{return;}
+ use rand::SeedableRng;
+ let a=unsafe{smash::app::sv_math::rand(smash::hash40("fighter"),i32::MAX)} as u32 as u64;
+ let b=unsafe{smash::app::sv_math::rand(smash::hash40("fighter"),i32::MAX)} as u32 as u64;
+ let mut x=(a<<32)|b;let mut seed=[0u8;32];
+ for chunk in seed.chunks_mut(8){x=x.wrapping_add(0x9E3779B97F4A7C15);let mut z=x;z=(z^(z>>30)).wrapping_mul(0xBF58476D1CE4E5B9);z=(z^(z>>27)).wrapping_mul(0x94D049BB133111EB);chunk.copy_from_slice(&(z^(z>>31)).to_le_bytes());}
+ // rand 0.7.4 (the skyline-rs fork): ThreadRng is one Rc<UnsafeCell<ReseedingRng<ChaCha12Core, OsRng>>> (see
+ // partner::test_script::fresh_rng_if_due).
+ type Inner=rand::rngs::adapter::ReseedingRng<rand_chacha::ChaCha12Core,rand::rngs::OsRng>;
+ let rc:std::rc::Rc<core::cell::UnsafeCell<Inner>>=unsafe{core::mem::transmute(rand::thread_rng())};
+ unsafe{*rc.get()=Inner::new(rand_chacha::ChaCha12Core::from_seed(seed),0,rand::rngs::OsRng);}
+ record(125,entry as u32,[epoch as u64,crate::arena_probe::sim() as u64,(a<<32)|b,unsafe{skyline::nn::os::GetCurrentThread()} as u64,0,0,0,0]);
+}
+
 /// Why a TUI row does nothing in Arena practice, shown greyed with this as its help line; None when it works (or
 /// outside Arena).
 pub fn disabled_reason(id:&str)->Option<&'static str>{
@@ -157,6 +180,8 @@ pub fn begin(){
  for cells in &QUEUE {for c in cells {c.store(0,Ordering::Relaxed);}}
  LAST_COMMIT.store(u32::MAX,Ordering::Relaxed);LAST_CLOCK.store(0,Ordering::Relaxed);
  START_SENT.store(false,Ordering::Relaxed);
+ // A new seed for the random picks: each thread that picks takes it at its first CPU hook (ensure_rng).
+ let e=RNG_EPOCH.load(Ordering::Relaxed).wrapping_add(1);RNG_EPOCH.store(if e==0{1}else{e},Ordering::Relaxed);
  // This console's own settings, once per Arena session (a rematch keeps the first copy).
  {let mut own=lock_write(&OWN);if own.is_none(){let p=read(&PROFILES);*own=Some(Own{menu:read(&MENU),profiles:[p[0],p[1]]});}}
  // Both consoles: Build 5's defaults, a fresh TUI.
@@ -421,6 +446,7 @@ pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
   return 0;
  }
  if MISSING_PLAYER[i].swap(false,Ordering::Relaxed){record(69,entry as u32,[0,0,0,0,0,0,0,0]);}
+ ensure_rng(entry);
  super::set_current_entry_id(b);refresh_current_profile(entry);if DIRTY[i].swap(false,Ordering::Relaxed){super::mash::full_reset();}
  let flag=super::mash::get_command_flag_cat(b,cat);FLAGS[i].store(flag,Ordering::Relaxed);if i==0 {super::frame_counter::tick_ingame();}
  // The dedicated DTM handlers consume the same synchronized CPU profile.
@@ -446,6 +472,7 @@ pub unsafe fn aerial_kind(b:&mut BattleObjectModuleAccessor,original:i32)->i32 {
  if !(2..4).contains(&entry){return original;}
  let state=read(&SESSION);
  if !state.ready()||state.exiting{return original;}
+ ensure_rng(entry);
  super::set_current_entry_id(b);refresh_current_profile(entry);
  let kind=super::mash::get_attack_air_kind(b).unwrap_or(original);
  if kind!=original{record(113,entry as u32,[0,original as u32 as u64,kind as u32 as u64,StatusModule::status_kind(b) as u64,MotionModule::motion_kind(b),0,0,0]);}
