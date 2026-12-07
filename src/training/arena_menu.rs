@@ -498,7 +498,10 @@ pub fn native_submit(row:u8,value:u16)->bool{
  let sender=lock_write(&SENDER);lock_write(&OUTBOX).push(&sender,row,Field::Native,value,true)
 }
 pub fn native_values()->[u16;8]{read(&SESSION).native}
-pub fn display_view()->u16{let v=VIEW_DRAFT.load(Ordering::Relaxed);if v==u32::MAX{read(&SESSION).view}else{v as u16}}
+/// The view to show. A TUI closed from inside (B on its last page, a Menu command both consoles apply) leaves the
+/// agreed view at 256; that reads as the native menu's first row, or the native menu's shared navigation stays off
+/// for the rest of the match (TAIGA-1-US-182).
+pub fn display_view()->u16{let v=VIEW_DRAFT.load(Ordering::Relaxed);let v=if v==u32::MAX{read(&SESSION).view}else{v as u16};if v==256&&!is_open(){0}else{v}}
 pub fn native_exit()->bool{
  let state=read(&SESSION);if state.exiting{return true;}if !state.ready(){return false;}
  let sender=lock_read(&SENDER);lock_write(&OUTBOX).push(&sender,0,Field::Control,1,true)
