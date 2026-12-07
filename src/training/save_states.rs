@@ -314,6 +314,13 @@ static LOAD_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 /// Arena practice (TAIGA-1-US-181): either player's save or load, applied on both consoles on the same frame
 /// (arena_menu's SaveState command): 1 save, 2 load, taken by the first fighter this runs for.
 static ARENA_REQUEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Per entry: frames its part of an Arena load has placed it (at most two).
+static ARENA_PLACED: [std::sync::atomic::AtomicU32; 4] = [
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+];
 /// The slots saved in this Arena session (bit per slot). A load of any other slot does nothing.
 static ARENA_SAVED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// This console's own slots, put aside for the Arena session and put back after it.
@@ -343,6 +350,9 @@ pub unsafe fn arena_begin() {
     RANDOM_SLOT = 0;
     ARENA_REQUEST.store(0, Relaxed);
     ARENA_SAVED.store(0, Relaxed);
+    for p in &ARENA_PLACED {
+        p.store(0, Relaxed);
+    }
     LOAD_REQUESTED.store(false, Relaxed);
     for p in &ITEM_PENDING {
         p.store(false, Relaxed);
@@ -891,11 +901,18 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         } else {
             save_state.state = NoAction;
         }
-        // Arena practice: placed once, its status set once, and the load goes on. Offline the fighter has just respawned
-        // and stands; online it may be in the air, where Wait turns straight into Fall, so waiting for Wait would hold it
-        // at its spot in the air for good. Saved on the ground, it lands there the next frame.
-        if arena {
-            save_state.state = NoAction;
+        // Arena practice: placed on two frames at most, and the load goes on. Offline the fighter has just respawned and
+        // stands; online it may be in the air, where Wait turns straight into Fall, so waiting for Wait would hold it at
+        // its spot in the air for good. The second frame places it again once the forced status has taken over (a
+        // placement made during a jump is undone by the status change). Saved on the ground, it then lands there.
+        if arena && (0..4).contains(&entry_id) {
+            let placed = &ARENA_PLACED[entry_id as usize];
+            if save_state.state != NoAction && placed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1 {
+                save_state.state = NoAction;
+            }
+            if save_state.state == NoAction {
+                placed.store(0, std::sync::atomic::Ordering::Relaxed);
+            }
         }
 
         // If we're done moving, reset percent, handle charges, and apply buffs
