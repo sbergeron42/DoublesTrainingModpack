@@ -108,6 +108,8 @@ pub unsafe fn practice_tick(b:&mut BattleObjectModuleAccessor){
         mask
     }else{RESET_MASK.load(Ordering::Relaxed)};
     if mask==0{return;}
+    // A parked CPU (No. of CPUs 1, TAIGA-1-US-182) stays out of play through a reset.
+    if super::arena_native_menu::parked(entry as usize){return;}
     let before=DamageModule::damage(b,0);super::arena_native_menu::reset_damage(b,entry as usize);
     KineticModule::clear_speed_all(b);
     let pos=smash::phx::Vector3f{x:-30.0+20.0*entry as f32,y:12.0,z:0.0};

@@ -28,14 +28,21 @@ static VIEW:AtomicU32=AtomicU32::new(u32::MAX);
 static NAV_LAST:AtomicU32=AtomicU32::new(u32::MAX);
 pub fn navigation(){NAV.store(20,Ordering::Relaxed);NAV_LAST.store(u32::MAX,Ordering::Relaxed);}
 pub fn shared_view(v:u16){NAV.store(0,Ordering::Relaxed);VIEW.store(v as u32,Ordering::Relaxed);}
-static DRAFT:[AtomicU32;4]=[EMPTY;4];
-static VALUE:[AtomicU32;4]=[AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(1),AtomicU32::new(0)];
-static REV:[AtomicU32;4]=[AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0)];
+// Shared rows by slot (ROWS): CPU damage, fixed damage, CPU behavior, P1 damage, No. of CPUs (TAIGA-1-US-182).
+const SLOTS:usize=5;
+static DRAFT:[AtomicU32;SLOTS]=[EMPTY;SLOTS];
+static VALUE:[AtomicU32;SLOTS]=[AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(1),AtomicU32::new(0),AtomicU32::new(2)];
+static REV:[AtomicU32;SLOTS]=[AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0)];
+/// No. of CPUs (TAIGA-1-US-182): with 1, CPU 2 (entry 3) is parked: in the game's STANDBY status (hidden, out of play,
+/// as a Pokemon Trainer's benched Pokemon), its AI, mash and menu adapters skipped. Applied on its first simulation
+/// callback after the agreed value changes, the same frame on both consoles; 2 brings it back at its reset position.
+static PARKED:[AtomicBool;4]=[AtomicBool::new(false),AtomicBool::new(false),AtomicBool::new(false),AtomicBool::new(false)];
+pub fn parked(entry:usize)->bool{entry<4&&PARKED[entry].load(Ordering::Relaxed)}
 static DAMAGE_REV:[AtomicU32;4]=[EMPTY;4];
 static BEHAVIOR:[AtomicU32;4]=[EMPTY;4];
 static FIXED:[AtomicU32;4]=[EMPTY;4];
 static STATUS:[AtomicU32;4]=[EMPTY;4];
-const ROWS:[u8;4]=[1,2,4,12];
+const ROWS:[u8;SLOTS]=[1,2,4,12,0];
 fn base()->usize{unsafe{getRegionAddress(Region::Text) as usize}}
 unsafe fn p(a:usize)->usize{core::ptr::read_volatile(a as *const usize)}
 unsafe fn w(a:usize)->u32{core::ptr::read_volatile(a as *const u32)}
@@ -50,7 +57,8 @@ pub fn begin(){forget_stock_panes();LABELLED.store(u64::MAX,Ordering::Relaxed);
  for value in &LIMIT_VIEW{value.store(u32::MAX,Ordering::Relaxed);}
  NAV.store(0,Ordering::Relaxed);VIEW.store(u32::MAX,Ordering::Relaxed);NAV_LAST.store(u32::MAX,Ordering::Relaxed);
  STARTED.store(false,Ordering::Relaxed);OPEN.store(false,Ordering::Relaxed);EXIT_SENT.store(false,Ordering::Relaxed);MENU.store(0,Ordering::Relaxed);LAST.store(u32::MAX,Ordering::Relaxed);STOCK.store(false,Ordering::Relaxed);
- for i in 0..4 {DRAFT[i].store(u32::MAX,Ordering::Relaxed);VALUE[i].store(if i==2{1}else{0},Ordering::Relaxed);REV[i].store(0,Ordering::Relaxed);DAMAGE_REV[i].store(0,Ordering::Relaxed);BEHAVIOR[i].store(u32::MAX,Ordering::Relaxed);FIXED[i].store(u32::MAX,Ordering::Relaxed);STATUS[i].store(u32::MAX,Ordering::Relaxed);}
+ for i in 0..SLOTS {DRAFT[i].store(u32::MAX,Ordering::Relaxed);VALUE[i].store(match i{2=>1,4=>2,_=>0},Ordering::Relaxed);REV[i].store(0,Ordering::Relaxed);}
+ for i in 0..4 {DAMAGE_REV[i].store(0,Ordering::Relaxed);BEHAVIOR[i].store(u32::MAX,Ordering::Relaxed);FIXED[i].store(u32::MAX,Ordering::Relaxed);STATUS[i].store(u32::MAX,Ordering::Relaxed);PARKED[i].store(false,Ordering::Relaxed);}
 }
 pub fn phase_reset(){for i in 0..4{BEHAVIOR[i].store(u32::MAX,Ordering::Relaxed);FIXED[i].store(u32::MAX,Ordering::Relaxed);}}
 pub fn pad(id:u32){PAD.store(id,Ordering::Relaxed);}
@@ -203,7 +211,7 @@ unsafe fn arena_native_update(component:usize){
  if epoch%120==0 {let t=super::arena_pause::trace();crate::arena_probe::record(106,0,[epoch as u64,t[0],t[1],t[2],t[3],w(base()+0x52b92e8) as u64,w(base()+0x52b92ec) as u64,0]);}
  let state=p(component+0x50);let task=if state==0{0}else{p(state+8)};let menu=if task==0{0}else{p(task+0x80)};
  if menu==0{original!()(component);return;}MENU.store(menu,Ordering::Relaxed);
- if crate::arena_probe::sim()>crate::arena_probe::practice_start_sim()&&!STARTED.swap(true,Ordering::Relaxed){put(state+0x228,1);put(state+0x232,0);display_value(menu,0,2);crate::arena_probe::record(84,0,[w(menu+0xb40) as u64,w(menu+0xb44) as u64,w(menu+0xb4c) as u64,0,0,0,0,0]);}
+ if crate::arena_probe::sim()>crate::arena_probe::practice_start_sim()&&!STARTED.swap(true,Ordering::Relaxed){put(state+0x228,1);put(state+0x232,0);crate::arena_probe::record(84,0,[w(menu+0xb40) as u64,w(menu+0xb44) as u64,w(menu+0xb4c) as u64,0,0,0,0,0]);}
  let open=super::arena_menu::paused()&&!super::arena_menu::is_open()&&!super::arena_menu::exiting();let old=OPEN.swap(open,Ordering::Relaxed);
  if open&&!old {
   // Reopen the agreed/drafted view, not each console's remembered native page.
@@ -263,7 +271,7 @@ unsafe fn arena_native_update(component:usize){
  // 22e is an earlier quit request, NOT a resume flag. 22d is the final quit.
  if b(state+0x22d)!=0&&!EXIT_SENT.load(Ordering::Relaxed)&&super::arena_menu::native_exit(){EXIT_SENT.store(true,Ordering::Relaxed);crate::arena_probe::record(90,0,[1,0,0,0,0,0,0,0]);}
  let values=super::arena_menu::native_values();
- for i in 0..4 {
+ for i in 0..SLOTS {
   let draft=DRAFT[i].load(Ordering::Relaxed);
   if draft!=u32::MAX {super::arena_menu::native_submit(ROWS[i],draft as u16);}
   let preview=DRAFT[i].load(Ordering::Relaxed);display_value(menu,ROWS[i],if preview==u32::MAX{values[i] as u32}else{preview});
@@ -276,6 +284,33 @@ unsafe fn arena_native_update(component:usize){
 pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
  if entry>=4||crate::arena_probe::sim()<crate::arena_probe::practice_start_sim(){return;}
  if entry<2{HUMAN[entry].store(boma as *mut _ as usize,Ordering::Relaxed);}
+ // No. of CPUs: park or bring back CPU 2 (entry 3) on its first callback after the agreed value changes.
+ if entry==3 {
+  let want=VALUE[4].load(Ordering::Relaxed)==1;
+  if PARKED[3].load(Ordering::Relaxed)!=want {
+   KineticModule::clear_speed_all(boma);
+   if want {
+    StatusModule::change_status_request(boma,*FIGHTER_STATUS_KIND_STANDBY,false);
+    VisibilityModule::set_whole(boma,false);
+   }else{
+    let pos=smash::phx::Vector3f{x:30.0,y:12.0,z:0.0};
+    PostureModule::set_pos(boma,&pos);PostureModule::set_lr(boma,-1.0);
+    VisibilityModule::set_whole(boma,true);
+    StatusModule::change_status_request(boma,*FIGHTER_STATUS_KIND_FALL,false);
+    BEHAVIOR[3].store(u32::MAX,Ordering::Relaxed);FIXED[3].store(u32::MAX,Ordering::Relaxed);DAMAGE_REV[3].store(u32::MAX,Ordering::Relaxed);
+   }
+   PARKED[3].store(want,Ordering::Relaxed);
+   crate::arena_probe::record(128,3,[want as u64,crate::arena_probe::sim() as u64,StatusModule::status_kind(boma) as u64,
+    PostureModule::pos_x(boma).to_bits() as u64,PostureModule::pos_y(boma).to_bits() as u64,0,0,0]);
+  }
+  if want {
+   // Keep it out of play: anything that moves it out of STANDBY (a hit can't: it has no hurtbox there) is undone.
+   if StatusModule::status_kind(boma)!=*FIGHTER_STATUS_KIND_STANDBY&&StatusModule::status_kind(boma)!=*FIGHTER_STATUS_KIND_DEAD {
+    StatusModule::change_status_request(boma,*FIGHTER_STATUS_KIND_STANDBY,false);VisibilityModule::set_whole(boma,false);
+   }
+   return;
+  }
+ }
  let status=StatusModule::status_kind(boma) as u32;
  if STATUS[entry].swap(status,Ordering::Relaxed)!=status&&(status==*FIGHTER_STATUS_KIND_REBIRTH as u32||status==*FIGHTER_STATUS_KIND_ENTRY as u32){BEHAVIOR[entry].store(u32::MAX,Ordering::Relaxed);FIXED[entry].store(u32::MAX,Ordering::Relaxed);DAMAGE_REV[entry].store(u32::MAX,Ordering::Relaxed);}
  if entry>=2 {
@@ -338,8 +373,7 @@ pub unsafe fn draw_training(){
  let refresh=(crate::arena_probe::sim()/30) as u64;
  let key=(menu as u64)<<20^(row as u64)<<12^(pending as u64)<<11^(refresh&0x7ff);
  if LABELLED.swap(key,Ordering::Relaxed)==key{return;}
- label(menu,0x3b0,"2 (fixed)");
- let help=if pending{"Sending shared edit..."}else{match row{1=>"Both CPUs: shared damage.",2=>"Both CPUs: shared fixed damage.",3=>"Two CPUs are available to both players.",4=>"Shared CPU behavior (Control unavailable). Hold +: mash options.",5=>"Items: L/R category, D-pad select, A create, B back. Native limits apply.",12=>"Shared P1 damage (first human).",13=>"Quit Training for both players and return to the Arena.",6=>"Other Settings: P1 damage is supported.",_=>"Not yet available online. + Close | Hold + mod menu"}};
+ let help=if pending{"Sending shared edit..."}else{match row{0=>"No. of CPUs: shared. 1 takes CPU 2 out of play on both consoles.",1=>"CPU damage: shared.",2=>"CPU fixed damage: shared.",3=>"Two CPUs are available to both players.",4=>"Shared CPU behavior (Control unavailable). Hold +: mash options.",5=>"Items: L/R category, D-pad select, A create, B back. Native limits apply.",12=>"Shared P1 damage (first human).",13=>"Quit Training for both players and return to the Arena.",6=>"Other Settings: P1 damage is supported.",_=>"Not yet available online. + Close | Hold + mod menu"}};
  // Text references have their pane handle at +8; numeric references above
  // already name that handle. Do not mistake the reference vtable for a pane.
  label(menu,0x350,help);

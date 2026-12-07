@@ -3,7 +3,7 @@
 pub const VERSION:u32=3;
 // 13: Playtest Build 6 (TAIGA-1-US-180): #70 quick start + #75 shared TUI + #77 handshake gate, one past every
 // branch merged into it (10, 12, 10), so a console on any one of those branches never pairs with this build.
-pub const SCHEMA:u16=13;
+pub const SCHEMA:u16=14;
 // Native UI input is consumed after sampling. Do not use the game's just_down
 // on the next frame: clearing its current buttons can synthesize another edge.
 pub struct MenuButtons { held:u32, ticks:u32 }
@@ -81,8 +81,9 @@ pub fn menu_packet(mask:u16)->Packet{Packet{cpu:8|((mask>>10)&7) as u8,field:Fie
 pub fn menu_mask(p:&Packet)->u16{p.index|(((p.cpu&7) as u16)<<10)}
 // View: 256 = open the shared TUI (on both consoles); 0 = closed; below 64, the native Training menu's focus.
 pub fn view_valid(v:u16)->bool {let row=v&31;let page=(v>>5)&3;v==256||v<64&&((page==0&&(row<=6||row==13))||(page==1&&((7..=13).contains(&row))))}
-pub fn native_slot(row:u8)->Option<usize>{match row{1=>Some(0),2=>Some(1),4=>Some(2),12=>Some(3),_=>None}}
-pub fn native_valid(row:u8,value:u16)->bool{match row{1|12=>value<=999,2=>value<=1,4=>(1..=7).contains(&value),_=>false}}
+/// The Vanilla Training Menu's shared rows: CPU damage, fixed damage, CPU behavior, P1 damage, and (TAIGA-1-US-182) No. of CPUs.
+pub fn native_slot(row:u8)->Option<usize>{match row{1=>Some(0),2=>Some(1),4=>Some(2),12=>Some(3),0=>Some(4),_=>None}}
+pub fn native_valid(row:u8,value:u16)->bool{match row{1|12=>value<=999,2=>value<=1,4=>(1..=7).contains(&value),0=>(1..=2).contains(&value),_=>false}}
 pub fn native_intent_changed(row:u8,displayed:u32,value:u16)->bool{native_valid(row,value)&&displayed!=value as u32}
 // Clear only the local draft actually acknowledged; a newer/reverted intent
 // must survive. Shared state equality cannot acknowledge an in-flight edit.
@@ -166,10 +167,10 @@ impl Decoder {
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Applied {Hello,ItemView,ItemSpawn,View{value:u16},Row{row:usize,toggle:usize,value:u8},Menu{mask:u16},Native{old:u16,new:u16},Pause{old:bool,new:bool},Exit{first:bool},Duplicate,Rejected}
 #[derive(Clone,Copy)]
-pub struct Session {pub item:[u16;2],pub item_serial:u32,pub view:u16,pub native:[u16;4],pub exiting:bool,pub paused:bool,pub hello:[bool;2],pub next:[u8;2],last:[Option<Packet>;2]}
+pub struct Session {pub item:[u16;2],pub item_serial:u32,pub view:u16,pub native:[u16;5],pub exiting:bool,pub paused:bool,pub hello:[bool;2],pub next:[u8;2],last:[Option<Packet>;2]}
 impl Session {
  /// The order of commands from both sources; the shared menu and its settings are applied by the caller (arena_menu).
- pub const fn new()->Self {Self{item:[0,0],item_serial:0,view:0,native:[0,0,1,0],exiting:false,paused:false,hello:[false;2],next:[0;2],last:[None;2]}}
+ pub const fn new()->Self {Self{item:[0,0],item_serial:0,view:0,native:[0,0,1,0,2],exiting:false,paused:false,hello:[false;2],next:[0;2],last:[None;2]}}
  pub fn ready(&self)->bool{self.hello[0]&&self.hello[1]}
  pub fn apply(&mut self,src:usize,p:Packet)->Applied {
   if src>=2||Packet::from_word(p.word())!=Some(p){return Applied::Rejected;}
@@ -299,12 +300,13 @@ impl Outbox {
  }
  #[test]fn native_catalogue_sync_and_boundaries(){
   let mut a=ready();let mut b=ready();let mut seq=[1,1];
-  for r in [1,2,4,12] {for value in 0..=1023 {let p=Packet{cpu:r,field:Field::Native,index:value,on:true,seq:seq[r as usize%2]};
+  for r in [1,2,4,12,0] {for value in 0..=1023 {let p=Packet{cpu:r,field:Field::Native,index:value,on:true,seq:seq[r as usize%2]};
    if !native_valid(r,value){assert_eq!(Packet::from_word(p.word()),None);continue;}
    assert_eq!(Packet::from_word(p.word()),Some(p));for bit in 0..32{assert_eq!(Packet::from_word(p.word()^(1<<bit)),None);}
    let src=r as usize%2;assert!(matches!(a.apply(src,p),Applied::Native{..}));b.apply(src,p);assert_eq!(a.signature(),b.signature());assert_eq!(a.apply(src,p),Applied::Duplicate);seq[src]=(seq[src]+1)&15;
   }}
   for r in [0,3,5,6,7,8,9,10,11,13,14,15]{assert!(!native_valid(r,0));}
+  assert!(native_valid(0,1)&&native_valid(0,2)&&!native_valid(0,3));assert_eq!(Session::new().native[4],2);
  }
  #[test]fn coalesced_revert_and_opposing_echo_do_not_drop_or_repeat_intent(){
   use core::sync::atomic::{AtomicU32,Ordering::Relaxed};
