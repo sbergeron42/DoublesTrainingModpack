@@ -33,7 +33,7 @@ pub struct WeaponWorkModule {
 // Prevent Order Loss
 #[skyline::hook(offset = *OFFSET_ACTIVATE_AUTONOMY)]
 pub unsafe fn dtm_autonomy_handle(weapon: *mut app::Weapon, work_module: *mut WeaponWorkModule) {
-    if !is_training_mode() {
+    if !is_training_mode() && !crate::training::save_states::arena_loading() {
         return original!()(weapon, work_module);
     }
     let pikmin_boma = (*work_module).owner;

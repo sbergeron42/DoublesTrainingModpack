@@ -88,7 +88,7 @@ pub unsafe fn dtm_handle_get_param_int(
 ) -> i32 {
     let ori = original!()(module_accessor, param_type, param_hash);
 
-    if !is_training_mode() {
+    if !is_training_mode() && !save_states::arena_loading() {
         return ori;
     }
 
@@ -374,7 +374,7 @@ pub unsafe fn dtm_handle_change_motion(
         unk6,
     );
     // After we've changed motion, speed up if necessary
-    if is_training_mode() {
+    if is_training_mode() || save_states::arena_loading() {
         ptrainer::change_motion(module_accessor, motion_kind);
     }
     ori
@@ -405,7 +405,7 @@ extern "C" {
 
 #[skyline::hook(replace = set_dead_rumble)]
 pub unsafe fn dtm_handle_set_dead_rumble(lua_state: u64) -> u64 {
-    if is_training_mode() {
+    if is_training_mode() || save_states::arena_loading() {
         return 0;
     }
 
@@ -452,7 +452,7 @@ pub unsafe fn dtm_handle_req_quake(
     module_accessor: &mut BattleObjectModuleAccessor,
     my_int: i32,
 ) -> u64 {
-    if !is_training_mode() {
+    if !is_training_mode() && !save_states::arena_loading() {
         return original!()(module_accessor, my_int);
     }
     if save_states::is_killing() {
@@ -489,7 +489,7 @@ pub unsafe fn dtm_handle_req_screen(
     bool_2: bool,
     bool_3: bool,
 ) -> u64 {
-    if !is_training_mode() {
+    if !is_training_mode() && !save_states::arena_loading() {
         return original!()(module_accessor, my_hash, bool_1, bool_2, bool_3);
     }
     let new_hash = my_hash.hash;
@@ -508,7 +508,7 @@ pub unsafe fn dtm_handle_check_doyle_summon_dispatch(
     bool_2: bool,
 ) -> u64 {
     let ori = original!()(module_accessor, bool_1, bool_2);
-    if !is_training_mode() {
+    if !is_training_mode() && !save_states::arena_loading() {
         return ori;
     }
     if ori == *FIGHTER_JACK_STATUS_KIND_SUMMON as u64 && buff::is_buffing(module_accessor) {
@@ -585,7 +585,7 @@ pub unsafe fn dtm_handle_se(
     bool4: bool,
     se_type: enSEType,
 ) -> u64 {
-    if !is_training_mode() {
+    if !is_training_mode() && !save_states::arena_loading() {
         return original!()(
             module_accessor,
             my_hash,
@@ -637,7 +637,7 @@ pub unsafe fn dtm_handle_fighter_play_se(
     bool4: bool,
     se_type: enSEType,
 ) -> u64 {
-    if !is_training_mode() {
+    if !is_training_mode() && !save_states::arena_loading() {
         return original!()(sound_module, my_hash, bool1, bool2, bool3, bool4, se_type);
     }
     // Supress Buff Sound Effects while buffing
@@ -681,7 +681,7 @@ pub unsafe fn dtm_handle_effect_follow(
     arg11: bool,
     arg12: bool,
 ) -> u64 {
-    if !is_training_mode() {
+    if !is_training_mode() && !save_states::arena_loading() {
         return original!()(
             module_accessor,
             eff_hash,
@@ -736,7 +736,7 @@ pub unsafe fn dtm_handle_fighter_joint_effect(
     arg7: i32,
     arg9: i32,
 ) -> u64 {
-    if !is_training_mode() {
+    if !is_training_mode() && !save_states::arena_loading() {
         return original!()(
             module_accessor,
             eff_hash,
@@ -782,7 +782,7 @@ pub unsafe fn dtm_handle_effect(
     arg8: bool,
     arg9: i32,
 ) -> u64 {
-    if !is_training_mode() {
+    if !is_training_mode() && !save_states::arena_loading() {
         return original!()(
             module_accessor,
             eff_hash,
@@ -827,7 +827,7 @@ pub unsafe fn dtm_handle_effect(
 #[skyline::hook(offset = *OFFSET_CAN_FUTTOBI_BACK)]
 pub unsafe fn dtm_handle_star_ko(my_long_ptr: &mut u64) -> bool {
     let ori = original!()(my_long_ptr);
-    if !is_training_mode() {
+    if !is_training_mode() && !save_states::arena_loading() {
         ori
     } else {
         false
@@ -840,7 +840,7 @@ pub unsafe fn dtm_handle_reused_ui(
     fighter_data: *mut u32, // a pointer to length 4 data in the Fighter's FighterEntry in the FighterManager
     mut param_2: u32,       // In Little Mac's case, the meter value as an integer
 ) {
-    if !is_training_mode() {
+    if !is_training_mode() && !save_states::arena_loading() {
         return original!()(fighter_data, param_2);
     }
 

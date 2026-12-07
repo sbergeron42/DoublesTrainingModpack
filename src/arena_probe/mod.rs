@@ -17,6 +17,7 @@ const CAPACITY: usize = 4096;
 const DIRECTORY: &str = "sd:/ultimate/arena-training-probe";
 mod cpu;
 mod handshake;
+pub mod ko_count;
 mod training_init;
 const SIGNATURES: [(usize, [u8; 16]); 3] = [
     (0x1740140, [0xe9,0x23,0xb9,0x6d,0xfc,0x6f,0x01,0xa9,0xfa,0x67,0x02,0xa9,0xf8,0x5f,0x03,0xa9]),
@@ -237,6 +238,7 @@ pub fn main() {
         cpu::install();
         training_init::install();
         handshake::install();
+        ko_count::install();
     }
     if observe {
         let _ = std::thread::Builder::new().name("report_observer".into()).stack_size(0x10000)
