@@ -497,7 +497,7 @@ pub fn native_submit(row:u8,value:u16)->bool{
  let state=read(&SESSION);if !state.ready()||state.exiting{return false;}
  let sender=lock_write(&SENDER);lock_write(&OUTBOX).push(&sender,row,Field::Native,value,true)
 }
-pub fn native_values()->[u16;5]{read(&SESSION).native}
+pub fn native_values()->[u16;8]{read(&SESSION).native}
 pub fn display_view()->u16{let v=VIEW_DRAFT.load(Ordering::Relaxed);if v==u32::MAX{read(&SESSION).view}else{v as u16}}
 pub fn native_exit()->bool{
  let state=read(&SESSION);if state.exiting{return true;}if !state.ready(){return false;}

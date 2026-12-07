@@ -28,11 +28,14 @@ static VIEW:AtomicU32=AtomicU32::new(u32::MAX);
 static NAV_LAST:AtomicU32=AtomicU32::new(u32::MAX);
 pub fn navigation(){NAV.store(20,Ordering::Relaxed);NAV_LAST.store(u32::MAX,Ordering::Relaxed);}
 pub fn shared_view(v:u16){NAV.store(0,Ordering::Relaxed);VIEW.store(v as u32,Ordering::Relaxed);}
-// Shared rows by slot (ROWS): CPU damage, fixed damage, CPU behavior, P1 damage, No. of CPUs (TAIGA-1-US-182).
-const SLOTS:usize=5;
+// Shared rows by slot (ROWS): CPU damage, fixed damage, CPU behavior, P1 damage, No. of CPUs, Invincibility display,
+// CPU Shuffling, Stale Moves (TAIGA-1-US-182). Start values: arena_wire::NATIVE_DEFAULTS.
+const SLOTS:usize=8;
 static DRAFT:[AtomicU32;SLOTS]=[EMPTY;SLOTS];
-static VALUE:[AtomicU32;SLOTS]=[AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(1),AtomicU32::new(0),AtomicU32::new(2)];
-static REV:[AtomicU32;SLOTS]=[AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0)];
+const ZERO:AtomicU32=AtomicU32::new(0);
+static VALUE:[AtomicU32;SLOTS]=[ZERO;SLOTS];
+static REV:[AtomicU32;SLOTS]=[ZERO;SLOTS];
+static SHUFFLE:[AtomicU32;4]=[EMPTY;4];
 /// No. of CPUs (TAIGA-1-US-182): with 1, CPU 2 (entry 3) is parked: in the game's STANDBY status (hidden, out of play,
 /// as a Pokemon Trainer's benched Pokemon), its AI, mash and menu adapters skipped. Applied on its first simulation
 /// callback after the agreed value changes, the same frame on both consoles; 2 brings it back at its reset position.
@@ -42,7 +45,7 @@ static DAMAGE_REV:[AtomicU32;4]=[EMPTY;4];
 static BEHAVIOR:[AtomicU32;4]=[EMPTY;4];
 static FIXED:[AtomicU32;4]=[EMPTY;4];
 static STATUS:[AtomicU32;4]=[EMPTY;4];
-const ROWS:[u8;SLOTS]=[1,2,4,12,0];
+const ROWS:[u8;SLOTS]=[1,2,4,12,0,9,10,11];
 fn base()->usize{unsafe{getRegionAddress(Region::Text) as usize}}
 unsafe fn p(a:usize)->usize{core::ptr::read_volatile(a as *const usize)}
 unsafe fn w(a:usize)->u32{core::ptr::read_volatile(a as *const u32)}
@@ -57,10 +60,11 @@ pub fn begin(){forget_stock_panes();LABELLED.store(u64::MAX,Ordering::Relaxed);
  for value in &LIMIT_VIEW{value.store(u32::MAX,Ordering::Relaxed);}
  NAV.store(0,Ordering::Relaxed);VIEW.store(u32::MAX,Ordering::Relaxed);NAV_LAST.store(u32::MAX,Ordering::Relaxed);
  STARTED.store(false,Ordering::Relaxed);OPEN.store(false,Ordering::Relaxed);EXIT_SENT.store(false,Ordering::Relaxed);MENU.store(0,Ordering::Relaxed);LAST.store(u32::MAX,Ordering::Relaxed);STOCK.store(false,Ordering::Relaxed);
- for i in 0..SLOTS {DRAFT[i].store(u32::MAX,Ordering::Relaxed);VALUE[i].store(match i{2=>1,4=>2,_=>0},Ordering::Relaxed);REV[i].store(0,Ordering::Relaxed);}
- for i in 0..4 {DAMAGE_REV[i].store(0,Ordering::Relaxed);BEHAVIOR[i].store(u32::MAX,Ordering::Relaxed);FIXED[i].store(u32::MAX,Ordering::Relaxed);STATUS[i].store(u32::MAX,Ordering::Relaxed);PARKED[i].store(false,Ordering::Relaxed);}
+ for i in 0..SLOTS {DRAFT[i].store(u32::MAX,Ordering::Relaxed);VALUE[i].store(super::arena_wire::NATIVE_DEFAULTS[i] as u32,Ordering::Relaxed);REV[i].store(0,Ordering::Relaxed);}
+ for i in 0..4 {DAMAGE_REV[i].store(0,Ordering::Relaxed);BEHAVIOR[i].store(u32::MAX,Ordering::Relaxed);FIXED[i].store(u32::MAX,Ordering::Relaxed);STATUS[i].store(u32::MAX,Ordering::Relaxed);PARKED[i].store(false,Ordering::Relaxed);SHUFFLE[i].store(u32::MAX,Ordering::Relaxed);}
+ GLOBALS.store(u32::MAX,Ordering::Relaxed);
 }
-pub fn phase_reset(){for i in 0..4{BEHAVIOR[i].store(u32::MAX,Ordering::Relaxed);FIXED[i].store(u32::MAX,Ordering::Relaxed);}}
+pub fn phase_reset(){for i in 0..4{BEHAVIOR[i].store(u32::MAX,Ordering::Relaxed);FIXED[i].store(u32::MAX,Ordering::Relaxed);SHUFFLE[i].store(u32::MAX,Ordering::Relaxed);}}
 pub fn pad(id:u32){PAD.store(id,Ordering::Relaxed);}
 pub fn input_epoch()->u32{INPUT_FRAME.load(Ordering::Relaxed)}
 pub fn agreed(row:u8,value:u16){if let Some(i)=native_slot(row){VALUE[i].store(value as u32,Ordering::Relaxed);REV[i].fetch_add(1,Ordering::Relaxed);}}
@@ -178,7 +182,8 @@ pub unsafe fn item_audit(clock:u32){
 unsafe fn enable(ctx:&mut InlineCtx){
  if crate::arena_probe::arena_active(){let root=ctx.registers[19].x() as usize;put(root+0x1d0,1);crate::arena_probe::record(83,0,[1,w(base()+0x53050f0) as u64,b(base()+0x52c51b0) as u64,0,0,0,0,0]);}
 }
-unsafe fn field(menu:usize,row:u8)->u32{match row{0=>w(menu+0xb40),1=>w(menu+0xb44),2=>b(menu+0xb48) as u32,4=>w(menu+0xb4c),12=>w(menu+0xb64),_=>0}}
+unsafe fn field(menu:usize,row:u8)->u32{match row{0=>w(menu+0xb40),1=>w(menu+0xb44),2=>b(menu+0xb48) as u32,4=>w(menu+0xb4c),
+ 9=>b(menu+0xb58) as u32,10=>w(menu+0xb5c),11=>b(menu+0xb60) as u32,12=>w(menu+0xb64),_=>0}}
 /// Whether Arena practice owns the Training menu's row setter (0x1bbacc0) this frame. The setter has one hook,
 /// doubles::training_row_set_hook (two hooks on one function crash at boot); it hands the call here.
 pub fn owns_row_set()->bool {NATIVE_HOOKED.load(Ordering::Relaxed)&&super::arena::active()}
@@ -284,6 +289,7 @@ unsafe fn arena_native_update(component:usize){
 pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
  if entry>=4||crate::arena_probe::sim()<crate::arena_probe::practice_start_sim(){return;}
  if entry<2{HUMAN[entry].store(boma as *mut _ as usize,Ordering::Relaxed);}
+ if entry==0{globals();}
  // No. of CPUs: park or bring back CPU 2 (entry 3) on its first callback after the agreed value changes.
  if entry==3 {
   let want=VALUE[4].load(Ordering::Relaxed)==1;
@@ -312,7 +318,7 @@ pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
   }
  }
  let status=StatusModule::status_kind(boma) as u32;
- if STATUS[entry].swap(status,Ordering::Relaxed)!=status&&(status==*FIGHTER_STATUS_KIND_REBIRTH as u32||status==*FIGHTER_STATUS_KIND_ENTRY as u32){BEHAVIOR[entry].store(u32::MAX,Ordering::Relaxed);FIXED[entry].store(u32::MAX,Ordering::Relaxed);DAMAGE_REV[entry].store(u32::MAX,Ordering::Relaxed);}
+ if STATUS[entry].swap(status,Ordering::Relaxed)!=status&&(status==*FIGHTER_STATUS_KIND_REBIRTH as u32||status==*FIGHTER_STATUS_KIND_ENTRY as u32){BEHAVIOR[entry].store(u32::MAX,Ordering::Relaxed);FIXED[entry].store(u32::MAX,Ordering::Relaxed);DAMAGE_REV[entry].store(u32::MAX,Ordering::Relaxed);SHUFFLE[entry].store(u32::MAX,Ordering::Relaxed);}
  if entry>=2 {
   let fixed=VALUE[1].load(Ordering::Relaxed);if FIXED[entry].swap(fixed,Ordering::Relaxed)!=fixed{DamageModule::set_damage_lock(boma,fixed!=0);crate::arena_probe::record(89,entry as u32,[2,fixed as u64,0,0,0,0,0,0]);}
   let behavior=VALUE[2].load(Ordering::Relaxed);
@@ -327,6 +333,19 @@ pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
     BEHAVIOR[entry].store(behavior,Ordering::Relaxed);crate::arena_probe::record(89,entry as u32,[4,behavior as u64,mode as u64,level as u64,0,0,0,0]);
    }
   }
+  // CPU Shuffling (row 10): the byte the CPU's AI reads as cp_slide_type, as Training's applier writes it
+  // (FUN_710155a000 at 0x155af80: AI +0x58 -> +0xC10, its +0x980 sub-AI's, and the entry's +0x36).
+  let shuffle=VALUE[6].load(Ordering::Relaxed);
+  if SHUFFLE[entry].load(Ordering::Relaxed)!=shuffle{
+   let mgr=*(training_mod_sync::read(&crate::common::FIGHTER_MANAGER_ADDR) as *mut *mut smash::app::FighterManager);
+   let fighter=FighterManager::get_fighter_entry(mgr,smash::app::FighterEntryID(entry as i32)) as usize;
+   if fighter!=0 {
+    let v=shuffle.clamp(1,3) as u8;let ai=p(fighter+0x4178);
+    if ai!=0{let m=p(ai+0x58);if m!=0{if p(base()+0x52b6fd8)!=0{put(m+0xc10,v);}let sub=p(m+0x980);if sub!=0{put(sub+0xc10,v);}}}
+    put(fighter+0x36,v);SHUFFLE[entry].store(shuffle,Ordering::Relaxed);
+    crate::arena_probe::record(89,entry as u32,[10,shuffle as u64,ai as u64&0xffff,0,0,0,0,0]);
+   }
+  }
  }
  if entry==1{return;}
  let slot=if entry>=2{0}else{3};let revision=REV[slot].load(Ordering::Relaxed);
@@ -334,6 +353,19 @@ pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
   let value=VALUE[slot].load(Ordering::Relaxed);set_damage(boma,entry,value as f32);
   crate::arena_probe::record(89,entry as u32,[ROWS[slot] as u64,value as u64,revision as u64,DamageModule::damage(boma,0).to_bits() as u64,0,0,0,0]);
  }
+}
+/// Stale Moves (row 11) and the Invincibility display (row 9) are FighterManager-wide bytes (+0xCF and +0xEF, and
+/// the display's second byte), written as Training's applier does (FUN_710155a000). Called from P1's simulation
+/// callback, so both consoles write the agreed value on the same frame; written again whenever it differs.
+static GLOBALS:AtomicU32=AtomicU32::new(u32::MAX);
+unsafe fn globals(){
+ let mgr=*(training_mod_sync::read(&crate::common::FIGHTER_MANAGER_ADDR) as *const usize);if mgr==0{return;}
+ let stale=VALUE[7].load(Ordering::Relaxed) as u8;let glow=VALUE[5].load(Ordering::Relaxed) as u8;
+ if b(mgr+0xcf)!=stale{put(mgr+0xcf,stale);}
+ if b(mgr+0xef)!=glow{put(mgr+0xef,glow);}
+ let g=p(base()+0x5335e90);if g!=0{let a=p(g+8);if a!=0{let c=p(a+0x1190);if c!=0{let d=p(c+0x28);if d!=0&&b(d+0x2c)!=glow{put(d+0x2c,glow);}}}}
+ let both=(stale as u32)|(glow as u32)<<8;
+ if GLOBALS.swap(both,Ordering::Relaxed)!=both{crate::arena_probe::record(129,0,[stale as u64,glow as u64,crate::arena_probe::sim() as u64,0,0,0,0,0]);}
 }
 unsafe fn set_damage(boma:&mut BattleObjectModuleAccessor,entry:usize,value:f32){DamageModule::set_damage_lock(boma,false);DamageModule::heal(boma,-DamageModule::damage(boma,0),0);DamageModule::add_damage(boma,value,0);if entry>=2{DamageModule::set_damage_lock(boma,VALUE[1].load(Ordering::Relaxed)!=0);}}
 pub unsafe fn reset_damage(boma:&mut BattleObjectModuleAccessor,entry:usize){let value=if entry>=2{VALUE[0].load(Ordering::Relaxed)}else if entry==0{VALUE[3].load(Ordering::Relaxed)}else{0};set_damage(boma,entry,value as f32);}
@@ -373,11 +405,16 @@ pub unsafe fn draw_training(){
  let refresh=(crate::arena_probe::sim()/30) as u64;
  let key=(menu as u64)<<20^(row as u64)<<12^(pending as u64)<<11^(refresh&0x7ff);
  if LABELLED.swap(key,Ordering::Relaxed)==key{return;}
- let help=if pending{"Sending shared edit..."}else{match row{0=>"No. of CPUs: shared. 1 takes CPU 2 out of play on both consoles.",1=>"CPU damage: shared.",2=>"CPU fixed damage: shared.",3=>"Two CPUs are available to both players.",4=>"Shared CPU behavior (Control unavailable). Hold +: mash options.",5=>"Items: L/R category, D-pad select, A create, B back. Native limits apply.",12=>"Shared P1 damage (first human).",13=>"Quit Training for both players and return to the Arena.",6=>"Other Settings: P1 damage is supported.",_=>"Not yet available online. + Close | Hold + mod menu"}};
+ let help=if pending{"Sending shared edit..."}else{match row{0=>"No. of CPUs: shared. 1 takes CPU 2 out of play on both consoles.",1=>"CPU damage: shared.",2=>"CPU fixed damage: shared.",3=>"Trajectory Guide: offline only. Training's launch-path recorder doesn't run in Arena.",4=>"Shared CPU behavior (Control unavailable). Hold +: mash options.",5=>"Items: L/R category, D-pad select, A create, B back. Native limits apply.",12=>"Shared P1 damage (first human).",13=>"Quit Training for both players and return to the Arena.",6=>"Other Settings: shared rows; Speed and Combo are offline only.",
+  7=>"Speed: offline only. Online, both consoles run the match at one fixed speed.",
+  8=>"Combo: offline only. Training's hit counter doesn't run in Arena.",
+  9=>"Invincibility display: shared. Shows the parts that are invincible.",
+  10=>"CPU Shuffling: shared.",11=>"Stale Moves: shared.",_=>""}};
  // Text references have their pane handle at +8; numeric references above
  // already name that handle. Do not mistake the reference vtable for a pane.
  label(menu,0x350,help);
- for offset in [0x498,0x4a8,0x538,0x548,0x588,0x598,0x5d8,0x5e8,0x628,0x638,0x678,0x688]{label(menu,offset+8,"Unavailable");}
+ // Rows 3 (Trajectory Guide), 7 (Speed) and 8 (Combo): offline only. Rows 9-11 show their shared values.
+ for offset in [0x498,0x4a8,0x538,0x548,0x588,0x598]{label(menu,offset+8,"Offline only");}
  // Training's combo accumulator is not part of the Arena controller.
  for offset in [0x2e8,0x308,0x318]{label(menu,offset+8,"--");}
  for offset in [0x2f8,0x328]{label(menu,offset+8,"");}
