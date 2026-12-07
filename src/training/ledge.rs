@@ -24,6 +24,21 @@ static LEDGE_CASE: [RwLock<LedgeOption>; NUM_ENTRIES] = [
     RwLock::new(LedgeOption::empty()), RwLock::new(LedgeOption::empty()),
 ];
 
+// Arena profiles expose the trigger and one follow-up action. Rotate the
+// four supported getups per CPU in catch order without consuming fighter RNG.
+const ARENA_GETUPS: [LedgeOption; 4] = [LedgeOption::NEUTRAL, LedgeOption::ROLL, LedgeOption::JUMP, LedgeOption::ATTACK];
+static ARENA_CATCHES: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+pub fn begin_arena() {
+    for (i, catches) in ARENA_CATCHES.iter().enumerate() {
+        let entry = i + 2;
+        catches.store(0, Ordering::Relaxed);
+        *lock_write(&LEDGE_CASE[entry]) = LedgeOption::empty();
+        LEDGE_DELAY[entry].store(NOT_SET, Ordering::Relaxed);
+        frame_counter::full_reset(LEDGE_DELAY_COUNTERS[entry]);
+    }
+}
+
 static LEDGE_DELAY_COUNTERS: LazyLock<[usize; NUM_ENTRIES]> = LazyLock::new(|| [
     frame_counter::register_counter(frame_counter::FrameCounterType::InGame),
     frame_counter::register_counter(frame_counter::FrameCounterType::InGame),
@@ -102,6 +117,7 @@ fn get_ledge_option() -> Option<Action> {
 }
 
 pub unsafe fn force_option(module_accessor: &mut app::BattleObjectModuleAccessor) {
+    let arena = arena_cpu(module_accessor);
     if StatusModule::situation_kind(module_accessor) != *SITUATION_KIND_CLIFF {
         // No longer on ledge, so re-roll the ledge case and reset the delay counter for next time
         reset_ledge_case();
@@ -109,8 +125,19 @@ pub unsafe fn force_option(module_accessor: &mut app::BattleObjectModuleAccessor
         return;
     }
     // Need to roll ledge delay so we know if getup needs to be buffered
-    roll_ledge_delay();
-    roll_ledge_case();
+    if arena {
+        let entry = eidx();
+        let mut case = lock_write(&LEDGE_CASE[entry]);
+        if *case == LedgeOption::empty() {
+            let catch = ARENA_CATCHES[entry - 2].fetch_add(1, Ordering::Relaxed);
+            *case = ARENA_GETUPS[catch as usize % ARENA_GETUPS.len()];
+            LEDGE_DELAY[entry].store(0, Ordering::Relaxed);
+            crate::arena_probe::record(120, entry as u32, [catch as u64, case.into_status().unwrap_or(0) as u64, 0, 0, 0, 0, 0, 0]);
+        }
+    } else {
+        roll_ledge_delay();
+        roll_ledge_case();
+    }
 
     // This flag is false when needing to buffer, and true when getting up
     let flag_cliff =
@@ -175,7 +202,8 @@ pub unsafe fn force_option(module_accessor: &mut app::BattleObjectModuleAccessor
         StatusModule::change_status_request_from_script(module_accessor, status, true);
     }
 
-    if let Some(ledge_option) = get_ledge_option() {
+    let follow_up = if arena { Some(current_profile().mash_state) } else { get_ledge_option() };
+    if let Some(ledge_option) = follow_up.filter(|action| *action != Action::empty()) {
         mash::external_buffer_menu_mash(ledge_option);
     }
 }
@@ -210,7 +238,7 @@ pub unsafe fn is_enable_transition_term(
 }
 
 pub fn get_command_flag_cat(module_accessor: &mut app::BattleObjectModuleAccessor) {
-    if !is_operation_cpu(module_accessor) {
+    if !is_operation_cpu(module_accessor) || arena_cpu(module_accessor) {
         return;
     }
 
@@ -226,5 +254,20 @@ pub fn get_command_flag_cat(module_accessor: &mut app::BattleObjectModuleAccesso
         }
 
         force_option(module_accessor);
+    }
+}
+
+fn arena_cpu(module_accessor:&mut app::BattleObjectModuleAccessor)->bool {
+    if !crate::arena_probe::arena_active() || crate::arena_probe::training_active() { return false; }
+    let entry=unsafe{WorkModule::get_int(module_accessor,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID)};
+    (2..4).contains(&entry)
+}
+
+pub unsafe fn arena_tick(module_accessor:&mut app::BattleObjectModuleAccessor) {
+    if arena_cpu(module_accessor) && current_profile().mash_triggers.contains(&MashTrigger::LEDGE) {
+        force_option(module_accessor);
+    } else if arena_cpu(module_accessor) {
+        reset_ledge_case();
+        reset_ledge_delay();
     }
 }

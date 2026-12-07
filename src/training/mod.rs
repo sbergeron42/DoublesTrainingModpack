@@ -49,6 +49,12 @@ mod full_hop;
 pub mod input_delay;
 mod input_record;
 mod mash;
+pub(crate) mod arena;
+pub(crate) mod arena_pause;
+pub(crate) mod arena_session;
+mod arena_wire;
+mod arena_menu;
+mod arena_ui;
 mod reset;
 pub mod save_states;
 mod shield_tilt;
@@ -92,6 +98,9 @@ pub unsafe fn dtm_handle_get_param_int(
 #[skyline::hook(replace = ControlModule::get_attack_air_kind)]
 pub unsafe fn dtm_handle_get_attack_air_kind(module_accessor: &mut BattleObjectModuleAccessor) -> i32 {
     let ori = original!()(module_accessor);
+    if crate::arena_probe::arena_active() && !crate::arena_probe::training_active() {
+        return arena_menu::aerial_kind(module_accessor, ori);
+    }
     if !is_training_mode() {
         return ori;
     }
@@ -126,6 +135,9 @@ pub unsafe fn dtm_handle_get_command_flag_cat(
         doubles::hold_catchup_off_in_training();
     }
 
+    if crate::arena_probe::arena_active() && !crate::arena_probe::training_active() {
+        return arena::commands(module_accessor, category, flag);
+    }
     if !is_training_mode() {
         return flag;
     }
@@ -305,13 +317,14 @@ pub unsafe fn dtm_handle_check_button_on(
     button: i32,
 ) -> bool {
     let ori = original!()(module_accessor, button);
-    if !is_training_mode() {
+    if !is_training_mode() && !shield::arena_cpu(module_accessor) {
         return ori;
     }
 
     set_current_entry_id(module_accessor);
-    shield::check_button_on(module_accessor, button)
-        .unwrap_or_else(|| full_hop::check_button_on(module_accessor, button).unwrap_or(ori))
+    let shield = shield::check_button_on(module_accessor, button);
+    if !is_training_mode() { return shield.unwrap_or(ori); }
+    shield.unwrap_or_else(|| full_hop::check_button_on(module_accessor, button).unwrap_or(ori))
 }
 
 #[skyline::hook(replace = ControlModule::check_button_off)]
@@ -320,13 +333,14 @@ pub unsafe fn dtm_handle_check_button_off(
     button: i32,
 ) -> bool {
     let ori = original!()(module_accessor, button);
-    if !is_training_mode() {
+    if !is_training_mode() && !shield::arena_cpu(module_accessor) {
         return ori;
     }
 
     set_current_entry_id(module_accessor);
-    shield::check_button_off(module_accessor, button)
-        .unwrap_or_else(|| full_hop::check_button_off(module_accessor, button).unwrap_or(ori))
+    let shield = shield::check_button_off(module_accessor, button);
+    if !is_training_mode() { return shield.unwrap_or(ori); }
+    shield.unwrap_or_else(|| full_hop::check_button_off(module_accessor, button).unwrap_or(ori))
 }
 
 #[skyline::hook(replace = MotionModule::change_motion)]
@@ -527,6 +541,9 @@ pub unsafe fn dtm_handle_add_damage(
 // This function already checks for training mode, so we don't need to check for training mode here
 #[skyline::hook(offset = *OFFSET_TRAINING_RESET_CHECK, inline)]
 unsafe fn dtm_lra_handle(ctx: &mut InlineCtx) {
+    if crate::arena_probe::arena_active() && crate::arena_probe::sim()%60==0 {
+        crate::arena_probe::record(34,0,[0;8]);
+    }
     if !(read_with(&MENU, |m| m.lra_reset).as_bool()) {
         ctx.registers[8].set_x(0);
     }
@@ -899,6 +916,9 @@ unsafe fn dtm_handle_final_input_mapping(
     // which player_idx slot it occupies during CSS vs training.
     doubles::save_ctrl_mapping(npad, mappings.add(player_idx as usize));
 
+    arena::observe_inputs(player_idx, controller_struct);
+    arena::encode_mapping(player_idx, controller_struct, &mut *out);
+
     // Refresh training mode cache early — FIM fires before dtm_handle_get_command_flag_cat.
     if player_idx == 0 {
         refresh_is_training_mode();
@@ -1137,3 +1157,5 @@ pub fn training_mods() {
     #[cfg(debug_assertions)]
     debug::init();
 }
+
+pub mod arena_native_menu;

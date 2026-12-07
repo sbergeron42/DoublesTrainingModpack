@@ -71,6 +71,7 @@ plugin-dependencies = [
 ]
 
 [features]
+arena_transition_fixture = []
 outside_training_mode = []
 layout_arc_from_file = []
 doubles_debug_log = []

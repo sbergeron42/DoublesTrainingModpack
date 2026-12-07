@@ -20,6 +20,7 @@ use crate::logging::*;
 use crate::training::ui::notifications::notification;
 
 pub mod common;
+pub mod arena_probe;
 mod hazard_manager;
 mod hitbox_visualizer;
 mod training;
@@ -87,6 +88,7 @@ pub fn main() {
 
     hitbox_visualizer::hitbox_visualization();
     hazard_manager::hazard_manager();
+    arena_probe::main();
     training::training_mods();
     if common::nav::enabled() {
         common::nav::install();

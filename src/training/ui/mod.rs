@@ -65,6 +65,15 @@ pub unsafe fn dtm_handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u
         .unwrap_or("");
     let root_pane = &mut *(*layout).root_pane;
     crate::common::nav::on_draw(layout_name, root_pane as *const Pane);
+    if crate::arena_probe::arena_active() { super::arena::observe_layout(layout_name); }
+    if layout_name == "info_melee" && crate::arena_probe::arena_active() { super::arena_ui::draw(root_pane); }
+    // Arena practice starts with no 3, 2, 1 (TAIGA-1-US-169): the start layout's number panes, hidden as it draws.
+    if crate::arena_probe::arena_active() && super::arena_ui::is_countdown_layout(layout_name) {
+        super::arena_ui::hide_countdown(root_pane, layout_name);
+    }
+    if crate::arena_probe::arena_active() {
+        super::arena_ui::hide_stage_screen_start(root_pane, layout_name);
+    }
     if layout_name == "main_menu" {
         // Out of Training: drop what its character select left set (TAIGA-1-US-47).
         crate::training::doubles::on_main_menu();
@@ -126,11 +135,15 @@ pub unsafe fn dtm_handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u
 
     if layout_name == "info_training" {
         frame_counter::tick_real();
-        crate::training::doubles::cpu_behavior_menu_draw(root_pane, !training_menu_closed(root_pane));
-        if crate::training::doubles::is_team_mode() {
+        if crate::arena_probe::arena_active() {
+            // Arena practice draws its own native Training menu (arena_native_menu) and HUD.
+            super::arena_ui::draw_native(root_pane);
+        } else if crate::training::doubles::is_team_mode() {
+            crate::training::doubles::cpu_behavior_menu_draw(root_pane, !training_menu_closed(root_pane));
             display::draw(root_pane);
             menu::draw(root_pane);
         } else {
+            crate::training::doubles::cpu_behavior_menu_draw(root_pane, !training_menu_closed(root_pane));
             // Solo mode: actively hide modpack UI panes so they don't show
             // stale/glitched content from a previous team mode session.
             if let Some(menu_pane) = pane_cache::find(root_pane, "TrModMenu") {
@@ -149,6 +162,7 @@ pub unsafe fn dtm_handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u
         }
     }
 
+    if layout_name == "info_training" {super::arena_native_menu::draw_training();}
     original!()(layout, draw_info, cmd_buffer);
 }
 
@@ -271,7 +285,10 @@ static mut LAYOUT_ARC: &mut [u8; LAYOUT_ARC_SIZE] = &mut [0u8; LAYOUT_ARC_SIZE];
 /// ```
 #[skyline::hook(offset = *OFFSET_LAYOUT_ARC_MALLOC, inline)]
 unsafe fn dtm_handle_layout_arc_malloc(ctx: &mut skyline::hooks::InlineCtx) {
-    if !is_training_mode() {
+    if super::arena_ui::inject(ctx) {
+        return;
+    }
+    if !is_training_mode() && !crate::arena_probe::arena_active() {
         return;
     }
 
