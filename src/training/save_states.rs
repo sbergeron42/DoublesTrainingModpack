@@ -686,6 +686,12 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
     }
     let is_cpu = if arena { entry_id >= 2 } else { !doubles::is_human_entry(entry_id) };
     let save_state = save_state_for_entry(entry_id, selected_slot);
+    if arena && save_state.state != NoAction {
+        // op 129: a fighter's call while its part of a load or save is under way (its state before this call).
+        crate::arena_probe::record(129, entry_id as u32, [save_state.state as u64, StatusModule::status_kind(module_accessor) as u64,
+            PostureModule::pos_x(module_accessor).to_bits() as u64, PostureModule::pos_y(module_accessor).to_bits() as u64,
+            selected_slot as u64, crate::arena_probe::sim() as u64, is_dead(module_accessor) as u64, 0]);
+    }
 
     let fighter_kind = app::utility::get_kind(module_accessor);
     let fighter_is_nana = fighter_kind == *FIGHTER_KIND_NANA;
@@ -731,11 +737,16 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
                     return;
                 }
                 RANDOM_SLOT = slot;
+                let mut mask = 0u64;
                 for i in 0..4i32 {
                     if i == entry_id || entry_is_active(i) {
                         save_state_for_entry(i, slot).state = WaitForAlive;
+                        mask |= 1 << i;
                     }
                 }
+                // op 130: a load starts (the fighter that took it, the slot, the fighters taking part).
+                crate::arena_probe::record(130, entry_id as u32, [slot as u64, mask, crate::arena_probe::sim() as u64,
+                    frame_counter::ingame_frames() as u64, 0, 0, 0, 0]);
             } else {
                 save_state_player(slot).state = KillPlayer;
                 if entry_is_active(1) { save_state_cpu(slot).state = KillPlayer; }
@@ -834,6 +845,11 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         }
         PostureModule::set_pos(module_accessor, &pos);
         PostureModule::set_lr(module_accessor, lr);
+        if arena {
+            // op 131: a fighter put at its saved spot.
+            crate::arena_probe::record(131, entry_id as u32, [pos.x.to_bits() as u64, pos.y.to_bits() as u64,
+                status as u64, save_state.situation_kind as u64, crate::arena_probe::sim() as u64, 0, 0, 0]);
+        }
         reset::on_reset();
 
         if save_state.situation_kind == SITUATION_KIND_GROUND {
@@ -1064,6 +1080,11 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         save_state.lr = PostureModule::lr(module_accessor);
         save_state.percent = DamageModule::damage(module_accessor, 0);
         save_state.situation_kind = StatusModule::situation_kind(module_accessor);
+        if arena {
+            // op 132: a fighter's saved spot.
+            crate::arena_probe::record(132, entry_id as u32, [save_state.x.to_bits() as u64, save_state.y.to_bits() as u64,
+                save_state.situation_kind as u64, selected_slot as u64, crate::arena_probe::sim() as u64, 0, 0, 0]);
+        }
         #[cfg(feature = "partner_test")]
         crate::training::partner::test_script::on_saved(
             entry_id,

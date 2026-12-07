@@ -49,6 +49,13 @@ static START_SENT:AtomicBool=AtomicBool::new(false);
 /// Per local player: which save state combos (bit 0 save, bit 1 load) were fully held at the last mapping call. A combo
 /// is sent once when it becomes held (mapping runs several times a frame).
 static COMBO_HELD:[AtomicU32;2]=[AtomicU32::new(0),AtomicU32::new(0)];
+/// A save or load combo was sent and some of its buttons are still held: that player's fighter input stays stopped (the
+/// command's flight stops input, and a button still held when it comes back would read as a new press, a jump on tags
+/// where ZL jumps).
+static COMBO_LATCH:[AtomicBool;2]=[AtomicBool::new(false),AtomicBool::new(false)];
+fn combo_any(style:crate::common::input::ControllerStyle,b:ButtonBitfield,keys:ButtonConfig)->bool{
+ keys.to_vec().iter().any(|k|crate::common::button_config::button_mapping(*k,style,b))
+}
 /// Whether every button of a save state combo is held now.
 fn combo_held(style:crate::common::input::ControllerStyle,b:ButtonBitfield,keys:ButtonConfig)->bool{
  let keys=keys.to_vec();!keys.is_empty()&&keys.iter().all(|k|crate::common::button_config::button_mapping(*k,style,b))
@@ -215,7 +222,7 @@ pub fn begin(){
  for cells in &QUEUE {for c in cells {c.store(0,Ordering::Relaxed);}}
  LAST_COMMIT.store(u32::MAX,Ordering::Relaxed);LAST_CLOCK.store(0,Ordering::Relaxed);
  START_SENT.store(false,Ordering::Relaxed);
- for h in &COMBO_HELD{h.store(0,Ordering::Relaxed);}
+ for h in &COMBO_HELD{h.store(0,Ordering::Relaxed);}for l in &COMBO_LATCH{l.store(false,Ordering::Relaxed);}
  unsafe{super::save_states::arena_begin();}
  // A new seed for the random picks: each thread that picks takes it at its first CPU hook (ensure_rng).
  let e=RNG_EPOCH.load(Ordering::Relaxed).wrapping_add(1);RNG_EPOCH.store(if e==0{1}else{e},Ordering::Relaxed);
@@ -397,6 +404,8 @@ pub unsafe fn mapping(idx:i32,s:&mut SomeControllerStruct,out:&mut MappedInputs)
   let (save,load)=training_mod_sync::read_with(&MENU,|m|(m.save_state_save,m.save_state_load));
   let held=if live{(combo_held(c.style,b,save) as u32)|((combo_held(c.style,b,load) as u32)<<1)}else{0};
   let was=COMBO_HELD[idx as usize].swap(held,Ordering::Relaxed);
+  if held&!was!=0{COMBO_LATCH[idx as usize].store(true,Ordering::Relaxed);}
+  else if !combo_any(c.style,b,save)&&!combo_any(c.style,b,load){COMBO_LATCH[idx as usize].store(false,Ordering::Relaxed);}
   for bit in 0..2u32 {if held&(1<<bit)!=0&&was&(1<<bit)==0{
    let sender=lock_read(&SENDER);
    if lock_write(&OUTBOX).push(&sender,1+bit as u8,Field::SaveState,0,true){record(128,idx as u32,[bit as u64,crate::arena_probe::sim() as u64,0,0,0,0,0,0]);}
@@ -406,7 +415,8 @@ pub unsafe fn mapping(idx:i32,s:&mut SomeControllerStruct,out:&mut MappedInputs)
  let sender=lock_write(&SENDER);let sym=if crate::arena_probe::sim()>=crate::arena_probe::practice_start_sim(){sender.output()}else{0};let transmitting=sender.transmitting();
  // Fighter input stops while: the shared TUI is open (for both players) or this player asked to open it, a shared
  // command is in flight, the vanilla menu is open (for everyone, as offline), the session is exiting, or + is down.
- if open||REQUESTED.load(Ordering::Relaxed)||transmitting||chord||state.paused||state.exiting||b.plus()||plus_up>0 {
+ if open||REQUESTED.load(Ordering::Relaxed)||transmitting||chord||state.paused||state.exiting||b.plus()||plus_up>0
+  ||COMBO_LATCH[idx as usize].load(Ordering::Relaxed) {
   *out=MappedInputs::empty();
   if sym!=0 {out.buttons=if sym>>16==1{Buttons::APPEAL_HI|Buttons::APPEAL_SL|Buttons::APPEAL_SR}else{Buttons::APPEAL_LW|Buttons::APPEAL_SL|Buttons::APPEAL_SR};
    let bytes=sym.to_le_bytes();out.lstick_x=bytes[0] as i8;out.lstick_y=bytes[1] as i8;out.rstick_x=0;out.rstick_y=0;
