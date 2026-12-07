@@ -1513,3 +1513,141 @@ impl UpdatePolicy {
         UpdatePolicy::STABLE
     }
 }
+
+// Arena practice CPU fighters (TAIGA-1-US-183, #81). The TUI holds at most 32 options per row, so each CPU's fighter is
+// three rows (A, B, C) in select-screen order; choosing in one clears the other two (training_mod_tui::ARENA_FIGHTER_ROWS).
+// Row A's first option, Same as P1, is the old behavior. Offered: the base roster (Mario to Incineroar) except Pokemon
+// Trainer (three fighters in one slot). Not offered: the Miis (each needs a Mii's own data), and the DLC fighters
+// (Piranha Plant on), which a console without them can't load.
+byteflags! {
+    pub struct ArenaFighterA {
+        pub SAME_AS_P1 = "Same as P1",
+        pub MARIO = "Mario",
+        pub DONKEY = "Donkey Kong",
+        pub LINK = "Link",
+        pub SAMUS = "Samus",
+        pub SAMUSD = "Dark Samus",
+        pub YOSHI = "Yoshi",
+        pub KIRBY = "Kirby",
+        pub FOX = "Fox",
+        pub PIKACHU = "Pikachu",
+        pub LUIGI = "Luigi",
+        pub NESS = "Ness",
+        pub CAPTAIN = "Captain Falcon",
+        pub PURIN = "Jigglypuff",
+        pub PEACH = "Peach",
+        pub DAISY = "Daisy",
+        pub KOOPA = "Bowser",
+        pub ICE_CLIMBER = "Ice Climbers",
+        pub SHEIK = "Sheik",
+        pub ZELDA = "Zelda",
+        pub MARIOD = "Dr. Mario",
+        pub PICHU = "Pichu",
+        pub FALCO = "Falco",
+        pub MARTH = "Marth",
+    }
+}
+impl_submenutrait!(ArenaFighterA);
+
+byteflags! {
+    pub struct ArenaFighterB {
+        pub LUCINA = "Lucina",
+        pub YOUNGLINK = "Young Link",
+        pub GANON = "Ganondorf",
+        pub MEWTWO = "Mewtwo",
+        pub ROY = "Roy",
+        pub CHROM = "Chrom",
+        pub GAMEWATCH = "Mr. Game & Watch",
+        pub METAKNIGHT = "Meta Knight",
+        pub PIT = "Pit",
+        pub PITB = "Dark Pit",
+        pub SZEROSUIT = "Zero Suit Samus",
+        pub WARIO = "Wario",
+        pub SNAKE = "Snake",
+        pub IKE = "Ike",
+        pub DIDDY = "Diddy Kong",
+        pub LUCAS = "Lucas",
+        pub SONIC = "Sonic",
+        pub DEDEDE = "King Dedede",
+        pub PIKMIN = "Olimar",
+        pub LUCARIO = "Lucario",
+        pub ROBOT = "R.O.B.",
+        pub TOONLINK = "Toon Link",
+        pub WOLF = "Wolf",
+        pub MURABITO = "Villager",
+    }
+}
+impl_submenutrait!(ArenaFighterB);
+
+byteflags! {
+    pub struct ArenaFighterC {
+        pub ROCKMAN = "Mega Man",
+        pub WIIFIT = "Wii Fit Trainer",
+        pub ROSETTA = "Rosalina & Luma",
+        pub LITTLEMAC = "Little Mac",
+        pub GEKKOUGA = "Greninja",
+        pub PALUTENA = "Palutena",
+        pub PACMAN = "Pac-Man",
+        pub REFLET = "Robin",
+        pub SHULK = "Shulk",
+        pub KOOPAJR = "Bowser Jr.",
+        pub DUCKHUNT = "Duck Hunt",
+        pub RYU = "Ryu",
+        pub KEN = "Ken",
+        pub CLOUD = "Cloud",
+        pub KAMUI = "Corrin",
+        pub BAYONETTA = "Bayonetta",
+        pub INKLING = "Inkling",
+        pub RIDLEY = "Ridley",
+        pub SIMON = "Simon",
+        pub RICHTER = "Richter",
+        pub KROOL = "King K. Rool",
+        pub SHIZUE = "Isabelle",
+        pub GAOGAEN = "Incineroar",
+    }
+}
+impl_submenutrait!(ArenaFighterC);
+
+byteflags! {
+    pub struct ArenaCostume {
+        pub C1 = "1",
+        pub C2 = "2",
+        pub C3 = "3",
+        pub C4 = "4",
+        pub C5 = "5",
+        pub C6 = "6",
+        pub C7 = "7",
+        pub C8 = "8",
+    }
+}
+impl_submenutrait!(ArenaCostume);
+
+/// The `ui_chara_*` name of every offered fighter: rows A (after Same as P1), B and C, in order.
+pub const ARENA_CPU_FIGHTERS: [&str; 70] = [
+    "mario", "donkey", "link", "samus", "samusd", "yoshi", "kirby", "fox", "pikachu", "luigi", "ness", "captain",
+    "purin", "peach", "daisy", "koopa", "ice_climber", "sheik", "zelda", "mariod", "pichu", "falco", "marth",
+    "lucina", "younglink", "ganon", "mewtwo", "roy", "chrom", "gamewatch", "metaknight", "pit", "pitb", "szerosuit",
+    "wario", "snake", "ike", "diddy", "lucas", "sonic", "dedede", "pikmin", "lucario", "robot", "toonlink", "wolf",
+    "murabito",
+    "rockman", "wiifit", "rosetta", "littlemac", "gekkouga", "palutena", "pacman", "reflet", "shulk", "koopajr",
+    "duckhunt", "ryu", "ken", "cloud", "kamui", "bayonetta", "inkling", "ridley", "simon", "richter", "krool",
+    "shizue", "gaogaen",
+];
+
+fn first_on(bytes: &[u8]) -> Option<usize> {
+    bytes.iter().position(|b| *b != 0)
+}
+
+/// One CPU's pick from its three fighter rows and costume row: (fighter number + 1, costume 0..7). Fighter 0 means
+/// Same as P1 (also when no row has a choice). The number indexes `ARENA_CPU_FIGHTERS` after subtracting 1.
+pub fn arena_cpu_pick(a: ArenaFighterA, b: ArenaFighterB, c: ArenaFighterC, costume: ArenaCostume) -> (u8, u8) {
+    let a_len = ArenaFighterA::ALL_NAMES.len() - 1;
+    let b_len = ArenaFighterB::ALL_NAMES.len();
+    let fighter = match (first_on(&a.to_byte_vec()), first_on(&b.to_byte_vec()), first_on(&c.to_byte_vec())) {
+        (Some(i), _, _) => i,
+        (None, Some(i), _) => a_len + 1 + i,
+        (None, None, Some(i)) => a_len + b_len + 1 + i,
+        _ => 0,
+    };
+    (fighter as u8, first_on(&costume.to_byte_vec()).unwrap_or(0) as u8)
+}

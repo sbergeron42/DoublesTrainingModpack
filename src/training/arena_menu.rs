@@ -53,6 +53,19 @@ pub const GAMEPLAY:[&str;23]=["mash_state","follow_up","mash_triggers","falling_
  "clatter_override","tumble_override","hitstun_override","parry_override","shieldstun_override","footstool_override",
  "landing_override","trump_override","ledge_state","ledge_delay","shield_state"];
 
+/// The Arena CPU fighter rows (TAIGA-1-US-183): they work in Arena practice and keep their session values after it, like
+/// GAMEPLAY. Root settings (MENU), not profile ones.
+pub const ARENA_PICKS:[&str;8]=["arena_cpu1_fighter_a","arena_cpu1_fighter_b","arena_cpu1_fighter_c","arena_cpu1_costume",
+ "arena_cpu2_fighter_a","arena_cpu2_fighter_b","arena_cpu2_fighter_c","arena_cpu2_costume"];
+/// This console's Arena CPU picks from its menu: CPU 1 fighter, costume, CPU 2 fighter, costume (fighter 0 = Same as P1,
+/// else 1 + an index into ARENA_CPU_FIGHTERS). Sent in the handshake's hello; used only when both consoles agree.
+pub fn cpu_picks()->[u8;4]{
+ let m=read(&MENU);
+ let (f1,c1)=training_mod_consts::arena_cpu_pick(m.arena_cpu1_fighter_a,m.arena_cpu1_fighter_b,m.arena_cpu1_fighter_c,m.arena_cpu1_costume);
+ let (f2,c2)=training_mod_consts::arena_cpu_pick(m.arena_cpu2_fighter_a,m.arena_cpu2_fighter_b,m.arena_cpu2_fighter_c,m.arena_cpu2_costume);
+ [f1,c1,f2,c2]
+}
+
 /// This console's settings before the session, put back at the end (all but GAMEPLAY).
 #[derive(Clone,Copy)]
 struct Own {menu:TrainingModpackMenu,profiles:[CpuProfile;2]}
@@ -89,7 +102,7 @@ pub fn ensure_rng(entry:i32){
 /// Why a TUI row does nothing in Arena practice, shown greyed with this as its help line; None when it works (or
 /// outside Arena).
 pub fn disabled_reason(id:&str)->Option<&'static str>{
- if !super::arena::active()||GAMEPLAY.contains(&id)||id=="update_policy"{return None;}
+ if !super::arena::active()||GAMEPLAY.contains(&id)||ARENA_PICKS.contains(&id)||id=="update_policy"{return None;}
  Some(match id {
   "save_damage_cpu"|"save_damage_limits_cpu"|"save_state_mirroring"|"save_state_autoload"|"save_damage_player"|"save_damage_limits_player"
   |"save_state_enable"|"save_state_slot"|"randomize_slots"|"character_item"
@@ -208,7 +221,15 @@ pub fn finish(){
    if let Ok(p)=serde_json::from_value(mine){profiles[i]=p;}
   }
  }
- *lock_write(&MENU)=own.menu;
+ // The Arena CPU picks: the session's values (the TUI's root rows) into this console's own menu.
+ let mut menu=own.menu;
+ {let session=serde_json::to_value(&*lock_read(&QUICK_MENU_APP)).unwrap_or_default();
+  if let Ok(mut mine)=serde_json::to_value(menu){
+   let mut picks=false;
+   for id in ARENA_PICKS {let v=json_values(&session,id);if v.is_empty(){continue;}let want=serde_json::json!(v);if mine[id]!=want{picks=true;mine[id]=want;}}
+   if picks{if let Ok(m)=serde_json::from_value(mine){menu=m;changed=true;}}
+  }}
+ *lock_write(&MENU)=menu;
  crate::common::menu::arena_restore_app();
  if changed{crate::common::menu::arena_save();}
  record(122,2,[changed as u64,0,0,0,0,0,0,0]);

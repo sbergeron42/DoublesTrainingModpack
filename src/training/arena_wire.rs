@@ -3,7 +3,8 @@
 pub const VERSION:u32=3;
 // 13: Playtest Build 6 (TAIGA-1-US-180): #70 quick start + #75 shared TUI + #77 handshake gate, one past every
 // branch merged into it (10, 12, 10), so a console on any one of those branches never pairs with this build.
-pub const SCHEMA:u16=13;
+// 17: TAIGA-1-US-183 adds eight Arena CPU fighter rows to the catalogue (row numbers move). #80 took 14, #79 16.
+pub const SCHEMA:u16=17;
 // Native UI input is consumed after sampling. Do not use the game's just_down
 // on the next frame: clearing its current buttons can synthesize another edge.
 pub struct MenuButtons { held:u32, ticks:u32 }

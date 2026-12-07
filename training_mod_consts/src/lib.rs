@@ -101,6 +101,16 @@ pub struct TrainingModpackMenu {
     pub lra_reset: OnOff,
     pub team_outlines: OnOff,
     pub team_attack: OnOff,
+    // Arena practice CPU fighters (TAIGA-1-US-183): each CPU's fighter is three rows (the TUI's 32-option limit) plus a
+    // costume row. New keys: a settings file without them loads with Same as P1, costume 1.
+    pub arena_cpu1_fighter_a: ArenaFighterA,
+    pub arena_cpu1_fighter_b: ArenaFighterB,
+    pub arena_cpu1_fighter_c: ArenaFighterC,
+    pub arena_cpu1_costume: ArenaCostume,
+    pub arena_cpu2_fighter_a: ArenaFighterA,
+    pub arena_cpu2_fighter_b: ArenaFighterB,
+    pub arena_cpu2_fighter_c: ArenaFighterC,
+    pub arena_cpu2_costume: ArenaCostume,
     // Saved as partner_slot since TAIGA-1-US-50 (Auto added, a row of 5): `partner` before (training_mod_tui::migrate_partner_rows).
     pub partner_slot: PartnerFighter,
     // A row's saved length has to match, or the whole settings file is deleted on load (common/menu.rs). An added option means a
@@ -289,6 +299,14 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     lra_reset: OnOff::ON,
     team_outlines: OnOff::ON,
     team_attack: OnOff::ON,
+    arena_cpu1_fighter_a: ArenaFighterA::SAME_AS_P1,
+    arena_cpu1_fighter_b: ArenaFighterB::empty(),
+    arena_cpu1_fighter_c: ArenaFighterC::empty(),
+    arena_cpu1_costume: ArenaCostume::C1,
+    arena_cpu2_fighter_a: ArenaFighterA::SAME_AS_P1,
+    arena_cpu2_fighter_b: ArenaFighterB::empty(),
+    arena_cpu2_fighter_c: ArenaFighterC::empty(),
+    arena_cpu2_costume: ArenaCostume::C1,
     partner_slot: PartnerFighter::AUTO,
     partner_throws: PartnerThrow::FORWARD,
     partner_pummels: PartnerPummels::ZERO,
@@ -1218,6 +1236,29 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         ToggleSingle,
         false,
     ));
+    // Arena practice CPU fighters (TAIGA-1-US-183): CPU 1 then CPU 2, each three fighter rows and a costume row.
+    for (cpu, ids) in [
+        ("CPU 1", ["arena_cpu1_fighter_a", "arena_cpu1_fighter_b", "arena_cpu1_fighter_c", "arena_cpu1_costume"]),
+        ("CPU 2", ["arena_cpu2_fighter_a", "arena_cpu2_fighter_b", "arena_cpu2_fighter_c", "arena_cpu2_costume"]),
+    ] {
+        let titles: &'static [&'static str; 4] = if cpu == "CPU 1" {
+            &["CPU 1 Fighter (Mario-Marth)", "CPU 1 Fighter (Lucina-Villager)", "CPU 1 Fighter (Mega Man-Incineroar)", "CPU 1 Costume"]
+        } else {
+            &["CPU 2 Fighter (Mario-Marth)", "CPU 2 Fighter (Lucina-Villager)", "CPU 2 Fighter (Mega Man-Incineroar)", "CPU 2 Costume"]
+        };
+        let help = "Arena practice: this CPU's fighter from the next match on. Three rows (A-Z by the select screen): a choice in one clears the other two.
+Same as P1: P1's fighter. Not offered: Pokemon Trainer, the Miis, and DLC fighters.";
+        doubles_tab_submenus.push(ArenaFighterA::to_submenu(titles[0], ids[0], help, ToggleSingle, false));
+        doubles_tab_submenus.push(ArenaFighterB::to_submenu(titles[1], ids[1], help, ToggleSingle, false));
+        doubles_tab_submenus.push(ArenaFighterC::to_submenu(titles[2], ids[2], help, ToggleSingle, false));
+        doubles_tab_submenus.push(ArenaCostume::to_submenu(
+            titles[3],
+            ids[3],
+            "Arena practice: this CPU's costume (1 to 8) from the next match on.",
+            ToggleSingle,
+            false,
+        ));
+    }
     let doubles_tab = Tab {
         id: "doubles",
         title: "Doubles Settings",
