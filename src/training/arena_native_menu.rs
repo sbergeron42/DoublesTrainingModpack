@@ -131,6 +131,9 @@ pub unsafe fn input(c:&mut crate::common::input::Controller){
    let rows:&[u16]=if page==0{&[0,1,2,3,4,5,6,13]}else{&[7,8,9,10,11,12,13]};
    let i=rows.iter().position(|r|*r==row).unwrap_or(0);let next=rows[(i+if down.dpad_down()||repeat&4!=0{1}else{rows.len()-1})%rows.len()]|(page<<5);
    super::arena_menu::submit_view(next);shared_view(next);consumed=true;
+  }else if page==0&&(row==5||row==6)&&(down.dpad_left()||down.dpad_right()){
+   // Items and Other Settings sit side by side: Left/Right between them is a shared move too (TAIGA-1-US-182).
+   let next=if row==5{6}else{5};super::arena_menu::submit_view(next);shared_view(next);consumed=true;
   }else if down.a(){
    let target=if row==13{super::arena_menu::native_exit();None}else if page==0&&row==5{Some(64)}else if page==0&&row==6{Some(39)}else{None};
    if let Some(v)=target{super::arena_menu::submit_view(v);shared_view(v);}consumed=true;
@@ -138,7 +141,8 @@ pub unsafe fn input(c:&mut crate::common::input::Controller){
  }
  // Keep native processing from seeing held navigation/confirmation on frames
  // between our edges as well. Left/right value edits on main pages stay native.
- let owned=if view==64{15|32|64|256|512}else{5|32|if (view>>5)&1==1{64}else{0}};
+ let side=view<64&&(view>>5)&1==0&&(view&31==5||view&31==6);
+ let owned=if view==64{15|32|64|256|512}else{5|32|if (view>>5)&1==1{64}else{0}|if side{2|8}else{0}};
  let _=consumed;
  // Mapping can run more than once per frame. Leave the source intact so each
  // invocation sees the same held buttons; mask only during the native UI call.
