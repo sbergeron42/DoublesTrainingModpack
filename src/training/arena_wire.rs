@@ -1,7 +1,9 @@
 //! Matched-peer profile protocol. Feed Session only from synchronized input.
 //! Schema agreement covers this catalogue/defaults, not all game/mod files.
 pub const VERSION:u32=3;
-pub const SCHEMA:u16=12;
+// 13: Playtest Build 6 (TAIGA-1-US-180): #70 quick start + #75 shared TUI + #77 handshake gate, one past every
+// branch merged into it (10, 12, 10), so a console on any one of those branches never pairs with this build.
+pub const SCHEMA:u16=13;
 // Native UI input is consumed after sampling. Do not use the game's just_down
 // on the next frame: clearing its current buttons can synthesize another edge.
 pub struct MenuButtons { held:u32, ticks:u32 }
