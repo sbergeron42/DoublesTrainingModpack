@@ -708,9 +708,9 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
     let selected_slot = get_slot();
     let entry_id = WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
     // Arena loads KO the fighters as offline loads do, without counting the KOs, when the count hooks are installed
-    // (arena_probe::ko_count); otherwise each fighter is placed at its spot without a KO.
+    // (arena_probe::ko_count); otherwise each fighter is placed at its spot without a KO. Either way the placement below
+    // re-grounds or lifts it, forces its status and lasts at most two frames.
     let arena_ko = arena && crate::arena_probe::ko_count::installed();
-    let arena_place = arena && !arena_ko;
     if arena_ko && ARENA_LOADING.load(std::sync::atomic::Ordering::Relaxed) && !is_loading() {
         ARENA_LOADING.store(false, std::sync::atomic::Ordering::Relaxed);
     }
@@ -893,9 +893,10 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         }
         PostureModule::set_pos(module_accessor, &pos);
         PostureModule::set_lr(module_accessor, lr);
-        if arena_place {
-            // Without the KO the fighter may be anywhere when the load comes (offline it has just respawned): put it on
-            // the ground for a ground save (as HewDraw Remix re-grounds a fighter), in the air otherwise.
+        if arena {
+            // Online, put the fighter on the ground for a ground save (as HewDraw Remix re-grounds a fighter), in the air
+            // otherwise. Without the KO it may be anywhere when the load comes; after it, a respawned fighter put on a
+            // platform's surface stayed in Fall there on hardware (2026-12-07, build dbbf689), placed again every frame.
             if save_state.situation_kind == SITUATION_KIND_GROUND {
                 GroundModule::attach_ground(module_accessor, false);
                 StatusModule::set_situation_kind(module_accessor, app::SituationKind(*SITUATION_KIND_GROUND), false);
@@ -914,7 +915,7 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         if save_state.situation_kind == SITUATION_KIND_GROUND {
             if status != FIGHTER_STATUS_KIND_WAIT {
                 request_status(
-                    arena_place,
+                    arena,
                     module_accessor,
                     *FIGHTER_STATUS_KIND_WAIT,
                     false,
@@ -925,7 +926,7 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         } else if save_state.situation_kind == SITUATION_KIND_AIR {
             if status != FIGHTER_STATUS_KIND_FALL {
                 request_status(
-                    arena_place,
+                    arena,
                     module_accessor,
                     *FIGHTER_STATUS_KIND_FALL,
                     false,
@@ -939,7 +940,7 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
                 && status != FIGHTER_STATUS_KIND_CLIFF_CATCH
             {
                 request_status(
-                    arena_place,
+                    arena,
                     module_accessor,
                     *FIGHTER_STATUS_KIND_FALL,
                     false,
@@ -954,7 +955,7 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         // stands; online it may be in the air, where Wait turns straight into Fall, so waiting for Wait would hold it at
         // its spot in the air for good. The second frame places it again once the forced status has taken over (a
         // placement made during a jump is undone by the status change). Saved on the ground, it then lands there.
-        if arena_place && (0..4).contains(&entry_id) {
+        if arena && (0..4).contains(&entry_id) {
             let placed = &ARENA_PLACED[entry_id as usize];
             if save_state.state != NoAction && placed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1 {
                 save_state.state = NoAction;
