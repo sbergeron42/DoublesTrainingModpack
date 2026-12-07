@@ -90,8 +90,9 @@ pub unsafe fn arena_once_per_frame(local: i32) {
     let Some(player) = try_get_module_accessor(player_id).filter(|p| !p.is_null()) else {
         return;
     };
-    for (c, cpu_id) in [FighterId::CPU2, FighterId::CPU3].into_iter().enumerate() {
-        if get_cpu_profile(cpu_id as i32).mash_state != Action::empty() {
+    for c in 0..2usize {
+        let cpu_id = if c == 0 { FighterId::CPU2 } else { FighterId::CPU3 };
+        if get_cpu_profile(2 + c as i32).mash_state != Action::empty() {
             continue;
         }
         let Some(cpu) = try_get_module_accessor(cpu_id).filter(|p| !p.is_null()) else {

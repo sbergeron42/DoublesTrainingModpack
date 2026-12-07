@@ -345,7 +345,7 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
                 // Hide icon panes for removed features still in layout.arc, and for the rows Arena practice takes out of
                 // the menu (TAIGA-1-US-181): they aren't in the tabs above, so an earlier offline draw could leave theirs on.
                 let arena_hidden = crate::training::arena_menu::hidden_ids();
-                for removed_id in ["input_display", "input_display_status"].into_iter().chain(arena_hidden.iter().copied()) {
+                for removed_id in ["input_display", "input_display_status"].iter().copied().chain(arena_hidden.iter().copied()) {
                     if let Some(p) = menu_button.find_pane_by_name_recursive(removed_id) {
                         p.set_visible(false);
                     }
