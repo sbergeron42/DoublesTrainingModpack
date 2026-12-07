@@ -891,6 +891,12 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         } else {
             save_state.state = NoAction;
         }
+        // Arena practice: placed once, its status set once, and the load goes on. Offline the fighter has just respawned
+        // and stands; online it may be in the air, where Wait turns straight into Fall, so waiting for Wait would hold it
+        // at its spot in the air for good. Saved on the ground, it lands there the next frame.
+        if arena {
+            save_state.state = NoAction;
+        }
 
         // If we're done moving, reset percent, handle charges, and apply buffs
         if save_state.state == NoAction {
