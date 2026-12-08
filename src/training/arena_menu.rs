@@ -73,6 +73,10 @@ fn put_cpu_rows(m:&mut TrainingModpackMenu,cpu:usize,fighter:u8,costume:u8){
  if cpu==0{m.arena_cpu1_fighter_a=a;m.arena_cpu1_fighter_b=b;m.arena_cpu1_fighter_c=c;m.arena_cpu1_costume=k;}
  else{m.arena_cpu2_fighter_a=a;m.arena_cpu2_fighter_b=b;m.arena_cpu2_fighter_c=c;m.arena_cpu2_costume=k;}
 }
+/// A pick row of the session's TUI was set by a shared command (the host's start sync or a player's edit). Until then the
+/// session's rows are the reset defaults, and `finish` keeps this console's own picks (TAIGA-1-US-184: a match that ended
+/// at sim 9, before the sync, saved the defaults over both players' picks).
+static PICKS_SET:AtomicBool=AtomicBool::new(false);
 /// The Arena character select's pick for this console's own CPU (TAIGA-1-US-184).
 pub fn set_cpu_pick(cpu:usize,fighter:u8,costume:u8){
  put_cpu_rows(&mut lock_write(&MENU),cpu,fighter,costume);
@@ -212,7 +216,7 @@ pub fn begin(){
  *lock_write(&SENDER)=Sender::new();*lock_write(&DECODERS)=[Decoder::new();2];*lock_write(&SESSION)=Session::new();
  for cells in &QUEUE {for c in cells {c.store(0,Ordering::Relaxed);}}
  LAST_COMMIT.store(u32::MAX,Ordering::Relaxed);LAST_CLOCK.store(0,Ordering::Relaxed);
- START_SENT.store(false,Ordering::Relaxed);
+ START_SENT.store(false,Ordering::Relaxed);PICKS_SET.store(false,Ordering::Relaxed);
  // A new seed for the random picks: each thread that picks takes it at its first CPU hook (ensure_rng).
  let e=RNG_EPOCH.load(Ordering::Relaxed).wrapping_add(1);RNG_EPOCH.store(if e==0{1}else{e},Ordering::Relaxed);
  // This console's own settings, once per Arena session (a rematch keeps the first copy).
@@ -243,7 +247,7 @@ pub fn finish(){
  }
  // The Arena CPU picks: the session's values (the TUI's root rows) into this console's own menu.
  let mut menu=own.menu;
- {let session=serde_json::to_value(&*lock_read(&QUICK_MENU_APP)).unwrap_or_default();
+ if PICKS_SET.load(Ordering::Relaxed){let session=serde_json::to_value(&*lock_read(&QUICK_MENU_APP)).unwrap_or_default();
   if let Ok(mut mine)=serde_json::to_value(menu){
    let mut picks=false;
    for id in ARENA_PICKS {let v=json_values(&session,id);if v.is_empty(){continue;}let want=serde_json::json!(v);if mine[id]!=want{picks=true;mine[id]=want;}}
@@ -439,6 +443,7 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
     Applied::Row{row,toggle,value}=>{
      let e=read_clone(&CATALOGUE).get(row).copied();
      let hash={let mut app=lock_write(&QUICK_MENU_APP);if let Some(e)=e{set_value(&mut app,&e,toggle,value);}settings_hash(&app)};
+     if e.map_or(false,|e|ARENA_PICKS.contains(&e.id)){PICKS_SET.store(true,Ordering::Relaxed);}
      assign(&MENU_RECEIVED_INPUT,true);
      record(63,src as u32,[1,row as u64,toggle as u64,value as u64,e.is_some() as u64,sim as u64,p.seq as u64,hash as u64]);
     },
@@ -446,6 +451,7 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
      let (changed,hash,closed)=if is_open(){
       let mut app=lock_write(&QUICK_MENU_APP);let changed=apply_menu(&mut app,mask);let closed=app.page==AppPage::CLOSE;(changed,settings_hash(&app),closed)
      }else{(false,0,false)};
+     if changed{PICKS_SET.store(true,Ordering::Relaxed);}
      if closed{close_shared();record(60,src as u32,[0,0,0,0,0,0,0,0]);}
      assign(&MENU_RECEIVED_INPUT,true);
      record(63,src as u32,[0,mask as u64,changed as u64,closed as u64,is_open() as u64,sim as u64,p.seq as u64,hash as u64]);
