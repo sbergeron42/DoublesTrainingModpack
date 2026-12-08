@@ -13,6 +13,13 @@ static EXPAND: AtomicBool = AtomicBool::new(false);
 static SCENE: AtomicUsize = AtomicUsize::new(0);
 static STEP: AtomicU32 = AtomicU32::new(0);
 static WAITED: AtomicU32 = AtomicU32::new(0);
+static WIDE: [AtomicU64; 8] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+static WIDE0: [AtomicU64; 8] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+/// The CPU panel (0 none) and whether the mod's own toggle is running.
+static CPU_PANEL: AtomicUsize = AtomicUsize::new(0);
+static OWN_TOGGLE: AtomicBool = AtomicBool::new(false);
 static LAST: [AtomicU64; 8] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
     AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 
@@ -22,6 +29,7 @@ unsafe fn r32(a: usize) -> u32 { core::ptr::read_volatile(a as *const u32) }
 
 /// css_setup for a select that isn't Training's, before the game runs it.
 pub unsafe fn setup(mode_params: *mut u8) {
+    CPU_PANEL.store(0, Ordering::Relaxed);
     SCENE.store(0, Ordering::Relaxed);
     STEP.store(0, Ordering::Relaxed);
     WAITED.store(0, Ordering::Relaxed);
@@ -66,7 +74,10 @@ pub unsafe fn update(scene: usize) {
             let before = r32(p1 + 0x1F8);
             type StateToggleFn = unsafe extern "C" fn(*mut u8, *mut u8, u32);
             let f: StateToggleFn = core::mem::transmute(text() + OFFSET_STATE_TOGGLE);
+            OWN_TOGGLE.store(true, Ordering::Relaxed);
             f(scene as *mut u8, (vec + 0x10) as *mut u8, 1);
+            OWN_TOGGLE.store(false, Ordering::Relaxed);
+            CPU_PANEL.store(p1, Ordering::Relaxed);
             record(158, before, [r32(p1 + 0x1F8) as u64, r64(p1 + 0x200), p1 as u64, 0, 0, 0, 0, 0]);
             // Show it: the new count in scene+0x160, Smash's layout mode for the call (online's 0x13 skips the
             // positioning, as Training's 0xB does), the layout with the old count, then 0x13 back. The CPU panel is
@@ -100,6 +111,20 @@ pub unsafe fn update(scene: usize) {
     let mut changed = false;
     for i in 0..8 { if LAST[i].swap(now[i], Ordering::Relaxed) != now[i] { changed = true; } }
     if changed { record(159, n as u32, now); }
+    if p1 != 0 {
+        let wide = [r64(p1 + 0x1F8), r64(p1 + 0x200), r64(p1 + 0x208), r64(p1 + 0x210), r64(p1 + 0x218), r64(p1 + 0x220),
+            r64(p1 + 0x228), r64(p1 + 0x1C0)];
+        let mut c2 = false;
+        for i in 0..8 { if WIDE[i].swap(wide[i], Ordering::Relaxed) != wide[i] { c2 = true; } }
+        if c2 { record(162, 1, wide); }
+    }
+    if p0 != 0 {
+        let wide = [r64(p0 + 0x1F8), r64(p0 + 0x200), r64(p0 + 0x208), r64(p0 + 0x210), r64(p0 + 0x218), r64(p0 + 0x220),
+            r64(p0 + 0x228), r64(p0 + 0x1C0)];
+        let mut c2 = false;
+        for i in 0..8 { if WIDE0[i].swap(wide[i], Ordering::Relaxed) != wide[i] { c2 = true; } }
+        if c2 { record(162, 0, wide); }
+    }
 }
 
 /// The select's panel layout (css_panel_layout_hook, a select that isn't Training's). Returns the slot count and whether
@@ -119,3 +144,18 @@ pub unsafe fn layout_after(scene: *mut u8, switched: bool) {
     record(160, 2 + switched as u32, [r32(s + 0x16C) as u64, 0, 0, 0, r32(s + 0x160) as u64, 0, 0, 0]);
 }
 pub fn expanding() -> bool { EXPAND.load(Ordering::Relaxed) }
+
+/// The select's panel toggle (state_toggle) and human join (make_panel_human) on the Arena CPU panel: logged (op 163:
+/// v0 0 toggle / 1 join, v1 new type) and refused, except the mod's own toggle. Keeps "Add Members" and the remove tab
+/// from turning the CPU panel into a second local member or taking it away.
+pub unsafe fn refuse(entry: *const u8, what: u32, kind: u32) -> bool {
+    let cpu = CPU_PANEL.load(Ordering::Relaxed);
+    if cpu == 0 || entry.is_null() || OWN_TOGGLE.load(Ordering::Relaxed) { return false; }
+    let panel = r64(entry as usize + 8) as usize;
+    let hit = panel == cpu;
+    record(163, hit as u32, [what as u64, kind as u64, panel as u64, cpu as u64, 0, 0, 0, 0]);
+    hit
+}
+
+/// Any select's setup: the old CPU panel is gone.
+pub fn reset() { CPU_PANEL.store(0, Ordering::Relaxed); EXPAND.store(false, Ordering::Relaxed); }

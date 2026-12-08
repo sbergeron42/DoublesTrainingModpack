@@ -4718,6 +4718,20 @@ pub unsafe fn btn_rule_handler_hook(scene_obj: *mut u8) -> u64 {
     result
 }
 
+/// The select's panel toggle: refused on the Arena select's CPU panel (TAIGA-1-US-186).
+#[skyline::hook(offset = OFFSET_STATE_TOGGLE)]
+pub unsafe fn state_toggle_hook(scene: *mut u8, entry: *mut u8, new_type: u32) {
+    if super::arena_panel::refuse(entry, 0, new_type) { return; }
+    call_original!(scene, entry, new_type)
+}
+
+/// The select's human join (Start on a panel, Online's "Add Members"): refused on the Arena select's CPU panel.
+#[skyline::hook(offset = OFFSET_MAKE_PANEL_HUMAN)]
+pub unsafe fn make_panel_human_hook(scene: *mut u8, entry: *mut u8, entry_a: *mut u8, a3: u32, a4: u32) {
+    if super::arena_panel::refuse(entry, 1, a3) { return; }
+    call_original!(scene, entry, entry_a, a3, a4)
+}
+
 /// Hook set_panel_type to prevent P1 (entry 0) from ever being set to CPU.
 /// Training mode softlocks if P1 is CPU — no human-controlled fighter exists.
 #[skyline::hook(offset = OFFSET_SET_PANEL_TYPE)]
@@ -4739,6 +4753,7 @@ pub unsafe fn css_setup_hook(parent: *const u8, mode_params: *mut u8, data_buf: 
     // destroyed; without this, the draw thread can race ahead and use stale
     // pane pointers from cache_css_panes before css_panel_layout_hook sets
     // the new address. css_panel_layout_hook will re-populate it for training.
+    super::arena_panel::reset();
     CSS_TRAINING_SCENE_PTR.store(0, Ordering::Relaxed);
     TEAM_BATTLE_SCENE.store(0, Ordering::Relaxed);
     // A pending P2 toggle belongs to the old scene.

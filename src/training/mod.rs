@@ -1143,7 +1143,10 @@ pub fn training_mods() {
         // Doubles: CSS hand (cursor) team color override
         doubles::css_hand_color_hook,
         // Doubles: prevent P1 from being set to CPU on CSS
-        doubles::set_panel_type_hook
+        doubles::set_panel_type_hook,
+        // Doubles: the Arena select's CPU panel can't be joined or removed (TAIGA-1-US-186)
+        doubles::state_toggle_hook,
+        doubles::make_panel_human_hook
     );
 
     unsafe { doubles::make_shared_hooks_relocatable() };
