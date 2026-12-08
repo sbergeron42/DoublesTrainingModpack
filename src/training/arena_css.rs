@@ -114,8 +114,11 @@ pub unsafe fn after(masked: Option<Masked>) {
             let ctl = &mut *(c as *mut Controller);
             ctl.current_buttons = ButtonBitfield::from_bytes(cur.to_le_bytes());
             ctl.previous_buttons = ButtonBitfield::from_bytes(prev.to_le_bytes());
-            ctl.just_down = ButtonBitfield::from_bytes(down.to_le_bytes());
-            ctl.autorepeat_keys = repeat;
+            // The select's Ready to Fight reads + after this update (hardware, 2026-12-08: masking it only during the
+            // update let + through), so its press stays out for the rest of the frame. The held state is given back:
+            // clearing current/previous too would make the next frame's update see a new press.
+            ctl.just_down = ButtonBitfield::from_bytes((down & !(ZR | PLUS)).to_le_bytes());
+            ctl.autorepeat_keys = repeat & !(ZR | PLUS);
         }
     }
     let mode = MODE.load(Ordering::Relaxed);
