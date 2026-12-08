@@ -4684,7 +4684,7 @@ pub unsafe fn css_scene_update_hook(scene: *mut u8, a1: u64, a2: u64, a3: u64, a
         Some(super::arena_css::before(scene as usize, game_controllers()))
     };
     let result = call_original!(scene, a1, a2, a3, a4);
-    if let Some(masked) = arena { super::arena_css::after(masked); }
+    if let Some(masked) = arena { super::arena_css::after(masked); super::arena_panel::update(scene as usize); }
     if training {
         setup_title_banner(scene);
         let shown = core::ptr::read_volatile(scene.add(0x160) as *const u32);
@@ -4767,6 +4767,8 @@ pub unsafe fn css_setup_hook(parent: *const u8, mode_params: *mut u8, data_buf: 
             // by css_panel_layout_hook and the toggle handler.
             core::ptr::write_volatile(mode_params.add(0xC) as *mut u32, 4);
             reset_css_confirmed_kinds();
+        } else if crate::arena_probe::online() {
+            super::arena_panel::setup(mode_params);
         }
     }
     call_original!(parent, mode_params, data_buf)
