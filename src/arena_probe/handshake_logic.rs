@@ -4,7 +4,9 @@ pub const MAGIC: [u8; 4] = *b"DTMH";
 /// Bump when Arena practice changes in a way an older peer could not play along with.
 /// 2: the hello also carries the console's Arena CPU picks (TAIGA-1-US-183).
 /// 3: and the mesh index the sender sees for the receiver; each console's own CPU comes from its own picks (TAIGA-1-US-184).
-pub const PROTOCOL: u8 = 3;
+/// 4: Playtest Build 7 (TAIGA-1-US-188): #79 save states, #80 native rows, #81/#84 CPU picks and panel together; one past
+/// every merged branch (3), so a console on any of them never pairs with this build.
+pub const PROTOCOL: u8 = 4;
 /// A mesh index not known (yet).
 pub const NO_INDEX: u8 = 0xff;
 pub const FRESH_MS: u64 = 1000;
