@@ -66,6 +66,8 @@ unsafe fn prepare() {
         let valid=humans && format==Some(TEAM_BATTLE) && peer;
         note(15,ordinal,[format.map_or(u64::MAX,|f|f as u64),humans as u64,valid as u64,peer as u64,0,0,0,0]);
         ACTIVE.store(false,Ordering::Relaxed);
+        // The mod menu's CPU picks as both consoles agreed them (handshake, TAIGA-1-US-183); fighter 0 = Same as P1.
+        let pick=super::handshake::latched_pick();
         if valid {
             let src=base()+SLOT;
             for slot in 2..CPU_END {
@@ -79,9 +81,19 @@ unsafe fn prepare() {
             put32(dst+0x34,slot as u32);
             put8(dst+0x48,(byte(src+0x48)+slot as u8-1)%8);
             put8(dst+0x49,1); // level 1; native AI (not Training Stop)
+            let (fighter,costume)=(pick[(slot-2)*2] as usize,pick[(slot-2)*2+1]);
+            if let Some(name)=fighter.checked_sub(1).and_then(|i|training_mod_consts::ARENA_CPU_FIGHTERS.get(i)) {
+                // The two ui_chara hashes (40 bits each; the upper bytes are the game's tag, kept) and the costume.
+                let ui=smash::hash40(&format!("ui_chara_{}",name));
+                for at in [0x38,0x40] {
+                    let old=core::ptr::read_volatile((dst+at) as *const u64);
+                    core::ptr::write_volatile((dst+at) as *mut u64,(old&!0xff_ffff_ffffu64)|(ui&0xff_ffff_ffff));
+                }
+                put8(dst+0x48,costume&7);
+            }
             ACTIVE.store(true,Ordering::Relaxed);
-            note(11,slot as u32,[hash,1,byte(dst+0x48) as u64,byte(dst) as u64,
-                0,0,0,0]);
+            note(11,slot as u32,[pointer(dst+0x40) as u64,1,byte(dst+0x48) as u64,byte(dst) as u64,
+                u32::from_le_bytes(pick) as u64,0,0,0]);
             }
         }
     }

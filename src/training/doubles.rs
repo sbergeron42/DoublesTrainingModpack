@@ -2131,7 +2131,7 @@ unsafe fn is_panel_random(player_index: usize) -> bool {
 
 /// Recursively search for a pane with the given name within the subtree rooted at `root`.
 /// Returns a mutable pointer to the first matching pane, or null.
-unsafe fn find_pane_by_name(root: *const Pane, name: &str) -> *mut Pane {
+pub(crate) unsafe fn find_pane_by_name(root: *const Pane, name: &str) -> *mut Pane {
     use skyline::nn::ui2d::PaneNode;
     if root.is_null() {
         return core::ptr::null_mut();
@@ -2181,7 +2181,7 @@ static FLAG_CACHE_SCENE: AtomicUsize = AtomicUsize::new(0);
 static FLAG_CACHE_ROOT: AtomicUsize = AtomicUsize::new(0);
 
 /// The direct child of `parent` with the given name, or null.
-unsafe fn find_child_by_name(parent: *const Pane, name: &str) -> *mut Pane {
+pub(crate) unsafe fn find_child_by_name(parent: *const Pane, name: &str) -> *mut Pane {
     use skyline::nn::ui2d::PaneNode;
     let sentinel = &(*parent).children_list as *const PaneNode as *mut PaneNode;
     let mut current = (*parent).children_list.next;
@@ -2203,7 +2203,7 @@ const TEAM_TITLE: &str = "Team Training";
 static TITLE_ORIGINAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// The text of a UTF-16 text box, or None when it can't be read safely.
-unsafe fn textbox_string(tb: &TextBox) -> Option<String> {
+pub(crate) unsafe fn textbox_string(tb: &TextBox) -> Option<String> {
     if tb.text_buf.is_null() || tb.is_utf8 || tb.text_len > tb.text_buf_len {
         return None;
     }
@@ -4657,7 +4657,10 @@ unsafe fn apply_deferred_p4_none(scene_ptr: *mut u8) {
 #[skyline::hook(offset = OFFSET_CSS_SCENE_UPDATE)]
 pub unsafe fn css_scene_update_hook(scene: *mut u8, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
     let training = scene as usize == CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
+    // Any other character select (the Arena's): its CPU panel (TAIGA-1-US-186), gated to modded Team Battle Arenas.
+    let arena = !training && super::arena_panel::expanding();
     let result = call_original!(scene, a1, a2, a3, a4);
+    if arena { super::arena_panel::update(scene as usize); }
     if training {
         setup_title_banner(scene);
         let shown = core::ptr::read_volatile(scene.add(0x160) as *const u32);
@@ -4691,6 +4694,20 @@ pub unsafe fn btn_rule_handler_hook(scene_obj: *mut u8) -> u64 {
     result
 }
 
+/// The select's panel toggle: refused on the Arena select's CPU panel (TAIGA-1-US-186).
+#[skyline::hook(offset = OFFSET_STATE_TOGGLE)]
+pub unsafe fn state_toggle_hook(scene: *mut u8, entry: *mut u8, new_type: u32) {
+    if super::arena_panel::refuse(entry, 0, new_type) { return; }
+    call_original!(scene, entry, new_type)
+}
+
+/// The select's human join (Start on a panel, Online's "Add Members"): refused on the Arena select's CPU panel.
+#[skyline::hook(offset = OFFSET_MAKE_PANEL_HUMAN)]
+pub unsafe fn make_panel_human_hook(scene: *mut u8, entry: *mut u8, entry_a: *mut u8, a3: u32, a4: u32) {
+    if super::arena_panel::refuse(entry, 1, a3) { return; }
+    call_original!(scene, entry, entry_a, a3, a4)
+}
+
 /// Hook set_panel_type to prevent P1 (entry 0) from ever being set to CPU.
 /// Training mode softlocks if P1 is CPU — no human-controlled fighter exists.
 #[skyline::hook(offset = OFFSET_SET_PANEL_TYPE)]
@@ -4712,6 +4729,7 @@ pub unsafe fn css_setup_hook(parent: *const u8, mode_params: *mut u8, data_buf: 
     // destroyed; without this, the draw thread can race ahead and use stale
     // pane pointers from cache_css_panes before css_panel_layout_hook sets
     // the new address. css_panel_layout_hook will re-populate it for training.
+    super::arena_panel::reset();
     CSS_TRAINING_SCENE_PTR.store(0, Ordering::Relaxed);
     TEAM_BATTLE_SCENE.store(0, Ordering::Relaxed);
     // A pending P2 toggle belongs to the old scene.
@@ -4740,6 +4758,8 @@ pub unsafe fn css_setup_hook(parent: *const u8, mode_params: *mut u8, data_buf: 
             // by css_panel_layout_hook and the toggle handler.
             core::ptr::write_volatile(mode_params.add(0xC) as *mut u32, 4);
             reset_css_confirmed_kinds();
+        } else if crate::arena_probe::online() {
+            super::arena_panel::setup(mode_params);
         }
     }
     call_original!(parent, mode_params, data_buf)
@@ -4933,6 +4953,8 @@ unsafe fn cache_panel_ptrs(scene: *const u8) {
 
 /// Stored original panel layout fn pointer for re-invocation from toggle.
 static PANEL_LAYOUT_ORIG_FN: AtomicUsize = AtomicUsize::new(0);
+/// The panel layout's original (0 until the first layout call), for the Arena select's CPU panel (TAIGA-1-US-186).
+pub(crate) fn panel_layout_original() -> usize { PANEL_LAYOUT_ORIG_FN.load(Ordering::Relaxed) }
 /// Last arg2 seen in panel layout hook (needed for re-invocation).
 static PANEL_LAYOUT_LAST_ARG2: AtomicU32 = AtomicU32::new(0);
 

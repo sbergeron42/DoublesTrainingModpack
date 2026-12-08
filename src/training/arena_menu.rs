@@ -68,6 +68,43 @@ pub const GAMEPLAY:[&str;23]=["mash_state","follow_up","mash_triggers","falling_
  "clatter_override","tumble_override","hitstun_override","parry_override","shieldstun_override","footstool_override",
  "landing_override","trump_override","ledge_state","ledge_delay","shield_state"];
 
+/// The Arena CPU fighter rows (TAIGA-1-US-183): they work in Arena practice and keep their session values after it, like
+/// GAMEPLAY. Root settings (MENU), not profile ones.
+pub const ARENA_PICKS:[&str;8]=["arena_cpu1_fighter_a","arena_cpu1_fighter_b","arena_cpu1_fighter_c","arena_cpu1_costume",
+ "arena_cpu2_fighter_a","arena_cpu2_fighter_b","arena_cpu2_fighter_c","arena_cpu2_costume"];
+/// This console's Arena CPU picks from its menu: CPU 1 fighter, costume, CPU 2 fighter, costume (fighter 0 = Same as P1,
+/// else 1 + an index into ARENA_CPU_FIGHTERS). Sent in the handshake's hello; used only when both consoles agree.
+pub fn cpu_picks()->[u8;4]{
+ let m=read(&MENU);
+ let (f1,c1)=training_mod_consts::arena_cpu_pick(m.arena_cpu1_fighter_a,m.arena_cpu1_fighter_b,m.arena_cpu1_fighter_c,m.arena_cpu1_costume);
+ let (f2,c2)=training_mod_consts::arena_cpu_pick(m.arena_cpu2_fighter_a,m.arena_cpu2_fighter_b,m.arena_cpu2_fighter_c,m.arena_cpu2_costume);
+ [f1,c1,f2,c2]
+}
+
+/// One CPU's four rows (cpu 0 = CPU 1, 1 = CPU 2) in this console's own menu: fighter number (0 = Same as P1) and costume
+/// 0..7 (TAIGA-1-US-184). Refreshes the TUI app from MENU; not saved to the file here.
+fn put_cpu_rows(m:&mut TrainingModpackMenu,cpu:usize,fighter:u8,costume:u8){
+ let (a,b,c,k)=training_mod_consts::arena_cpu_rows(fighter,costume);
+ if cpu==0{m.arena_cpu1_fighter_a=a;m.arena_cpu1_fighter_b=b;m.arena_cpu1_fighter_c=c;m.arena_cpu1_costume=k;}
+ else{m.arena_cpu2_fighter_a=a;m.arena_cpu2_fighter_b=b;m.arena_cpu2_fighter_c=c;m.arena_cpu2_costume=k;}
+}
+/// A pick row of the session's TUI was set by a shared command (the host's start sync or a player's edit). Until then the
+/// session's rows are the reset defaults, and `finish` keeps this console's own picks (TAIGA-1-US-184: a match that ended
+/// at sim 9, before the sync, saved the defaults over both players' picks).
+static PICKS_SET:AtomicBool=AtomicBool::new(false);
+/// The Arena character select's pick for this console's own CPU (TAIGA-1-US-184).
+pub fn set_cpu_pick(cpu:usize,fighter:u8,costume:u8){
+ put_cpu_rows(&mut lock_write(&MENU),cpu,fighter,costume);
+ crate::common::menu::arena_restore_app();
+}
+/// This match's agreed picks (handshake latch) into both CPUs' rows, before the session takes its copy (OWN): both
+/// consoles then start the shared session from the same rows, so the host's session start can't overwrite the guest's
+/// own CPU with the host's copy of it (TAIGA-1-US-184).
+pub fn adopt_cpu_picks(pick:[u8;4]){
+ {let mut m=lock_write(&MENU);put_cpu_rows(&mut m,0,pick[0],pick[1]);put_cpu_rows(&mut m,1,pick[2],pick[3]);}
+ crate::common::menu::arena_restore_app();
+}
+
 /// This console's settings before the session, put back at the end (all but GAMEPLAY).
 #[derive(Clone,Copy)]
 struct Own {menu:TrainingModpackMenu,profiles:[CpuProfile;2]}
@@ -113,8 +150,9 @@ pub const DISPLAY:[&str;3]=["hitbox_vis","hud","frame_advantage"];
 pub const SAVE:[&str;9]=["save_state_enable","save_state_slot","save_state_autoload","save_state_mirroring","randomize_slots",
  "save_damage_player","save_damage_limits_player","save_state_save","save_state_load"];
 pub const SAVE_CPU:[&str;2]=["save_damage_cpu","save_damage_limits_cpu"];
-/// Online, a row is shown and works, or isn't shown (TAIGA-1-US-181). Shown: the CPU settings Arena runs (`GAMEPLAY`) and
-/// the display rows (`DISPLAY`). Everything else is hidden, for these reasons:
+/// Online, a row is shown and works, or isn't shown (TAIGA-1-US-181). Shown: the CPU settings Arena runs (`GAMEPLAY`),
+/// the display rows (`DISPLAY`), the save state rows (`SAVE`, `SAVE_CPU`) and the Arena CPU fighter rows (`ARENA_PICKS`,
+/// TAIGA-1-US-183, on Doubles Settings; Playtest Build 7 merge). Everything else is hidden, for these reasons:
 /// - partner*: the partner needs offline Team Training (save states, its own CPU control). Online practice is with a friend.
 /// - Input recording/playback (recording_*, playback_*, record_trigger, hitstun_playback, save_state_playback,
 ///   input_record, input_playback): one console playing back alone would desync the match.
@@ -129,7 +167,7 @@ pub const SAVE_CPU:[&str;2]=["save_damage_cpu","save_damage_limits_cpu"];
 ///   throw_state, throw_delay, pummel_delay, full_hop, fast_fall, fast_fall_delay, air_dodge_dir, di_state, sdi_state,
 ///   sdi_strength, clatter_strength, tech_state, miss_tech_state, shield_tilt, crouch, stale_dodges, tech_hide, buff_state,
 ///   held_item. Each needs its own port to the Arena path and a hardware check; until then it isn't shown.
-pub fn hidden(id:&str)->bool{!(GAMEPLAY.contains(&id)||DISPLAY.contains(&id)||SAVE.contains(&id)||SAVE_CPU.contains(&id))}
+pub fn hidden(id:&str)->bool{!(GAMEPLAY.contains(&id)||DISPLAY.contains(&id)||SAVE.contains(&id)||SAVE_CPU.contains(&id)||ARENA_PICKS.contains(&id))}
 /// The session's root rows whose code reads MENU: the display rows and the save state rows.
 fn synced(id:&str)->bool{DISPLAY.contains(&id)||SAVE.contains(&id)}
 /// Hidden in this session: Arena practice is running and the row isn't shown online. Offline nothing is hidden.
@@ -221,7 +259,7 @@ pub fn begin(){
  *lock_write(&SENDER)=Sender::new();*lock_write(&DECODERS)=[Decoder::new();2];*lock_write(&SESSION)=Session::new();
  for cells in &QUEUE {for c in cells {c.store(0,Ordering::Relaxed);}}
  LAST_COMMIT.store(u32::MAX,Ordering::Relaxed);LAST_CLOCK.store(0,Ordering::Relaxed);
- START_SENT.store(false,Ordering::Relaxed);
+ START_SENT.store(false,Ordering::Relaxed);PICKS_SET.store(false,Ordering::Relaxed);
  for h in &COMBO_HELD{h.store(0,Ordering::Relaxed);}for l in &COMBO_LATCH{l.store(false,Ordering::Relaxed);}
  unsafe{super::save_states::arena_begin();}
  // A new seed for the random picks: each thread that picks takes it at its first CPU hook (ensure_rng).
@@ -258,7 +296,15 @@ pub fn finish(){
    if let Ok(p)=serde_json::from_value(mine){profiles[i]=p;}
   }
  }
- *lock_write(&MENU)=own.menu;
+ // The Arena CPU picks: the session's values (the TUI's root rows) into this console's own menu.
+ let mut menu=own.menu;
+ if PICKS_SET.load(Ordering::Relaxed){let session=serde_json::to_value(&*lock_read(&QUICK_MENU_APP)).unwrap_or_default();
+  if let Ok(mut mine)=serde_json::to_value(menu){
+   let mut picks=false;
+   for id in ARENA_PICKS {let v=json_values(&session,id);if v.is_empty(){continue;}let want=serde_json::json!(v);if mine[id]!=want{picks=true;mine[id]=want;}}
+   if picks{if let Ok(m)=serde_json::from_value(mine){menu=m;changed=true;}}
+  }}
+ *lock_write(&MENU)=menu;
  unsafe{super::save_states::arena_end();}
  lock_write(&HIDDEN_IDS).clear();
  crate::common::menu::arena_restore_app();
@@ -465,6 +511,7 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
     Applied::Row{row,toggle,value}=>{
      let e=read_clone(&CATALOGUE).get(row).copied();
      let hash={let mut app=lock_write(&QUICK_MENU_APP);if let Some(e)=e{set_value(&mut app,&e,toggle,value);if synced(e.id){sync_display(&app);}}settings_hash(&app)};
+     if e.map_or(false,|e|ARENA_PICKS.contains(&e.id)){PICKS_SET.store(true,Ordering::Relaxed);}
      assign(&MENU_RECEIVED_INPUT,true);
      record(63,src as u32,[1,row as u64,toggle as u64,value as u64,e.is_some() as u64,sim as u64,p.seq as u64,hash as u64]);
     },
@@ -472,6 +519,7 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
      let (changed,hash,closed)=if is_open(){
       let mut app=lock_write(&QUICK_MENU_APP);let changed=apply_menu(&mut app,mask);if changed{sync_display(&app);}let closed=app.page==AppPage::CLOSE;(changed,settings_hash(&app),closed)
      }else{(false,0,false)};
+     if changed{PICKS_SET.store(true,Ordering::Relaxed);}
      if closed{close_shared();record(60,src as u32,[0,0,0,0,0,0,0,0]);}
      assign(&MENU_RECEIVED_INPUT,true);
      record(63,src as u32,[0,mask as u64,changed as u64,closed as u64,is_open() as u64,sim as u64,p.seq as u64,hash as u64]);

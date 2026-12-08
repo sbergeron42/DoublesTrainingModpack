@@ -281,6 +281,12 @@ pub fn migrate_menu(menu: &mut serde_json::Map<String, serde_json::Value>) -> Ve
     picks
 }
 
+/// Each Arena practice CPU's three fighter rows (TAIGA-1-US-183): one choice among them.
+pub const ARENA_FIGHTER_ROWS: [[&str; 3]; 2] = [
+    ["arena_cpu1_fighter_a", "arena_cpu1_fighter_b", "arena_cpu1_fighter_c"],
+    ["arena_cpu2_fighter_a", "arena_cpu2_fighter_b", "arena_cpu2_fighter_c"],
+];
+
 /// The Partner tab's Grab & Throw button: its own page of the grab settings (TAIGA-1-US-14). The rows keep their saved keys.
 pub const GRAB_THROW_GROUP: &str = "partner_grab_throw";
 
@@ -430,6 +436,17 @@ impl<'a> App<'a> {
 
     /// None on Hit 2 to Hit 5 ends the sequence there: the hits after it go back to None too (TAIGA-1-US-24), so the page never
     /// shows hits that won't play. None is the first entry of those rows.
+    /// A choice in one of a CPU's Arena fighter rows clears its other two (TAIGA-1-US-183). Runs from on_a, so in Arena
+    /// practice it runs on both consoles from the same Menu command.
+    fn clear_other_fighter_rows(&mut self, id: &str) {
+        let Some(rows) = ARENA_FIGHTER_ROWS.iter().find(|rows| rows.contains(&id)) else { return };
+        for row in self.root_settings_mut().filter(|s| s.id != id && rows.contains(&s.id)) {
+            for t in row.toggles.iter_mut().flatten() {
+                t.value = 0;
+            }
+        }
+    }
+
     fn clear_steps_after_none(&mut self) {
         let Some(step) = self.open_return_step().filter(|_| self.active_hit_child.is_none()) else { return };
         if step < 2 || self.selected_submenu().toggles.get(0, 0).map_or(true, |t| t.value == 0) {
@@ -888,6 +905,8 @@ impl<'a> InputControl for App<'a> {
                 if self.selected_submenu().toggles.len() > 0 {
                     self.selected_submenu().on_a();
                     self.clear_steps_after_none();
+                    let id = self.selected_submenu().id;
+                    self.clear_other_fighter_rows(id);
                     if self.active_hit_child.is_none() {
                         let id = self.selected_submenu().id;
                         self.after_reaction_choice(id);

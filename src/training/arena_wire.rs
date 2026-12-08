@@ -8,7 +8,8 @@ pub const VERSION:u32=3;
 // it plays those CPUs differently). 14 is TAIGA-1-US-182 (Agent Charlie); the playtest merge of both keeps 15.
 // 16: TAIGA-1-US-181, save states in Arena practice: a Save State command (Field::SaveState) both consoles apply on the
 // same frame. A build of 15 would reject it, so the two never pair.
-pub const SCHEMA:u16=16;
+// 17: TAIGA-1-US-183 adds eight Arena CPU fighter rows to the catalogue (row numbers move). #80 took 14, #79 16.
+pub const SCHEMA:u16=17;
 // Native UI input is consumed after sampling. Do not use the game's just_down
 // on the next frame: clearing its current buttons can synthesize another edge.
 pub struct MenuButtons { held:u32, ticks:u32 }
