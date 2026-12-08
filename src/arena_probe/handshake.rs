@@ -18,7 +18,7 @@
 //!
 //! Since TAIGA-1-US-184 (protocol 3) each console owns one CPU: the console with the lower mesh index CPU 1, the other
 //! CPU 2 (each hello carries the mesh index the sender sees for the receiver). The latched picks take each CPU from its
-//! owner's hello, so a player's pick on the Arena character select (training::arena_css) reaches the other console.
+//! owner's hello, so a player's pick on the Arena character select (training::arena_panel, the CPU panel) reaches the other console.
 use super::*;
 use std::sync::atomic::{AtomicU32, AtomicUsize};
 #[path = "handshake_logic.rs"]
