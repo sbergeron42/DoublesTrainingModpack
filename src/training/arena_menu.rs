@@ -433,6 +433,8 @@ pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
  if cat!=FIGHTER_PAD_COMMAND_CATEGORY1{return 0;}
  let entry=WorkModule::get_int(b,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);if !(2..4).contains(&entry){return 0;}
  let i=entry as usize-2;let sim=crate::arena_probe::sim();if LAST_CPU[i].swap(sim,Ordering::Relaxed)==sim{return FLAGS[i].load(Ordering::Relaxed);}
+ // No. of CPUs 1: CPU 2 is parked (arena_native_menu), no commands (TAIGA-1-US-182).
+ if super::arena_native_menu::parked(entry as usize){FLAGS[i].store(0,Ordering::Relaxed);return 0;}
  // Arena can destroy P1 before its end-battle callback while CPUs still query
  // commands. The local Training mash path assumes P1 exists for distance tests.
  // Yield to native AI during that gap (also safe during temporary despawn),
@@ -495,8 +497,11 @@ pub fn native_submit(row:u8,value:u16)->bool{
  let state=read(&SESSION);if !state.ready()||state.exiting{return false;}
  let sender=lock_write(&SENDER);lock_write(&OUTBOX).push(&sender,row,Field::Native,value,true)
 }
-pub fn native_values()->[u16;4]{read(&SESSION).native}
-pub fn display_view()->u16{let v=VIEW_DRAFT.load(Ordering::Relaxed);if v==u32::MAX{read(&SESSION).view}else{v as u16}}
+pub fn native_values()->[u16;8]{read(&SESSION).native}
+/// The view to show. A TUI closed from inside (B on its last page, a Menu command both consoles apply) leaves the
+/// agreed view at 256; that reads as the native menu's first row, or the native menu's shared navigation stays off
+/// for the rest of the match (TAIGA-1-US-182).
+pub fn display_view()->u16{let v=VIEW_DRAFT.load(Ordering::Relaxed);let v=if v==u32::MAX{read(&SESSION).view}else{v as u16};if v==256&&!is_open(){0}else{v}}
 pub fn native_exit()->bool{
  let state=read(&SESSION);if state.exiting{return true;}if !state.ready(){return false;}
  let sender=lock_read(&SENDER);lock_write(&OUTBOX).push(&sender,0,Field::Control,1,true)

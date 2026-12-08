@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool,AtomicU64,Ordering};
 static NATIVE:AtomicBool=AtomicBool::new(false);
 static LAST_NATIVE:AtomicU64=AtomicU64::new(u64::MAX);
 static LAST_PAINT:AtomicU64=AtomicU64::new(u64::MAX);
-pub fn begin(){NATIVE.store(false,Ordering::Relaxed);LAST_NATIVE.store(u64::MAX,Ordering::Relaxed);LAST_PAINT.store(u64::MAX,Ordering::Relaxed);}
+pub fn begin(){NATIVE.store(false,Ordering::Relaxed);P4_HIDDEN.store(false,Ordering::Relaxed);LAST_NATIVE.store(u64::MAX,Ordering::Relaxed);LAST_PAINT.store(u64::MAX,Ordering::Relaxed);}
 
 fn u16at(b:&[u8],o:usize)->u16{u16::from_le_bytes(b[o..o+2].try_into().unwrap())}
 fn u32at(b:&[u8],o:usize)->u32{u32::from_le_bytes(b[o..o+4].try_into().unwrap())}
@@ -149,8 +149,13 @@ unsafe fn find(parent:&Pane,name:&str)->Option<&'static mut Pane>{
  if pane==0{None}else{Some(&mut *(pane as *mut Pane))}
 }
 static LAST_TUI:AtomicU64=AtomicU64::new(u64::MAX);
+/// CPU 2's HUD panel (p4) while it is parked by No. of CPUs 1 (TAIGA-1-US-182): hidden, as offline drops a removed
+/// CPU's panel. Written only when the parked state changes, so the game's own visibility is otherwise untouched.
+static P4_HIDDEN:core::sync::atomic::AtomicBool=core::sync::atomic::AtomicBool::new(false);
 pub unsafe fn draw(root:&Pane){
  super::arena_native_menu::draw(root);
+ let parked=super::arena_native_menu::parked(3);
+ if P4_HIDDEN.load(Ordering::Relaxed)!=parked{if let Some(p4)=find(root,"p4"){p4.set_visible(!parked);P4_HIDDEN.store(parked,Ordering::Relaxed);}}
  if let Some(panel)=find(root,"ArenaTui"){
   // The TUI itself is Build 5's, drawn in Training's layout (draw_native); this panel only says what the other side is doing.
   let visible=super::arena_menu::exiting()||(!NATIVE.load(Ordering::Relaxed)&&super::arena_menu::paused());
