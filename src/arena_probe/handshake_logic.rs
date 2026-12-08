@@ -25,6 +25,24 @@ pub fn own_cpu(peers: &[Peer]) -> Option<usize> {
     Some(if p.my_index < p.index { 0 } else { 1 })
 }
 
+/// The CPU a station owns, from its mesh index and the other console's (lower = CPU 1); None while either is unknown.
+pub fn cpu_of(index: u8, other: u8) -> Option<usize> {
+    if index == NO_INDEX || other == NO_INDEX || index == other { return None; }
+    Some(if index < other { 0 } else { 1 })
+}
+
+/// Whether a console's picks changing from `old` to `new` matter to the merge (`agreed_pick`): only the half of the CPU
+/// it owns does; any change while the owner is unknown. Each console writes the merged picks into its menu when it
+/// latches (training::arena::adopt_cpu_picks), which changes only the other half; counted as a change, that reset the
+/// other console's one-second wait just before its own latch and the two consoles latched different picks (hardware,
+/// 2026-12-08, TAIGA-1-US-184).
+pub fn owned_change(old: [u8; 4], new: [u8; 4], cpu: Option<usize>) -> bool {
+    match cpu {
+        Some(c) => old[c * 2..c * 2 + 2] != new[c * 2..c * 2 + 2],
+        None => old != new,
+    }
+}
+
 /// The Arena CPU picks both consoles use: CPU 1 fighter, costume, CPU 2 fighter, costume (fighter 0 = Same as P1).
 /// Each console's own CPU (`own_cpu`) from its own picks, the other CPU from the peer's (TAIGA-1-US-184; before, both
 /// consoles had to hold the same four bytes, TAIGA-1-US-183). Only when every station is agreed (`evaluate`), there is
@@ -123,6 +141,17 @@ mod tests {
         assert_eq!(at_host, at_guest);
         // Equal picks (the shared menu after a session) give those picks, as in #81.
         assert_eq!(agreed_pick(host, 0, &peer(host, 0, 5000, 1, 0), true, 5000), Some(host));
+    }
+    #[test]
+    fn only_the_owned_half_counts_as_a_change() {
+        assert_eq!(cpu_of(0, 1), Some(0));
+        assert_eq!(cpu_of(1, 0), Some(1));
+        assert_eq!(cpu_of(NO_INDEX, 0), None);
+        assert!(!owned_change([5, 2, 0, 0], [5, 2, 31, 1], Some(0)), "the other CPU adopted: no change");
+        assert!(owned_change([5, 2, 0, 0], [5, 3, 0, 0], Some(0)), "own costume");
+        assert!(!owned_change([5, 2, 31, 1], [43, 0, 31, 1], Some(1)));
+        assert!(owned_change([5, 2, 31, 1], [5, 2, 31, 2], Some(1)));
+        assert!(owned_change([5, 2, 0, 0], [5, 2, 31, 1], None), "owner unknown: any change");
     }
     #[test]
     fn picks_used_only_when_known_fresh_and_stable_for_a_second() {

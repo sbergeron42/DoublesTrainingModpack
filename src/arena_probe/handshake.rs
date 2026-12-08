@@ -152,8 +152,9 @@ unsafe fn run() {
     loop {
         let mine = crate::training::arena::cpu_picks();
         if mine != own {
+            // Only a change to this console's own CPU restarts the wait (owned_change).
+            if owned_change(own, mine, own_cpu(&peers)) { own_since = now_ms(); }
             own = mine;
-            own_since = now_ms();
             OWN_PICK.store(u32::from_le_bytes(own), Ordering::Relaxed);
         }
         if !(api.is_connected)() {
@@ -190,7 +191,10 @@ unsafe fn run() {
                         match peers.iter_mut().find(|p| p.id == id) {
                             Some(p) => {
                                 if now.saturating_sub(p.last_rx) > FRESH_MS || (heard && !p.peer_heard) { p.since = now; }
-                                if pick != p.pick { p.pick = pick; p.pick_since = now; }
+                                if pick != p.pick {
+                                    if owned_change(p.pick, pick, cpu_of(index, my_index)) { p.pick_since = now; }
+                                    p.pick = pick;
+                                }
                                 p.last_rx = now;
                                 p.peer_heard = heard;
                                 p.index = index;
