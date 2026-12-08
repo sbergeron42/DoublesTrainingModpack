@@ -4962,6 +4962,8 @@ unsafe fn cache_panel_ptrs(scene: *const u8) {
 
 /// Stored original panel layout fn pointer for re-invocation from toggle.
 static PANEL_LAYOUT_ORIG_FN: AtomicUsize = AtomicUsize::new(0);
+/// The panel layout's original (0 until the first layout call), for the Arena select's CPU panel (TAIGA-1-US-186).
+pub(crate) fn panel_layout_original() -> usize { PANEL_LAYOUT_ORIG_FN.load(Ordering::Relaxed) }
 /// Last arg2 seen in panel layout hook (needed for re-invocation).
 static PANEL_LAYOUT_LAST_ARG2: AtomicU32 = AtomicU32::new(0);
 

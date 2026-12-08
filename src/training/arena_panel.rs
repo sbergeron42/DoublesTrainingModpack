@@ -68,6 +68,21 @@ pub unsafe fn update(scene: usize) {
             let f: StateToggleFn = core::mem::transmute(text() + OFFSET_STATE_TOGGLE);
             f(scene as *mut u8, (vec + 0x10) as *mut u8, 1);
             record(158, before, [r32(p1 + 0x1F8) as u64, r64(p1 + 0x200), p1 as u64, 0, 0, 0, 0, 0]);
+            // Show it: the new count in scene+0x160, Smash's layout mode for the call (online's 0x13 skips the
+            // positioning, as Training's 0xB does), the layout with the old count, then 0x13 back. The CPU panel is
+            // locked against a controller taking it (panel+0x1C0 = 0), so no second member can join through it.
+            let orig = super::doubles::panel_layout_original();
+            if orig != 0 {
+                type LayoutFn = unsafe extern "C" fn(*mut u8, u32, u32);
+                let layout: LayoutFn = core::mem::transmute(orig);
+                core::ptr::write_volatile((scene + 0x160) as *mut u32, 2);
+                core::ptr::write_volatile((scene + 0x16C) as *mut u32, 0x6);
+                layout(scene as *mut u8, 1, 1);
+                core::ptr::write_volatile((scene + 0x16C) as *mut u32, 0x13);
+                core::ptr::write_volatile((p1 + 0x1C0) as *mut u8, 0);
+            }
+            record(161, (orig != 0) as u32, [r32(scene + 0x160) as u64, r32(scene + 0x16C) as u64, r32(p1 + 0x1F8) as u64,
+                r64(p1 + 0x200) & HASH, core::ptr::read_volatile((p1 + 0x1C0) as *const u8) as u64, 0, 0, 0]);
             STEP.store(2, Ordering::Relaxed);
         }
     }
@@ -95,9 +110,8 @@ pub unsafe fn layout_before(scene: *mut u8, slot_count: u32, arg2: u32) -> (u32,
     let mode = r32(s + 0x16C);
     let expand = EXPAND.load(Ordering::Relaxed) && mode == 0x13;
     record(160, expand as u32, [mode as u64, slot_count as u64, arg2 as u64, r32(s + 0x160) as u64, 0, 0, 0, 0]);
-    if !expand { return (slot_count, false); }
-    core::ptr::write_volatile((s + 0x16C) as *mut u32, 0x6);
-    (2, true)
+    let _ = expand;
+    (slot_count, false)
 }
 pub unsafe fn layout_after(scene: *mut u8, switched: bool) {
     let s = scene as usize;
