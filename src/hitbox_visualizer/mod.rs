@@ -213,6 +213,9 @@ unsafe fn dtm_handle_attack(lua_state: u64) {
         if !dominated {
             mod_handle_attack(lua_state);
         }
+    } else if crate::training::arena_menu::display_on() && read_with(&MENU, |m| m.hitbox_vis) == OnOff::ON {
+        // Arena practice (TAIGA-1-US-181): only the drawing. The hitbox itself is never changed online.
+        draw_attack(&mut L2CAgent::new(lua_state), lua_state);
     }
 
     original!()(lua_state);
@@ -237,6 +240,13 @@ unsafe fn mod_handle_attack(lua_state: u64) {
 
     // Hitbox Visualization
     if read_with(&MENU, |m| m.hitbox_vis) == OnOff::ON {
+        draw_attack(&mut l2c_agent, lua_state);
+    }
+}
+
+/// The hitbox display's effects for one ATTACK call (its arguments read from the Lua stack, which stays as it is).
+unsafe fn draw_attack(l2c_agent: &mut L2CAgent, lua_state: u64) {
+    {
         // get all necessary grabbox params
         let id = l2c_agent.pop_lua_stack(1); // int
         let joint = l2c_agent.pop_lua_stack(3); // hash40
@@ -283,7 +293,9 @@ unsafe fn mod_handle_attack(lua_state: u64) {
 
 #[skyline::hook(replace = sv_animcmd::CATCH)]
 unsafe fn dtm_handle_catch(lua_state: u64) {
-    if is_training_mode() && read_with(&MENU, |m| m.hitbox_vis) == OnOff::ON {
+    if (is_training_mode() || crate::training::arena_menu::display_on())
+        && read_with(&MENU, |m| m.hitbox_vis) == OnOff::ON
+    {
         mod_handle_catch(lua_state);
     }
 

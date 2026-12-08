@@ -142,7 +142,7 @@ pub unsafe fn handle_pokemon_sound_effect(hash: Hash40) -> Hash40 {
 // Choose which pokemon to switch to!
 #[skyline::hook(offset = *OFFSET_POKEMON_DECIDE, inline)]
 unsafe fn dtm_handle_pokemon_decide(ctx: &mut InlineCtx) {
-    if !is_training_mode() || !save_states::is_loading() {
+    if !(is_training_mode() || crate::training::save_states::arena_loading()) || !save_states::is_loading() {
         return;
     }
     let x20 = ctx.registers[20].x();

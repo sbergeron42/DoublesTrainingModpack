@@ -23,7 +23,8 @@ macro_rules! display_txt_fmt {
 }
 
 pub unsafe fn draw(root_pane: &Pane) {
-    if (*TRAINING_MENU_ADDR).combo_display_toggle == 0 {
+    // Arena practice (TAIGA-1-US-181) has no vanilla Training menu struct to read: its notifications always show.
+    if !crate::training::arena_menu::display_on() && (*TRAINING_MENU_ADDR).combo_display_toggle == 0 {
         // User has turned off the "combo display" option in the vanilla menu
         // Remove all notifications from the queue so we don't show them
         // This will also set the pane's visibility to false

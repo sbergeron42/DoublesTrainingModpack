@@ -2,9 +2,10 @@
 //! D-pad Up + B) and it opens on both consoles; either player drives it; both lose fighter input while it is open.
 //! Every press goes out as a wire Menu command and both consoles apply it to their TUI on the same frame, so both menus
 //! and every setting stay identical. The session starts from Build 5's defaults on both consoles; P1's console then
-//! sends each of its saved settings that differ (Row commands). Rows Arena can't run are greyed with a reason
-//! (`disabled_reason`) and don't open. At the end each console keeps the session's values of the CPU settings Arena
-//! runs (`GAMEPLAY`) and gets its own values of everything else back.
+//! sends each of its saved settings that differ (Row commands). Online the menu shows only rows that work there
+//! (`SHOWN`, TAIGA-1-US-181): every other row is taken out of the session's TUI (`hidden`), never greyed. At the end each
+//! console keeps the session's values of the CPU settings Arena runs (`GAMEPLAY`) and gets its own values of everything
+//! else back.
 use core::sync::atomic::{AtomicBool,AtomicI32,AtomicU32,AtomicU64,Ordering};
 use smash::app::{BattleObjectModuleAccessor,lua_bind::*};
 use smash::lib::lua_const::*;
@@ -45,6 +46,20 @@ static FLAGS:[AtomicI32;2]=[AtomicI32::new(0),AtomicI32::new(0)];
 static DIRTY:[AtomicBool;2]=[AtomicBool::new(true),AtomicBool::new(true)];
 static MISSING_PLAYER:[AtomicBool;2]=[AtomicBool::new(false),AtomicBool::new(false)];
 static START_SENT:AtomicBool=AtomicBool::new(false);
+/// Per local player: which save state combos (bit 0 save, bit 1 load) were fully held at the last mapping call. A combo
+/// is sent once when it becomes held (mapping runs several times a frame).
+static COMBO_HELD:[AtomicU32;2]=[AtomicU32::new(0),AtomicU32::new(0)];
+/// A save or load combo was sent and some of its buttons are still held: that player's fighter input stays stopped (the
+/// command's flight stops input, and a button still held when it comes back would read as a new press, a jump on tags
+/// where ZL jumps).
+static COMBO_LATCH:[AtomicBool;2]=[AtomicBool::new(false),AtomicBool::new(false)];
+fn combo_any(style:crate::common::input::ControllerStyle,b:ButtonBitfield,keys:ButtonConfig)->bool{
+ keys.to_vec().iter().any(|k|crate::common::button_config::button_mapping(*k,style,b))
+}
+/// Whether every button of a save state combo is held now.
+fn combo_held(style:crate::common::input::ControllerStyle,b:ButtonBitfield,keys:ButtonConfig)->bool{
+ let keys=keys.to_vec();!keys.is_empty()&&keys.iter().all(|k|crate::common::button_config::button_mapping(*k,style,b))
+}
 /// Arena fixes each CPU's profile: CPU 1 (P3) uses profile 1, CPU 2 (P4) profile 2.
 const ARENA_ASSIGN:[u8;MAX_CPU_SLOTS]=[0,0,1];
 /// The CPU settings whose code runs in Arena practice: their session values stay after Arena.
@@ -88,24 +103,51 @@ pub fn ensure_rng(entry:i32){
 
 /// Why a TUI row does nothing in Arena practice, shown greyed with this as its help line; None when it works (or
 /// outside Arena).
-pub fn disabled_reason(id:&str)->Option<&'static str>{
- if !super::arena::active()||GAMEPLAY.contains(&id)||id=="update_policy"{return None;}
- Some(match id {
-  "save_damage_cpu"|"save_damage_limits_cpu"|"save_state_mirroring"|"save_state_autoload"|"save_damage_player"|"save_damage_limits_player"
-  |"save_state_enable"|"save_state_slot"|"randomize_slots"|"character_item"
-   =>"Not in Arena: save states are offline only. Loading one on one console would desync the match.",
-  "recording_slot"|"recording_cpu"|"record_trigger"|"recording_duration"|"recording_crop"|"playback_button_slots"|"hitstun_playback"
-  |"save_state_playback"|"playback_loop"|"playback_mash"
-   =>"Not in Arena: input recording and playback are not shared between the two consoles.",
-  "menu_open_start_press"|"save_state_save"|"save_state_load"|"input_record"|"input_playback"|"arrange_fighters"
-   =>"Not in Arena: hold + to open this menu; the save state and recording buttons are offline only.",
-  "hitbox_vis"|"hud"|"frame_advantage"|"team_outlines"=>"Not in Arena: this display is drawn only in offline Training.",
-  "input_delay"=>"Not in Arena: the Arena's online play sets the input delay.",
-  "stage_hazards"|"team_attack"=>"Not in Arena: the Arena's own rules set this.",
-  "lra_reset"=>"Not in Arena: L+R+A always resets in Arena practice, on both consoles.",
-  id if id.starts_with("partner")=>"Not in Arena: the partner needs offline Team Training (save states, its own CPU control).",
-  _=>"Not in Arena yet: this setting's code runs only in offline Training.",
- })
+/// The display rows Arena practice draws (TAIGA-1-US-181). Shared like every row (both consoles show the same); they draw
+/// only and change nothing in the game. Copied into MENU, which their code reads (`sync_display`).
+pub const DISPLAY:[&str;3]=["hitbox_vis","hud","frame_advantage"];
+/// Save states in Arena practice (TAIGA-1-US-181, the user's choice: either player saves and loads). The rows are shared
+/// like every row; a save or load goes out as a SaveState command and both consoles run it on the same frame
+/// (`save_states::arena_request`). The root rows are copied into MENU, which save_states reads (`sync_display`); the CPU's
+/// damage rows are profile rows (PROFILES). The slots are the session's own (`save_states::arena_begin`).
+pub const SAVE:[&str;9]=["save_state_enable","save_state_slot","save_state_autoload","save_state_mirroring","randomize_slots",
+ "save_damage_player","save_damage_limits_player","save_state_save","save_state_load"];
+pub const SAVE_CPU:[&str;2]=["save_damage_cpu","save_damage_limits_cpu"];
+/// Online, a row is shown and works, or isn't shown (TAIGA-1-US-181). Shown: the CPU settings Arena runs (`GAMEPLAY`) and
+/// the display rows (`DISPLAY`). Everything else is hidden, for these reasons:
+/// - partner*: the partner needs offline Team Training (save states, its own CPU control). Online practice is with a friend.
+/// - Input recording/playback (recording_*, playback_*, record_trigger, hitstun_playback, save_state_playback,
+///   input_record, input_playback): one console playing back alone would desync the match.
+/// - character_item: it gives P1 alone an item on a load; online both players are human.
+/// - Buttons (menu_open_start_press, input_record/playback, arrange_fighters): hold + opens the menu online, and the
+///   others are offline only. The save and load buttons are shown (`SAVE`).
+/// - Arena rules (input_delay, stage_hazards, team_attack, lra_reset): the room sets them; L+R+A always resets online.
+/// - team_outlines: Team Battle colors the teams itself, and the offline outline writes each fighter's game data, which
+///   online would risk a desync.
+/// - update_policy: a setting of this console, not of the match; an Arena session puts it back at the end. Change it offline.
+/// - CPU settings whose code runs only in offline Training (the CPUs' Arena path doesn't call it yet): attack_angle,
+///   throw_state, throw_delay, pummel_delay, full_hop, fast_fall, fast_fall_delay, air_dodge_dir, di_state, sdi_state,
+///   sdi_strength, clatter_strength, tech_state, miss_tech_state, shield_tilt, crouch, stale_dodges, tech_hide, buff_state,
+///   held_item. Each needs its own port to the Arena path and a hardware check; until then it isn't shown.
+pub fn hidden(id:&str)->bool{!(GAMEPLAY.contains(&id)||DISPLAY.contains(&id)||SAVE.contains(&id)||SAVE_CPU.contains(&id))}
+/// The session's root rows whose code reads MENU: the display rows and the save state rows.
+fn synced(id:&str)->bool{DISPLAY.contains(&id)||SAVE.contains(&id)}
+/// Hidden in this session: Arena practice is running and the row isn't shown online. Offline nothing is hidden.
+fn hidden_now(id:&str)->bool{super::arena::active()&&hidden(id)}
+/// The ids this session took out of the menu (the TUI renderer hides their icon panes). Empty outside Arena practice.
+static HIDDEN_IDS:RwLock<Vec<&'static str>>=RwLock::new(Vec::new());
+pub fn hidden_ids()->Vec<&'static str>{if super::arena::active(){read_clone(&HIDDEN_IDS)}else{Vec::new()}}
+/// Arena practice draws its display rows now (hitbox_visualizer, combo, the HUD).
+pub fn display_on()->bool{super::arena::active()}
+/// This console's player (0 = P1, 1 = P2), -1 before its first mapped input.
+pub fn local_player()->i32{LOCAL.load(Ordering::Relaxed)}
+/// The session's display and save state rows into MENU (their code reads MENU). Both consoles, from the same TUI.
+fn sync_display(app:&training_mod_tui::App<'static>){
+ let Ok(from)=serde_json::from_str::<serde_json::Value>(&app.current_settings_to_json()) else{return;};
+ let mut menu=lock_write(&MENU);
+ let Ok(mut m)=serde_json::to_value(*menu) else{return;};
+ for id in DISPLAY.iter().chain(SAVE.iter()) {if let Some(v)=from.get(*id){m[*id]=v.clone();}}
+ if let Ok(new)=serde_json::from_value(m){*menu=new;}
 }
 
 /// Every setting of the TUI, in an order both consoles build alike: root tabs, then group pages by name, then the
@@ -180,6 +222,8 @@ pub fn begin(){
  for cells in &QUEUE {for c in cells {c.store(0,Ordering::Relaxed);}}
  LAST_COMMIT.store(u32::MAX,Ordering::Relaxed);LAST_CLOCK.store(0,Ordering::Relaxed);
  START_SENT.store(false,Ordering::Relaxed);
+ for h in &COMBO_HELD{h.store(0,Ordering::Relaxed);}for l in &COMBO_LATCH{l.store(false,Ordering::Relaxed);}
+ unsafe{super::save_states::arena_begin();}
  // A new seed for the random picks: each thread that picks takes it at its first CPU hook (ensure_rng).
  let e=RNG_EPOCH.load(Ordering::Relaxed).wrapping_add(1);RNG_EPOCH.store(if e==0{1}else{e},Ordering::Relaxed);
  // This console's own settings, once per Arena session (a rematch keeps the first copy).
@@ -189,6 +233,12 @@ pub fn begin(){
  lock_write(&MENU).cpu_profile_assign=ARENA_ASSIGN;
  crate::common::menu::arena_reset_app(ARENA_ASSIGN);
  let catalogue=build_catalogue(&lock_read(&QUICK_MENU_APP));let n=catalogue.len();*lock_write(&CATALOGUE)=catalogue;
+ // Online only rows that work (TAIGA-1-US-181), after the catalogue: the Row ids stay those of the full menu.
+ {let app=lock_read(&QUICK_MENU_APP);
+  let mut ids:Vec<&'static str>=app.tabs.iter().chain(app.profile_tabs.iter()).flat_map(|t|t.submenus.as_vec()).map(|s|s.id).filter(|id|hidden(id)).collect();
+  ids.sort();ids.dedup();*lock_write(&HIDDEN_IDS)=ids;}
+ crate::common::menu::arena_hide_rows(hidden);
+ sync_display(&lock_read(&QUICK_MENU_APP));
  for i in 0..2 {LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);MISSING_PLAYER[i].store(false,Ordering::Relaxed);}
  let hash=settings_hash(&lock_read(&QUICK_MENU_APP));
  record(122,0,[n as u64,hash as u64,0,0,0,0,0,0]);
@@ -209,6 +259,8 @@ pub fn finish(){
   }
  }
  *lock_write(&MENU)=own.menu;
+ unsafe{super::save_states::arena_end();}
+ lock_write(&HIDDEN_IDS).clear();
  crate::common::menu::arena_restore_app();
  if changed{crate::common::menu::arena_save();}
  record(122,2,[changed as u64,0,0,0,0,0,0,0]);
@@ -261,8 +313,8 @@ fn apply_menu(app:&mut training_mod_tui::App<'static>,mask:u16)->bool{
  for bit in 0..13 {
   let action=1u16<<bit;if mask&action==0{continue;}
   match action {
-   // A greyed row doesn't open.
-   menu::A=>{if !(app.page==AppPage::SUBMENU&&disabled_reason(app.selected_submenu().id).is_some()){app.on_a();}},
+   // A hidden row isn't in the menu; this only guards against one ever being selected.
+   menu::A=>{if !(app.page==AppPage::SUBMENU&&hidden_now(app.selected_submenu().id)){app.on_a();}},
    menu::B=>app.on_b(),menu::X=>app.on_x(),menu::TAB_PREV=>app.on_zl(),menu::TAB_NEXT=>app.on_zr(),
    menu::CPU_PREV=>{app.switch_cpu(-1);},menu::CPU_NEXT=>{app.switch_cpu(1);},menu::RESET=>app.on_r(),menu::Y_CLEAR=>app.on_y(),
    menu::LEFT=>app.on_left(),menu::RIGHT=>app.on_right(),menu::UP=>app.on_up(),menu::DOWN=>app.on_down(),
@@ -270,12 +322,12 @@ fn apply_menu(app:&mut training_mod_tui::App<'static>,mask:u16)->bool{
   }
   if app.page==AppPage::CLOSE{break;}
  }
- // A greyed row keeps its value (Reset All reaches it); the profile choice stays Arena's.
+ // A hidden row keeps its value; the profile choice stays Arena's.
  let mut changed=false;
  for (profile,s) in all_submenus(app){
   let Some(old)=before.get(&(profile,s.id)) else{continue;};
   if serde_json::to_value(&*s).ok()==serde_json::to_value(old).ok(){continue;}
-  if disabled_reason(s.id).is_some(){*s=old.clone();}else{changed=true;}
+  if hidden_now(s.id){*s=old.clone();}else{changed=true;}
  }
  if app.cpu_profile_assign!=ARENA_ASSIGN {app.cpu_profile_assign=ARENA_ASSIGN;app.editing_profile_idx=app.editing_profile_idx.map(|_|app.edit_profile());}
  // The profile tabs' values into PROFILES (the profile being edited), then the other CPU's profile if it switched.
@@ -346,12 +398,25 @@ pub unsafe fn mapping(idx:i32,s:&mut SomeControllerStruct,out:&mut MappedInputs)
   if mask!=0{assign(&crate::common::menu::MENU_CONTROLLER_STYLE,c.style);let p=menu_packet(mask);let sender=lock_read(&SENDER);
    if lock_write(&OUTBOX).push(&sender,p.cpu,p.field,p.index,p.on){record(123,idx as u32,[mask as u64,0,0,0,0,0,0,0]);}}
  }
+ // Save states (TAIGA-1-US-181): this player's save or load combo goes out as a SaveState command; both consoles run it.
+ {let live=!open&&!REQUESTED.load(Ordering::Relaxed)&&!state.paused&&!state.exiting&&state.ready()&&!chord&&!b.plus()
+   &&crate::arena_probe::sim()>=crate::arena_probe::practice_start_sim();
+  let (save,load)=training_mod_sync::read_with(&MENU,|m|(m.save_state_save,m.save_state_load));
+  let held=if live{(combo_held(c.style,b,save) as u32)|((combo_held(c.style,b,load) as u32)<<1)}else{0};
+  let was=COMBO_HELD[idx as usize].swap(held,Ordering::Relaxed);
+  if held&!was!=0{COMBO_LATCH[idx as usize].store(true,Ordering::Relaxed);}
+  else if !combo_any(c.style,b,save)&&!combo_any(c.style,b,load){COMBO_LATCH[idx as usize].store(false,Ordering::Relaxed);}
+  for bit in 0..2u32 {if held&(1<<bit)!=0&&was&(1<<bit)==0{
+   let sender=lock_read(&SENDER);
+   if lock_write(&OUTBOX).push(&sender,1+bit as u8,Field::SaveState,0,true){record(128,idx as u32,[bit as u64,crate::arena_probe::sim() as u64,0,0,0,0,0,0]);}
+  }}}
  if state.paused&&!open&&!state.exiting&&!chord{super::arena_native_menu::input(c);}
  if state.ready(){let mut sender=lock_write(&SENDER);let before=sender.pending;lock_write(&OUTBOX).dispatch(&mut sender);if before.is_none(){if let Some(p)=sender.pending{record(97,idx as u32,[p.word() as u64,p.field as u64,p.index as u64,p.cpu as u64,0,0,0,0]);}}}
  let sender=lock_write(&SENDER);let sym=if crate::arena_probe::sim()>=crate::arena_probe::practice_start_sim(){sender.output()}else{0};let transmitting=sender.transmitting();
  // Fighter input stops while: the shared TUI is open (for both players) or this player asked to open it, a shared
  // command is in flight, the vanilla menu is open (for everyone, as offline), the session is exiting, or + is down.
- if open||REQUESTED.load(Ordering::Relaxed)||transmitting||chord||state.paused||state.exiting||b.plus()||plus_up>0 {
+ if open||REQUESTED.load(Ordering::Relaxed)||transmitting||chord||state.paused||state.exiting||b.plus()||plus_up>0
+  ||COMBO_LATCH[idx as usize].load(Ordering::Relaxed) {
   *out=MappedInputs::empty();
   if sym!=0 {out.buttons=if sym>>16==1{Buttons::APPEAL_HI|Buttons::APPEAL_SL|Buttons::APPEAL_SR}else{Buttons::APPEAL_LW|Buttons::APPEAL_SL|Buttons::APPEAL_SR};
    let bytes=sym.to_le_bytes();out.lstick_x=bytes[0] as i8;out.lstick_y=bytes[1] as i8;out.rstick_x=0;out.rstick_y=0;
@@ -395,15 +460,17 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
    match result {
     Applied::ItemView=>{super::arena_native_menu::item_view(p.cpu,p.index);record(100,src as u32,[p.cpu as u64,p.index as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0,0]);},
     Applied::ItemSpawn=>{super::arena_native_menu::spawn(src,p.cpu,p.index,sim,state.item_serial);},
+    Applied::SaveState{load}=>{let slot=super::save_states::arena_request(load);
+     record(127,src as u32,[load as u64,slot as u64,sim as u64,p.seq as u64,state.signature() as u64,state.states as u64,0,0]);},
     Applied::Row{row,toggle,value}=>{
      let e=read_clone(&CATALOGUE).get(row).copied();
-     let hash={let mut app=lock_write(&QUICK_MENU_APP);if let Some(e)=e{set_value(&mut app,&e,toggle,value);}settings_hash(&app)};
+     let hash={let mut app=lock_write(&QUICK_MENU_APP);if let Some(e)=e{set_value(&mut app,&e,toggle,value);if synced(e.id){sync_display(&app);}}settings_hash(&app)};
      assign(&MENU_RECEIVED_INPUT,true);
      record(63,src as u32,[1,row as u64,toggle as u64,value as u64,e.is_some() as u64,sim as u64,p.seq as u64,hash as u64]);
     },
     Applied::Menu{mask}=>{
      let (changed,hash,closed)=if is_open(){
-      let mut app=lock_write(&QUICK_MENU_APP);let changed=apply_menu(&mut app,mask);let closed=app.page==AppPage::CLOSE;(changed,settings_hash(&app),closed)
+      let mut app=lock_write(&QUICK_MENU_APP);let changed=apply_menu(&mut app,mask);if changed{sync_display(&app);}let closed=app.page==AppPage::CLOSE;(changed,settings_hash(&app),closed)
      }else{(false,0,false)};
      if closed{close_shared();record(60,src as u32,[0,0,0,0,0,0,0,0]);}
      assign(&MENU_RECEIVED_INPUT,true);
@@ -449,8 +516,12 @@ pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
  }
  if MISSING_PLAYER[i].swap(false,Ordering::Relaxed){record(69,entry as u32,[0,0,0,0,0,0,0,0]);}
  ensure_rng(entry);
+ // One in-game frame per agreed simulation frame, before either CPU's logic (TAIGA-1-US-181). This path runs once per
+ // sim frame per CPU (LAST_CPU); offline the frame is marked due from P1's input mapping, which Arena doesn't run, so the
+ // tick did nothing and the CPUs' delays (Aerial Delay, Reaction Time, Ledge Delay, ...) never counted down.
+ if i==0 {super::frame_counter::start_frame();super::frame_counter::tick_ingame();}
  super::set_current_entry_id(b);refresh_current_profile(entry);if DIRTY[i].swap(false,Ordering::Relaxed){super::mash::full_reset();}
- let flag=super::mash::get_command_flag_cat(b,cat);FLAGS[i].store(flag,Ordering::Relaxed);if i==0 {super::frame_counter::tick_ingame();}
+ let flag=super::mash::get_command_flag_cat(b,cat);FLAGS[i].store(flag,Ordering::Relaxed);
  // The dedicated DTM handlers consume the same synchronized CPU profile.
  // Keep their state updates on the Arena command path, after entry/profile
  // selection, so each CPU advances once per agreed simulation frame.

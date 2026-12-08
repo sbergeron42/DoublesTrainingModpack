@@ -21,6 +21,7 @@ static COMMITTED:AtomicU32=AtomicU32::new(u32::MAX);
 static RESET_MASK:AtomicU32=AtomicU32::new(0);
 static CLOCK:AtomicU32=AtomicU32::new(0);
 static LAYOUTS:AtomicU32=AtomicU32::new(0);
+static DISPLAY_LAST:[AtomicU32;4]=[MAX;4];
 pub(super) fn active()->bool {RUNNING.load(Ordering::Relaxed)&&crate::arena_probe::arena_active()}
 pub fn begin_match(){
     super::shield::begin_arena();
@@ -33,6 +34,7 @@ pub fn begin_match(){
     super::arena_menu::begin();
     for a in INPUT.iter().chain(ENCODED.iter()).chain(HELD.iter()){a.store(0,Ordering::Relaxed);}
     for a in &LAST {a.store(u32::MAX,Ordering::Relaxed);}
+    for a in &DISPLAY_LAST {a.store(u32::MAX,Ordering::Relaxed);}
     for a in &QUEUE {a.store(0,Ordering::Relaxed);}
     COMMITTED.store(u32::MAX,Ordering::Relaxed);RESET_MASK.store(0,Ordering::Relaxed);CLOCK.store(0,Ordering::Relaxed);
     RUNNING.store(true,Ordering::Relaxed);
@@ -57,7 +59,7 @@ unsafe fn marker(b:&mut BattleObjectModuleAccessor)->bool {
 }
 pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,category:i32,flag:i32)->i32 {
     if !active()||!is_fighter(b){return flag;}
-    if category==FIGHTER_PAD_COMMAND_CATEGORY1 {return flag | super::arena_menu::commands(b,category);}
+    if category==FIGHTER_PAD_COMMAND_CATEGORY1 {display_tick(b);return flag | super::arena_menu::commands(b,category);}
     if category!=FIGHTER_PAD_COMMAND_CATEGORY2 {return flag;}
     let entry=WorkModule::get_int(b,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
     if (0..2).contains(&entry)&&super::arena_menu::symbol(b).count_ones()>=2{
@@ -66,6 +68,16 @@ pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,category:i32,flag:i32)-
             *FIGHTER_PAD_CMD_CAT2_FLAG_APPEAL_SMASH);
     }
     flag
+}
+/// The display rows in Arena practice (TAIGA-1-US-181), once per fighter per simulation frame: the hitbox display for
+/// every fighter, and Frame Advantage (this console's player against each CPU) from P1's call. They draw only.
+unsafe fn display_tick(b:&mut BattleObjectModuleAccessor){
+    let entry=WorkModule::get_int(b,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+    if !(0..4).contains(&entry){return;}
+    let sim=crate::arena_probe::sim();
+    if DISPLAY_LAST[entry as usize].swap(sim,Ordering::Relaxed)==sim{return;}
+    crate::hitbox_visualizer::get_command_flag_cat(b);
+    if entry==0 {super::combo::arena_once_per_frame(super::arena_menu::local_player());}
 }
 // Limited position/damage reset. Preserve native clock, score, RNG, articles.
 pub unsafe fn practice_tick(b:&mut BattleObjectModuleAccessor){
@@ -89,6 +101,9 @@ pub unsafe fn practice_tick(b:&mut BattleObjectModuleAccessor){
     if LAST[entry as usize].swap(sim,Ordering::Relaxed)==sim{return;}
     super::arena_menu::tick(b,entry,sim);
     super::arena_native_menu::tick(b,entry as usize);
+    // Save states (TAIGA-1-US-181): both consoles, every fighter, the same frames. Here, with L+R+A's reset, and not in
+    // the command hook: a fighter placed there mid-jump was put back on its old path by the frame's later update.
+    super::save_states::save_states(b);
     if entry<2 {
         let held=marker(b) as u32;
         if HELD[entry as usize].swap(held,Ordering::Relaxed)!=held {
