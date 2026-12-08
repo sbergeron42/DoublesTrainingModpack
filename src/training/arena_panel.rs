@@ -86,3 +86,22 @@ pub unsafe fn update(scene: usize) {
     for i in 0..8 { if LAST[i].swap(now[i], Ordering::Relaxed) != now[i] { changed = true; } }
     if changed { record(159, n as u32, now); }
 }
+
+/// The select's panel layout (css_panel_layout_hook, a select that isn't Training's). Returns the slot count and whether
+/// the mode was switched for the call; logs op 160 (v0 mode, v1 slot count asked, v2 arg2, v3 shown before, v4 shown
+/// after).
+pub unsafe fn layout_before(scene: *mut u8, slot_count: u32, arg2: u32) -> (u32, bool) {
+    let s = scene as usize;
+    let mode = r32(s + 0x16C);
+    let expand = EXPAND.load(Ordering::Relaxed) && mode == 0x13;
+    record(160, expand as u32, [mode as u64, slot_count as u64, arg2 as u64, r32(s + 0x160) as u64, 0, 0, 0, 0]);
+    if !expand { return (slot_count, false); }
+    core::ptr::write_volatile((s + 0x16C) as *mut u32, 0x6);
+    (2, true)
+}
+pub unsafe fn layout_after(scene: *mut u8, switched: bool) {
+    let s = scene as usize;
+    if switched { core::ptr::write_volatile((s + 0x16C) as *mut u32, 0x13); }
+    record(160, 2 + switched as u32, [r32(s + 0x16C) as u64, 0, 0, 0, r32(s + 0x160) as u64, 0, 0, 0]);
+}
+pub fn expanding() -> bool { EXPAND.load(Ordering::Relaxed) }

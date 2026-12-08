@@ -5014,6 +5014,12 @@ pub unsafe fn css_panel_layout_hook(scene: *mut u8, slot_count: u32, arg2: u32) 
             cache_panel_ptrs(scene);
             return;
         }
+        if super::arena_panel::expanding() {
+            let (count, switched) = super::arena_panel::layout_before(scene, slot_count, arg2);
+            call_original!(scene, count, arg2);
+            super::arena_panel::layout_after(scene, switched);
+            return;
+        }
     }
     call_original!(scene, slot_count, arg2)
 }
