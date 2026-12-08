@@ -14,6 +14,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use skyline::nn::ui2d::Pane;
+use crate::common::text_box::SmashTextBox;
 use crate::arena_probe::record;
 
 /// Match-setup slot 0's ui_chara hash40 (+0x38; low 40 bits) and costume (+0x48).
