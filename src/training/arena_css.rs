@@ -68,12 +68,13 @@ pub struct Masked([(usize, u32, u32, u32, u32); 8]);
 
 /// Runs before the game's update of a character select that isn't Training's (css_scene_update_hook). Starts CPU pick
 /// on ZR, and while it runs takes ZR and + out of every controller for this update. `controllers`: the game's
-/// Controller objects (doubles::CONTROLLER_PTRS), 0 where none.
+/// Controller objects (doubles::game_controllers), 0 where none.
 pub unsafe fn before(scene: usize, controllers: [usize; 8]) -> Option<Masked> {
     let own = crate::arena_probe::arena_select_own_cpu();
     if SCENE.swap(scene, Ordering::Relaxed) != scene {
         end(1);
-        record(151, own.map_or(0xff, |c| c as u32), [scene as u64, slot0(), 0, 0, 0, 0, 0, 0]);
+        record(151, own.map_or(0xff, |c| c as u32), [scene as u64, slot0(), controllers.iter().filter(|c| **c != 0).count() as u64,
+            0, 0, 0, 0, 0]);
     }
     let Some(cpu) = own else { end(2); return None };
     use crate::common::input::Controller;

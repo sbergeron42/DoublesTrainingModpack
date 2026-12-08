@@ -927,6 +927,28 @@ pub fn save_controller_for_player_idx(player_idx: i32, controller_addr: usize) {
     }
 }
 
+/// The game's connected Controller objects from its controller table (as setup_native_fim_for_humans reads it), up to
+/// eight, 0 for the rest. Valid on any screen, unlike CONTROLLER_PTRS, which the battle input mapping fills
+/// (TAIGA-1-US-184: the online Arena select never ran it).
+pub(crate) unsafe fn game_controllers() -> [usize; 8] {
+    use skyline::hooks::{getRegionAddress, Region};
+    let table = (getRegionAddress(Region::Text) as usize + *CONTROLLER_TABLE_BSS) as *const usize;
+    let mut out = [0usize; 8];
+    let mut n = 0;
+    for slot in 0..10 {
+        let some = core::ptr::read_volatile(table.add(slot));
+        if some == 0 { continue; }
+        let controller = core::ptr::read_volatile((some + 0x10) as *const usize);
+        if controller == 0 || core::ptr::read_volatile((controller + 0xb8) as *const u8) == 0 || out[..n].contains(&controller) {
+            continue;
+        }
+        out[n] = controller;
+        n += 1;
+        if n == out.len() { break; }
+    }
+    out
+}
+
 /// Returns the saved Controller pointer for a given npad, or 0 if not saved.
 pub fn get_controller_for_npad(npad: i32) -> usize {
     if npad >= 0 && (npad as usize) < CONTROLLER_PTRS.len() {
@@ -4659,8 +4681,7 @@ pub unsafe fn css_scene_update_hook(scene: *mut u8, a1: u64, a2: u64, a3: u64, a
     let training = scene as usize == CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
     // Any other character select (the Arena's): its CPU pick (TAIGA-1-US-184), gated there to modded Team Battle Arenas.
     let arena = if training || !(crate::arena_probe::online() || super::arena_css::active()) { None } else {
-        let controllers = core::array::from_fn(|i| CONTROLLER_PTRS[i].load(Ordering::Relaxed));
-        Some(super::arena_css::before(scene as usize, controllers))
+        Some(super::arena_css::before(scene as usize, game_controllers()))
     };
     let result = call_original!(scene, a1, a2, a3, a4);
     if let Some(masked) = arena { super::arena_css::after(masked); }
