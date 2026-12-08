@@ -245,6 +245,17 @@ pub fn main() {
 }
 
 pub fn arena_active() -> bool { cpu::active() }
+/// This console's own CPU for the Arena character select (TAIGA-1-US-184): Some(0) = CPU 1, Some(1) = CPU 2, only in a
+/// Team Battle Arena where every console runs the mod (handshake agreed) and there are exactly two consoles.
+pub fn arena_select_own_cpu() -> Option<usize> {
+    // The handshake first: the room pointers are read only while a modded peer is connected.
+    let own = handshake::own_cpu_now()?;
+    if unsafe { cpu::room_format() } != Some(cpu::TEAM_BATTLE) { return None; }
+    Some(own)
+}
+/// Online with exactly one other console, both running the mod (handshake agreed): the Arena select's CPU pick may
+/// apply (TAIGA-1-US-184). An atomic load, cheap enough for every draw.
+pub fn online() -> bool { handshake::own_cpu_now().is_some() }
 pub fn training_active() -> bool { training_init::enabled() }
 pub fn practice_round() -> u32 { training_init::round() }
 pub fn record(op:u32,slot:u32,values:[u64;8]) { unsafe { let mut e=event(op,slot,CALL.fetch_add(1,Ordering::Relaxed),0);e.values=values;push(e); } }

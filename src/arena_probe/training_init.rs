@@ -48,6 +48,9 @@ unsafe fn init_rules(config:usize) {
     record(48,0,[format.map_or(u64::MAX,|f|f as u64),valid as u64,peer as u64,0,0,0,0,0]);
     // Practice only when every console in the Arena answered the handshake; otherwise a vanilla match.
     if !valid || format!=Some(super::cpu::TEAM_BATTLE) || !peer {return;}
+    // Both consoles start this practice match from the same CPU rows: the agreed picks, each CPU from its owner
+    // (TAIGA-1-US-184). Not on the fallback, which would drop a player's own pick.
+    if super::handshake::latched_pick_agreed() { crate::training::arena::adopt_cpu_picks(super::handshake::latched_pick()); }
     let r=base()+0x52c51b0;
     if byte(r)!=0x14 {record(49,0,[byte(r) as u64,0,0,0,0,0,0,0]);return;}
     let round=ROUND.fetch_add(1,Ordering::Relaxed)+1;

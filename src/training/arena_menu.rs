@@ -66,6 +66,26 @@ pub fn cpu_picks()->[u8;4]{
  [f1,c1,f2,c2]
 }
 
+/// One CPU's four rows (cpu 0 = CPU 1, 1 = CPU 2) in this console's own menu: fighter number (0 = Same as P1) and costume
+/// 0..7 (TAIGA-1-US-184). Refreshes the TUI app from MENU; not saved to the file here.
+fn put_cpu_rows(m:&mut TrainingModpackMenu,cpu:usize,fighter:u8,costume:u8){
+ let (a,b,c,k)=training_mod_consts::arena_cpu_rows(fighter,costume);
+ if cpu==0{m.arena_cpu1_fighter_a=a;m.arena_cpu1_fighter_b=b;m.arena_cpu1_fighter_c=c;m.arena_cpu1_costume=k;}
+ else{m.arena_cpu2_fighter_a=a;m.arena_cpu2_fighter_b=b;m.arena_cpu2_fighter_c=c;m.arena_cpu2_costume=k;}
+}
+/// The Arena character select's pick for this console's own CPU (TAIGA-1-US-184).
+pub fn set_cpu_pick(cpu:usize,fighter:u8,costume:u8){
+ put_cpu_rows(&mut lock_write(&MENU),cpu,fighter,costume);
+ crate::common::menu::arena_restore_app();
+}
+/// This match's agreed picks (handshake latch) into both CPUs' rows, before the session takes its copy (OWN): both
+/// consoles then start the shared session from the same rows, so the host's session start can't overwrite the guest's
+/// own CPU with the host's copy of it (TAIGA-1-US-184).
+pub fn adopt_cpu_picks(pick:[u8;4]){
+ {let mut m=lock_write(&MENU);put_cpu_rows(&mut m,0,pick[0],pick[1]);put_cpu_rows(&mut m,1,pick[2],pick[3]);}
+ crate::common::menu::arena_restore_app();
+}
+
 /// This console's settings before the session, put back at the end (all but GAMEPLAY).
 #[derive(Clone,Copy)]
 struct Own {menu:TrainingModpackMenu,profiles:[CpuProfile;2]}

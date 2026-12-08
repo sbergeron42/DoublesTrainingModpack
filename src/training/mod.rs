@@ -50,6 +50,7 @@ pub mod input_delay;
 mod input_record;
 mod mash;
 pub(crate) mod arena;
+pub(crate) mod arena_css;
 pub(crate) mod arena_pause;
 pub(crate) mod arena_session;
 mod arena_wire;

@@ -1651,3 +1651,38 @@ pub fn arena_cpu_pick(a: ArenaFighterA, b: ArenaFighterB, c: ArenaFighterC, cost
     };
     (fighter as u8, first_on(&costume.to_byte_vec()).unwrap_or(0) as u8)
 }
+
+/// The inverse of `arena_cpu_pick` (TAIGA-1-US-184): one CPU's four rows for fighter number `fighter` (0 = Same as P1,
+/// else 1 + an index into `ARENA_CPU_FIGHTERS`; out of range counts as 0) and costume 0..7.
+pub fn arena_cpu_rows(fighter: u8, costume: u8) -> (ArenaFighterA, ArenaFighterB, ArenaFighterC, ArenaCostume) {
+    let a_len = ArenaFighterA::ALL_CONSTS.len() - 1;
+    let b_len = ArenaFighterB::ALL_CONSTS.len();
+    let c_len = ArenaFighterC::ALL_CONSTS.len();
+    let f = fighter as usize;
+    let (a, b, c) = if f == 0 || f > a_len + b_len + c_len {
+        (ArenaFighterA::SAME_AS_P1, ArenaFighterB::empty(), ArenaFighterC::empty())
+    } else if f <= a_len {
+        (ArenaFighterA::ALL_CONSTS[f], ArenaFighterB::empty(), ArenaFighterC::empty())
+    } else if f <= a_len + b_len {
+        (ArenaFighterA::empty(), ArenaFighterB::ALL_CONSTS[f - a_len - 1], ArenaFighterC::empty())
+    } else {
+        (ArenaFighterA::empty(), ArenaFighterB::empty(), ArenaFighterC::ALL_CONSTS[f - a_len - b_len - 1])
+    };
+    (a, b, c, ArenaCostume::ALL_CONSTS[(costume & 7) as usize])
+}
+
+#[cfg(test)]
+mod arena_cpu_rows_tests {
+    use super::*;
+    #[test]
+    fn rows_round_trip_every_fighter_and_costume() {
+        for fighter in 0..=ARENA_CPU_FIGHTERS.len() as u8 {
+            for costume in 0..8u8 {
+                let (a, b, c, k) = arena_cpu_rows(fighter, costume);
+                assert_eq!(arena_cpu_pick(a, b, c, k), (fighter, costume));
+            }
+        }
+        let (a, b, c, k) = arena_cpu_rows(200, 9);
+        assert_eq!(arena_cpu_pick(a, b, c, k), (0, 1), "out of range: Same as P1; costume masked to 0..7");
+    }
+}

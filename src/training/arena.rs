@@ -133,3 +133,10 @@ pub fn observe_layout(name:&str){
 
 /// This console's Arena CPU picks from its mod menu (TAIGA-1-US-183), for the handshake hello.
 pub fn cpu_picks()->[u8;4]{super::arena_menu::cpu_picks()}
+
+/// The Arena character select's CPU pick into this console's own CPU rows (TAIGA-1-US-184).
+pub fn set_cpu_pick(cpu:usize,fighter:u8,costume:u8){super::arena_menu::set_cpu_pick(cpu,fighter,costume)}
+/// This match's agreed CPU picks into the menu before the session starts (TAIGA-1-US-184).
+pub fn adopt_cpu_picks(pick:[u8;4]){super::arena_menu::adopt_cpu_picks(pick)}
+/// Save the menu to the settings file.
+pub fn save_menu(){crate::common::menu::arena_save()}

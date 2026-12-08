@@ -2131,7 +2131,7 @@ unsafe fn is_panel_random(player_index: usize) -> bool {
 
 /// Recursively search for a pane with the given name within the subtree rooted at `root`.
 /// Returns a mutable pointer to the first matching pane, or null.
-unsafe fn find_pane_by_name(root: *const Pane, name: &str) -> *mut Pane {
+pub(crate) unsafe fn find_pane_by_name(root: *const Pane, name: &str) -> *mut Pane {
     use skyline::nn::ui2d::PaneNode;
     if root.is_null() {
         return core::ptr::null_mut();
@@ -2181,7 +2181,7 @@ static FLAG_CACHE_SCENE: AtomicUsize = AtomicUsize::new(0);
 static FLAG_CACHE_ROOT: AtomicUsize = AtomicUsize::new(0);
 
 /// The direct child of `parent` with the given name, or null.
-unsafe fn find_child_by_name(parent: *const Pane, name: &str) -> *mut Pane {
+pub(crate) unsafe fn find_child_by_name(parent: *const Pane, name: &str) -> *mut Pane {
     use skyline::nn::ui2d::PaneNode;
     let sentinel = &(*parent).children_list as *const PaneNode as *mut PaneNode;
     let mut current = (*parent).children_list.next;
@@ -2203,7 +2203,7 @@ const TEAM_TITLE: &str = "Team Training";
 static TITLE_ORIGINAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// The text of a UTF-16 text box, or None when it can't be read safely.
-unsafe fn textbox_string(tb: &TextBox) -> Option<String> {
+pub(crate) unsafe fn textbox_string(tb: &TextBox) -> Option<String> {
     if tb.text_buf.is_null() || tb.is_utf8 || tb.text_len > tb.text_buf_len {
         return None;
     }
@@ -4657,7 +4657,13 @@ unsafe fn apply_deferred_p4_none(scene_ptr: *mut u8) {
 #[skyline::hook(offset = OFFSET_CSS_SCENE_UPDATE)]
 pub unsafe fn css_scene_update_hook(scene: *mut u8, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
     let training = scene as usize == CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
+    // Any other character select (the Arena's): its CPU pick (TAIGA-1-US-184), gated there to modded Team Battle Arenas.
+    let arena = if training || !(crate::arena_probe::online() || super::arena_css::active()) { None } else {
+        let controllers = core::array::from_fn(|i| CONTROLLER_PTRS[i].load(Ordering::Relaxed));
+        Some(super::arena_css::before(scene as usize, controllers))
+    };
     let result = call_original!(scene, a1, a2, a3, a4);
+    if let Some(masked) = arena { super::arena_css::after(masked); }
     if training {
         setup_title_banner(scene);
         let shown = core::ptr::read_volatile(scene.add(0x160) as *const u32);
