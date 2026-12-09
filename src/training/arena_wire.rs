@@ -11,7 +11,8 @@ pub const VERSION:u32=3;
 // 17: TAIGA-1-US-183 adds eight Arena CPU fighter rows to the catalogue (row numbers move). #80 took 14, #79 16.
 // 18: Playtest Build 7 (TAIGA-1-US-188): #80 (14), #79 (16) and #84 with #81/#82 (17) merged on Build 6, one past every
 // merged branch, so a console on any one of them never pairs with this build.
-pub const SCHEMA:u16=18;
+// 19: TAIGA-1-US-189 adds row D (the DLC fighters) to each Arena CPU (row numbers move).
+pub const SCHEMA:u16=19;
 // Native UI input is consumed after sampling. Do not use the game's just_down
 // on the next frame: clearing its current buttons can synthesize another edge.
 pub struct MenuButtons { held:u32, ticks:u32 }

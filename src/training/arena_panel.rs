@@ -13,7 +13,8 @@
 //!
 //! The fighter on the CPU panel is this console's own CPU (CPU 1 for the console with the lower mesh index, CPU 2 for
 //! the other, as in #82): it goes into the mod menu's CPU rows (#81's rows) and from there into the handshake hello,
-//! which is how it reaches the other console. Fighters #81 can't insert show "Not for CPUs" in the select's title.
+//! which is how it reaches the other console. Fighters #81 doesn't offer (Pokemon Trainer, the Miis) show "Not for CPUs"
+//! in the select's title. DLC fighters are offered since TAIGA-1-US-189: this grid shows only fighters this console owns.
 //!
 //! The CPU panel is locked against a controller (panel+0x1C0 = 0), and the game's join and toggle on it are refused
 //! (`refuse`): with two slots the online select offers "Add Members" (a second local player), which must never turn the

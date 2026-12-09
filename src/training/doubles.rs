@@ -1474,8 +1474,10 @@ const OFFSET_BTN_RULE_HANDLER: usize = 0x1db1910;
 /// 13.0.5: 0x32626e0 (the function changed; all 40 checked callers call it there).
 static OFFSET_RESOLVE_HASH_TO_KIND: LazyLock<usize> = LazyLock::new(|| by_version(0x3262130, 0x32626e0));
 
-/// Offset of check_char_availability (FUN_7103262710): returns character availability
-/// state: 0=available, 1=locked(base), 2=DLC not purchased, 3=DLC available, 4=unknown.
+/// Offset of check_char_availability (FUN_7103262710). Despite the name it reads ui_chara_db's static `fighter_type`
+/// (TAIGA-1-US-189, checked against ParamLabels and ui_chara_db.prc): 0 normal, 1 both (has an echo: Samus, Peach,
+/// Marth, Roy, Pit, Ryu, Simon), 2 closed (the Mii 'all' entry), 3 opened (an echo), 4 none. Not ownership: that is
+/// dlc_owned.rs.
 /// 13.0.5: 0x3262cc0 (the function changed; all 7 callers call it there).
 static OFFSET_CHECK_CHAR_AVAILABILITY: LazyLock<usize> = LazyLock::new(|| by_version(0x3262710, 0x3262cc0));
 
@@ -2057,6 +2059,11 @@ unsafe fn get_hash_db() -> usize {
     let inner = core::ptr::read_volatile((root + 8) as *const usize);
     if inner == 0 { return 0; }
     core::ptr::read_volatile((inner + 0x168) as *const usize)
+}
+
+/// The game's character hash DB (for dlc_owned, TAIGA-1-US-189); 0 while it isn't up.
+pub(crate) fn hash_db() -> usize {
+    unsafe { get_hash_db() }
 }
 
 /// Check character availability via the game's native state function.

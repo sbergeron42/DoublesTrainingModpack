@@ -281,10 +281,17 @@ pub fn migrate_menu(menu: &mut serde_json::Map<String, serde_json::Value>) -> Ve
     picks
 }
 
-/// Each Arena practice CPU's three fighter rows (TAIGA-1-US-183): one choice among them.
-pub const ARENA_FIGHTER_ROWS: [[&str; 3]; 2] = [
-    ["arena_cpu1_fighter_a", "arena_cpu1_fighter_b", "arena_cpu1_fighter_c"],
-    ["arena_cpu2_fighter_a", "arena_cpu2_fighter_b", "arena_cpu2_fighter_c"],
+/// Whether this console may choose an option (TAIGA-1-US-189): `gate(row id, option title)`, set by the mod (a DLC fighter
+/// only on a console that owns it). None allows everything. A refused choice leaves the row as it was.
+pub static CHOICE_GATE: std::sync::RwLock<Option<fn(&str, &str) -> bool>> = std::sync::RwLock::new(None);
+/// Set while a shared command (Arena practice) is applied: both consoles apply the same command, so the gate is checked
+/// by the console that sends it, never where it's applied.
+pub static GATE_BYPASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Each Arena practice CPU's four fighter rows (TAIGA-1-US-183; row D since TAIGA-1-US-189): one choice among them.
+pub const ARENA_FIGHTER_ROWS: [[&str; 4]; 2] = [
+    ["arena_cpu1_fighter_a", "arena_cpu1_fighter_b", "arena_cpu1_fighter_c", "arena_cpu1_fighter_d"],
+    ["arena_cpu2_fighter_a", "arena_cpu2_fighter_b", "arena_cpu2_fighter_c", "arena_cpu2_fighter_d"],
 ];
 
 /// The Partner tab's Grab & Throw button: its own page of the grab settings (TAIGA-1-US-14). The rows keep their saved keys.
@@ -875,8 +882,27 @@ impl<'a> Serialize for App<'a> {
     }
 }
 
+impl<'a> App<'a> {
+    /// Whether A here would choose an option this console may not choose (`CHOICE_GATE`, TAIGA-1-US-189).
+    pub fn choice_refused(&mut self) -> bool {
+        if self.page != AppPage::TOGGLE {
+            return false;
+        }
+        let Some(gate) = *CHOICE_GATE.read().unwrap() else { return false };
+        let sub = self.selected_submenu();
+        let id = sub.id;
+        match sub.toggles.get_selected() {
+            Some(t) => !gate(id, t.title),
+            None => false,
+        }
+    }
+}
+
 impl<'a> InputControl for App<'a> {
     fn on_a(&mut self) {
+        if !GATE_BYPASS.load(std::sync::atomic::Ordering::Relaxed) && self.choice_refused() {
+            return;
+        }
         if self.page == AppPage::SUBMENU {
             let id = self.selected_submenu().id;
             if self.active_group.is_none() && self.groups.contains_key(id) {

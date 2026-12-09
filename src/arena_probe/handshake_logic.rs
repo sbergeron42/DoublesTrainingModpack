@@ -6,7 +6,8 @@ pub const MAGIC: [u8; 4] = *b"DTMH";
 /// 3: and the mesh index the sender sees for the receiver; each console's own CPU comes from its own picks (TAIGA-1-US-184).
 /// 4: Playtest Build 7 (TAIGA-1-US-188): #79 save states, #80 native rows, #81/#84 CPU picks and panel together; one past
 /// every merged branch (3), so a console on any of them never pairs with this build.
-pub const PROTOCOL: u8 = 4;
+/// 5: TAIGA-1-US-189: CPU picks 71..=82 are the DLC fighters (a build of 4 would read them as Same as P1).
+pub const PROTOCOL: u8 = 5;
 /// A mesh index not known (yet).
 pub const NO_INDEX: u8 = 0xff;
 pub const FRESH_MS: u64 = 1000;

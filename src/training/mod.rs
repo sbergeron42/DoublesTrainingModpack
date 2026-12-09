@@ -51,6 +51,7 @@ mod input_record;
 mod mash;
 pub(crate) mod arena;
 pub(crate) mod arena_panel;
+pub(crate) mod dlc_owned;
 pub(crate) mod arena_pause;
 pub(crate) mod arena_session;
 mod arena_wire;
@@ -989,6 +990,7 @@ unsafe fn dtm_handle_final_input_mapping(
 pub fn training_mods() {
     info!("Applying training mods.");
     shared_menu::install();
+    dlc_owned::install();
 
     unsafe {
         let mut fighter_manager_addr_lock = lock_write(&FIGHTER_MANAGER_ADDR);

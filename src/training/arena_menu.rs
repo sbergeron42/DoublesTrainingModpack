@@ -70,23 +70,23 @@ pub const GAMEPLAY:[&str;23]=["mash_state","follow_up","mash_triggers","falling_
 
 /// The Arena CPU fighter rows (TAIGA-1-US-183): they work in Arena practice and keep their session values after it, like
 /// GAMEPLAY. Root settings (MENU), not profile ones.
-pub const ARENA_PICKS:[&str;8]=["arena_cpu1_fighter_a","arena_cpu1_fighter_b","arena_cpu1_fighter_c","arena_cpu1_costume",
- "arena_cpu2_fighter_a","arena_cpu2_fighter_b","arena_cpu2_fighter_c","arena_cpu2_costume"];
+pub const ARENA_PICKS:[&str;10]=["arena_cpu1_fighter_a","arena_cpu1_fighter_b","arena_cpu1_fighter_c","arena_cpu1_fighter_d",
+ "arena_cpu1_costume","arena_cpu2_fighter_a","arena_cpu2_fighter_b","arena_cpu2_fighter_c","arena_cpu2_fighter_d","arena_cpu2_costume"];
 /// This console's Arena CPU picks from its menu: CPU 1 fighter, costume, CPU 2 fighter, costume (fighter 0 = Same as P1,
 /// else 1 + an index into ARENA_CPU_FIGHTERS). Sent in the handshake's hello; used only when both consoles agree.
 pub fn cpu_picks()->[u8;4]{
  let m=read(&MENU);
- let (f1,c1)=training_mod_consts::arena_cpu_pick(m.arena_cpu1_fighter_a,m.arena_cpu1_fighter_b,m.arena_cpu1_fighter_c,m.arena_cpu1_costume);
- let (f2,c2)=training_mod_consts::arena_cpu_pick(m.arena_cpu2_fighter_a,m.arena_cpu2_fighter_b,m.arena_cpu2_fighter_c,m.arena_cpu2_costume);
+ let (f1,c1)=training_mod_consts::arena_cpu_pick(m.arena_cpu1_fighter_a,m.arena_cpu1_fighter_b,m.arena_cpu1_fighter_c,m.arena_cpu1_fighter_d,m.arena_cpu1_costume);
+ let (f2,c2)=training_mod_consts::arena_cpu_pick(m.arena_cpu2_fighter_a,m.arena_cpu2_fighter_b,m.arena_cpu2_fighter_c,m.arena_cpu2_fighter_d,m.arena_cpu2_costume);
  [f1,c1,f2,c2]
 }
 
 /// One CPU's four rows (cpu 0 = CPU 1, 1 = CPU 2) in this console's own menu: fighter number (0 = Same as P1) and costume
 /// 0..7 (TAIGA-1-US-184). Refreshes the TUI app from MENU; not saved to the file here.
 fn put_cpu_rows(m:&mut TrainingModpackMenu,cpu:usize,fighter:u8,costume:u8){
- let (a,b,c,k)=training_mod_consts::arena_cpu_rows(fighter,costume);
- if cpu==0{m.arena_cpu1_fighter_a=a;m.arena_cpu1_fighter_b=b;m.arena_cpu1_fighter_c=c;m.arena_cpu1_costume=k;}
- else{m.arena_cpu2_fighter_a=a;m.arena_cpu2_fighter_b=b;m.arena_cpu2_fighter_c=c;m.arena_cpu2_costume=k;}
+ let (a,b,c,d,k)=training_mod_consts::arena_cpu_rows(fighter,costume);
+ if cpu==0{m.arena_cpu1_fighter_a=a;m.arena_cpu1_fighter_b=b;m.arena_cpu1_fighter_c=c;m.arena_cpu1_fighter_d=d;m.arena_cpu1_costume=k;}
+ else{m.arena_cpu2_fighter_a=a;m.arena_cpu2_fighter_b=b;m.arena_cpu2_fighter_c=c;m.arena_cpu2_fighter_d=d;m.arena_cpu2_costume=k;}
 }
 /// A pick row of the session's TUI was set by a shared command (the host's start sync or a player's edit). Until then the
 /// session's rows are the reset defaults, and `finish` keeps this console's own picks (TAIGA-1-US-184: a match that ended
@@ -360,7 +360,9 @@ fn apply_menu(app:&mut training_mod_tui::App<'static>,mask:u16)->bool{
   let action=1u16<<bit;if mask&action==0{continue;}
   match action {
    // A hidden row isn't in the menu; this only guards against one ever being selected.
-   menu::A=>{if !(app.page==AppPage::SUBMENU&&hidden_now(app.selected_submenu().id)){app.on_a();}},
+   menu::A=>{if !(app.page==AppPage::SUBMENU&&hidden_now(app.selected_submenu().id)){
+    // The sender checked the choice against its own console (TAIGA-1-US-189): apply it here as sent.
+    training_mod_tui::GATE_BYPASS.store(true,Ordering::Relaxed);app.on_a();training_mod_tui::GATE_BYPASS.store(false,Ordering::Relaxed);}},
    menu::B=>app.on_b(),menu::X=>app.on_x(),menu::TAB_PREV=>app.on_zl(),menu::TAB_NEXT=>app.on_zr(),
    menu::CPU_PREV=>{app.switch_cpu(-1);},menu::CPU_NEXT=>{app.switch_cpu(1);},menu::RESET=>app.on_r(),menu::Y_CLEAR=>app.on_y(),
    menu::LEFT=>app.on_left(),menu::RIGHT=>app.on_right(),menu::UP=>app.on_up(),menu::DOWN=>app.on_down(),
@@ -441,6 +443,8 @@ pub unsafe fn mapping(idx:i32,s:&mut SomeControllerStruct,out:&mut MappedInputs)
   let presses=ButtonBitfield::from_bytes((edges|repeat).to_le_bytes());
   let mut mask=menu_actions(c.style,presses,b,ButtonBitfield::from_bytes(released.to_le_bytes()));
   if edges&15==0&&repeat!=0&&lock_read(&OUTBOX).busy(&lock_read(&SENDER)){mask&=!(menu::LEFT|menu::RIGHT|menu::UP|menu::DOWN);}
+  // A choice this console may not make (a DLC fighter it doesn't own, TAIGA-1-US-189) isn't sent.
+  if mask&menu::A!=0&&lock_write(&QUICK_MENU_APP).choice_refused(){mask&=!menu::A;}
   if mask!=0{assign(&crate::common::menu::MENU_CONTROLLER_STYLE,c.style);let p=menu_packet(mask);let sender=lock_read(&SENDER);
    if lock_write(&OUTBOX).push(&sender,p.cpu,p.field,p.index,p.on){record(123,idx as u32,[mask as u64,0,0,0,0,0,0,0]);}}
  }

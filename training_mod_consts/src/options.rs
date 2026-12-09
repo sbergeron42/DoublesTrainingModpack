@@ -1515,10 +1515,10 @@ impl UpdatePolicy {
 }
 
 // Arena practice CPU fighters (TAIGA-1-US-183, #81). The TUI holds at most 32 options per row, so each CPU's fighter is
-// three rows (A, B, C) in select-screen order; choosing in one clears the other two (training_mod_tui::ARENA_FIGHTER_ROWS).
+// four rows (A, B, C, D) in select-screen order; choosing in one clears the others (training_mod_tui::ARENA_FIGHTER_ROWS).
 // Row A's first option, Same as P1, is the old behavior. Offered: the base roster (Mario to Incineroar) except Pokemon
-// Trainer (three fighters in one slot). Not offered: the Miis (each needs a Mii's own data), and the DLC fighters
-// (Piranha Plant on), which a console without them can't load.
+// Trainer (three fighters in one slot), and since TAIGA-1-US-189 the DLC fighters (row D, Piranha Plant to Sora): every
+// console loads them, only selecting one needs owning it. Not offered: the Miis (each needs a Mii's own data).
 byteflags! {
     pub struct ArenaFighterA {
         pub SAME_AS_P1 = "Same as P1",
@@ -1608,6 +1608,25 @@ byteflags! {
 }
 impl_submenutrait!(ArenaFighterC);
 
+// Row D (TAIGA-1-US-189): the DLC fighters, in select-screen order. A new key per CPU, so saved settings keep their rows.
+byteflags! {
+    pub struct ArenaFighterD {
+        pub PACKUN = "Piranha Plant",
+        pub JACK = "Joker",
+        pub BRAVE = "Hero",
+        pub BUDDY = "Banjo & Kazooie",
+        pub DOLLY = "Terry",
+        pub MASTER = "Byleth",
+        pub TANTAN = "Min Min",
+        pub PICKEL = "Steve",
+        pub EDGE = "Sephiroth",
+        pub EFLAME = "Pyra/Mythra",
+        pub DEMON = "Kazuya",
+        pub TRAIL = "Sora",
+    }
+}
+impl_submenutrait!(ArenaFighterD);
+
 byteflags! {
     pub struct ArenaCostume {
         pub C1 = "1",
@@ -1622,8 +1641,8 @@ byteflags! {
 }
 impl_submenutrait!(ArenaCostume);
 
-/// The `ui_chara_*` name of every offered fighter: rows A (after Same as P1), B and C, in order.
-pub const ARENA_CPU_FIGHTERS: [&str; 70] = [
+/// The `ui_chara_*` name of every offered fighter: rows A (after Same as P1), B, C and D, in order.
+pub const ARENA_CPU_FIGHTERS: [&str; 82] = [
     "mario", "donkey", "link", "samus", "samusd", "yoshi", "kirby", "fox", "pikachu", "luigi", "ness", "captain",
     "purin", "peach", "daisy", "koopa", "ice_climber", "sheik", "zelda", "mariod", "pichu", "falco", "marth",
     "lucina", "younglink", "ganon", "mewtwo", "roy", "chrom", "gamewatch", "metaknight", "pit", "pitb", "szerosuit",
@@ -1632,43 +1651,56 @@ pub const ARENA_CPU_FIGHTERS: [&str; 70] = [
     "rockman", "wiifit", "rosetta", "littlemac", "gekkouga", "palutena", "pacman", "reflet", "shulk", "koopajr",
     "duckhunt", "ryu", "ken", "cloud", "kamui", "bayonetta", "inkling", "ridley", "simon", "richter", "krool",
     "shizue", "gaogaen",
+    "packun", "jack", "brave", "buddy", "dolly", "master", "tantan", "pickel", "edge", "eflame", "demon", "trail",
 ];
 
 fn first_on(bytes: &[u8]) -> Option<usize> {
     bytes.iter().position(|b| *b != 0)
 }
 
-/// One CPU's pick from its three fighter rows and costume row: (fighter number + 1, costume 0..7). Fighter 0 means
+/// One CPU's pick from its four fighter rows and costume row: (fighter number + 1, costume 0..7). Fighter 0 means
 /// Same as P1 (also when no row has a choice). The number indexes `ARENA_CPU_FIGHTERS` after subtracting 1.
-pub fn arena_cpu_pick(a: ArenaFighterA, b: ArenaFighterB, c: ArenaFighterC, costume: ArenaCostume) -> (u8, u8) {
+pub fn arena_cpu_pick(a: ArenaFighterA, b: ArenaFighterB, c: ArenaFighterC, d: ArenaFighterD, costume: ArenaCostume) -> (u8, u8) {
     let a_len = ArenaFighterA::ALL_NAMES.len() - 1;
     let b_len = ArenaFighterB::ALL_NAMES.len();
-    let fighter = match (first_on(&a.to_byte_vec()), first_on(&b.to_byte_vec()), first_on(&c.to_byte_vec())) {
-        (Some(i), _, _) => i,
-        (None, Some(i), _) => a_len + 1 + i,
-        (None, None, Some(i)) => a_len + b_len + 1 + i,
+    let c_len = ArenaFighterC::ALL_NAMES.len();
+    let fighter = match (first_on(&a.to_byte_vec()), first_on(&b.to_byte_vec()), first_on(&c.to_byte_vec()), first_on(&d.to_byte_vec())) {
+        (Some(i), _, _, _) => i,
+        (None, Some(i), _, _) => a_len + 1 + i,
+        (None, None, Some(i), _) => a_len + b_len + 1 + i,
+        (None, None, None, Some(i)) => a_len + b_len + c_len + 1 + i,
         _ => 0,
     };
     (fighter as u8, first_on(&costume.to_byte_vec()).unwrap_or(0) as u8)
 }
 
-/// The inverse of `arena_cpu_pick` (TAIGA-1-US-184): one CPU's four rows for fighter number `fighter` (0 = Same as P1,
+/// The inverse of `arena_cpu_pick` (TAIGA-1-US-184): one CPU's five rows for fighter number `fighter` (0 = Same as P1,
 /// else 1 + an index into `ARENA_CPU_FIGHTERS`; out of range counts as 0) and costume 0..7.
-pub fn arena_cpu_rows(fighter: u8, costume: u8) -> (ArenaFighterA, ArenaFighterB, ArenaFighterC, ArenaCostume) {
+pub fn arena_cpu_rows(fighter: u8, costume: u8) -> (ArenaFighterA, ArenaFighterB, ArenaFighterC, ArenaFighterD, ArenaCostume) {
     let a_len = ArenaFighterA::ALL_CONSTS.len() - 1;
     let b_len = ArenaFighterB::ALL_CONSTS.len();
     let c_len = ArenaFighterC::ALL_CONSTS.len();
+    let d_len = ArenaFighterD::ALL_CONSTS.len();
     let f = fighter as usize;
-    let (a, b, c) = if f == 0 || f > a_len + b_len + c_len {
-        (ArenaFighterA::SAME_AS_P1, ArenaFighterB::empty(), ArenaFighterC::empty())
+    let none = (ArenaFighterA::empty(), ArenaFighterB::empty(), ArenaFighterC::empty(), ArenaFighterD::empty());
+    let (a, b, c, d) = if f == 0 || f > a_len + b_len + c_len + d_len {
+        (ArenaFighterA::SAME_AS_P1, none.1, none.2, none.3)
     } else if f <= a_len {
-        (ArenaFighterA::ALL_CONSTS[f], ArenaFighterB::empty(), ArenaFighterC::empty())
+        (ArenaFighterA::ALL_CONSTS[f], none.1, none.2, none.3)
     } else if f <= a_len + b_len {
-        (ArenaFighterA::empty(), ArenaFighterB::ALL_CONSTS[f - a_len - 1], ArenaFighterC::empty())
+        (none.0, ArenaFighterB::ALL_CONSTS[f - a_len - 1], none.2, none.3)
+    } else if f <= a_len + b_len + c_len {
+        (none.0, none.1, ArenaFighterC::ALL_CONSTS[f - a_len - b_len - 1], none.3)
     } else {
-        (ArenaFighterA::empty(), ArenaFighterB::empty(), ArenaFighterC::ALL_CONSTS[f - a_len - b_len - 1])
+        (none.0, none.1, none.2, ArenaFighterD::ALL_CONSTS[f - a_len - b_len - c_len - 1])
     };
-    (a, b, c, ArenaCostume::ALL_CONSTS[(costume & 7) as usize])
+    (a, b, c, d, ArenaCostume::ALL_CONSTS[(costume & 7) as usize])
+}
+
+/// Whether fighter number `fighter` is a DLC fighter (row D, TAIGA-1-US-189).
+pub fn arena_cpu_is_dlc(fighter: u8) -> bool {
+    let base = ArenaFighterA::ALL_CONSTS.len() - 1 + ArenaFighterB::ALL_CONSTS.len() + ArenaFighterC::ALL_CONSTS.len();
+    (fighter as usize) > base && (fighter as usize) <= ARENA_CPU_FIGHTERS.len()
 }
 
 #[cfg(test)]
@@ -1678,11 +1710,21 @@ mod arena_cpu_rows_tests {
     fn rows_round_trip_every_fighter_and_costume() {
         for fighter in 0..=ARENA_CPU_FIGHTERS.len() as u8 {
             for costume in 0..8u8 {
-                let (a, b, c, k) = arena_cpu_rows(fighter, costume);
-                assert_eq!(arena_cpu_pick(a, b, c, k), (fighter, costume));
+                let (a, b, c, d, k) = arena_cpu_rows(fighter, costume);
+                assert_eq!(arena_cpu_pick(a, b, c, d, k), (fighter, costume));
             }
         }
-        let (a, b, c, k) = arena_cpu_rows(200, 9);
-        assert_eq!(arena_cpu_pick(a, b, c, k), (0, 1), "out of range: Same as P1; costume masked to 0..7");
+        let (a, b, c, d, k) = arena_cpu_rows(200, 9);
+        assert_eq!(arena_cpu_pick(a, b, c, d, k), (0, 1), "out of range: Same as P1; costume masked to 0..7");
+    }
+    #[test]
+    fn rows_name_the_list_in_order() {
+        let names: Vec<&str> = ArenaFighterA::ALL_NAMES[1..].iter().chain(ArenaFighterB::ALL_NAMES.iter())
+            .chain(ArenaFighterC::ALL_NAMES.iter()).chain(ArenaFighterD::ALL_NAMES.iter()).copied().collect();
+        assert_eq!(names.len(), ARENA_CPU_FIGHTERS.len());
+        assert_eq!(names[70], "Piranha Plant");
+        assert_eq!(ARENA_CPU_FIGHTERS[70], "packun");
+        assert_eq!(ARENA_CPU_FIGHTERS[81], "trail");
+        assert!(!arena_cpu_is_dlc(70) && arena_cpu_is_dlc(71) && arena_cpu_is_dlc(82) && !arena_cpu_is_dlc(83));
     }
 }
