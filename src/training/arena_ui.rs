@@ -60,6 +60,9 @@ const COUNTDOWN_PANES: [&str; 10] =
 /// archive, so operation 121 never ran) and, by the handoff's account, a draw-time hide of the same name.
 /// GO's flash panes in the start layout (`info_center`), siblings of `go` (TAIGA-1-US-198).
 const GO_FLASH_PANES: [&str; 3] = ["wind", "eff_lightning_00", "eff_lightning_01"];
+/// Anchors of GO's particle effects (white lines shooting out over the stage). The anchors are invisible in the file and their
+/// effects play anyway, so they are silenced through alpha, as `ui::damage` does for the death effects' `set_fxui_*` anchors.
+const GO_EFFECT_ANCHORS: [&str; 3] = ["set_fxui_go", "set_fxui_go_line_hori", "set_fxui_go_line_cen"];
 
 pub fn is_countdown_layout(name: &str) -> bool {
     name == "info_center" || name.starts_with("info_center+")
@@ -85,6 +88,13 @@ pub unsafe fn hide_countdown(root: &Pane, layout_name: &str) {
         for name in GO_FLASH_PANES {
             if let Some(p) = find(root, name) {
                 p.set_visible(false);
+                hidden += 1;
+            }
+        }
+        for name in GO_EFFECT_ANCHORS {
+            if let Some(p) = find(root, name) {
+                p.alpha = 0;
+                p.global_alpha = 0;
                 hidden += 1;
             }
         }
