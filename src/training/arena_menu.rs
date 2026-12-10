@@ -606,7 +606,7 @@ pub unsafe fn aerial_kind(b:&mut BattleObjectModuleAccessor,original:i32)->i32 {
 /// The text panel's lines (info_melee), used when Training's own layout isn't there: status only; the TUI itself is
 /// drawn in Training's layout (`arena_ui::draw_native`).
 pub fn lines()->Vec<String>{
- if exiting(){return vec![String::from("Exiting Training..."),String::from("Returning both players to the Arena")];}
+ if exiting(){return Vec::new();} // No overlay on Quit (TAIGA-1-US-193).
  let mut lines=Vec::new();
  if paused()&&!is_open(){lines.push(String::from("Training Menu | + Close | Hold + Mod Menu"));}
  let sender=lock_read(&SENDER);
@@ -624,7 +624,13 @@ pub fn native_values()->[u16;8]{read(&SESSION).native}
 /// The view to show. A TUI closed from inside (B on its last page, a Menu command both consoles apply) leaves the
 /// agreed view at 256; that reads as the native menu's first row, or the native menu's shared navigation stays off
 /// for the rest of the match (TAIGA-1-US-182).
-pub fn display_view()->u16{let v=VIEW_DRAFT.load(Ordering::Relaxed);let v=if v==u32::MAX{read(&SESSION).view}else{v as u16};if v==256&&!is_open(){0}else{v}}
+pub fn display_view()->u16{let v=VIEW_DRAFT.load(Ordering::Relaxed);let v=if v==u32::MAX{read(&SESSION).view}else{v as u16};if v==256&&!is_open(){super::arena_native_menu::closed_view()}else{v}}
+/// B on the native menu's main page (TAIGA-1-US-193): resume, as + does; both consoles close the menu on the agreed frame.
+pub fn native_close(){
+ let state=read(&SESSION);if !state.ready()||state.exiting||!state.paused{return;}
+ let sender=lock_write(&SENDER);let mut queue=lock_write(&OUTBOX);
+ if queue.push(&sender,0,Field::Control,0,false){record(74,LOCAL.load(Ordering::Relaxed) as u32,[0,1,0,0,0,0,0,0]);}
+}
 pub fn native_exit()->bool{
  let state=read(&SESSION);if state.exiting{return true;}if !state.ready(){return false;}
  let sender=lock_read(&SENDER);lock_write(&OUTBOX).push(&sender,0,Field::Control,1,true)

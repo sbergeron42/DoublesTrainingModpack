@@ -158,7 +158,7 @@ pub unsafe fn draw(root:&Pane){
  if P4_HIDDEN.load(Ordering::Relaxed)!=parked{if let Some(p4)=find(root,"p4"){p4.set_visible(!parked);P4_HIDDEN.store(parked,Ordering::Relaxed);}}
  if let Some(panel)=find(root,"ArenaTui"){
   // The TUI itself is Build 5's, drawn in Training's layout (draw_native); this panel only says what the other side is doing.
-  let visible=super::arena_menu::exiting()||(!NATIVE.load(Ordering::Relaxed)&&super::arena_menu::paused());
+  let visible=!super::arena_menu::exiting()&&!NATIVE.load(Ordering::Relaxed)&&super::arena_menu::paused();
   panel.set_visible(visible);if !visible{return;}
   let lines=super::arena_menu::lines();
   let paint=lines.iter().fold(name_hash(""),|h,l|h.rotate_left(7)^name_hash(l));
@@ -170,6 +170,8 @@ pub unsafe fn draw(root:&Pane){
 // has it open and while it fades out after closing. Its buttons are driven in arena_menu::mapping, never by the offline
 // input path (which doesn't run in Arena).
 pub unsafe fn draw_native(root:&Pane){
+ // Items is greyed online (TAIGA-1-US-193, the user: not working online yet); arena_native_menu ignores A on it.
+ if let Some(items)=find(root,"set_main_items"){for name in ["wnd_bg_00","set_txt_title","pic_00"]{if let Some(p)=find(items,name){p.alpha=90;}}}
  let Some(panel)=find(root,"TrModMenu") else{return;};
  NATIVE.store(true,Ordering::Relaxed);
  for name in ["TrModDisplay","TrModDisp0","TrModInputLog"]{if let Some(p)=find(root,name){p.set_visible(false);}}

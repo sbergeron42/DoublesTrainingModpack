@@ -52,7 +52,10 @@ unsafe fn w(a:usize)->u32{core::ptr::read_volatile(a as *const u32)}
 unsafe fn b(a:usize)->u8{core::ptr::read_volatile(a as *const u8)}
 unsafe fn put(a:usize,v:u8){core::ptr::write_volatile(a as *mut u8,v)}
 unsafe fn putw(a:usize,v:u32){core::ptr::write_volatile(a as *mut u32,v)}
-pub fn begin(){forget_stock_panes();LABELLED.store(u64::MAX,Ordering::Relaxed);
+/// The native menu's last view when it closed (TAIGA-1-US-193): main page row 0 at a match's start.
+static CLOSED_VIEW:AtomicU32=AtomicU32::new(0);
+pub fn closed_view()->u16{CLOSED_VIEW.load(Ordering::Relaxed) as u16}
+pub fn begin(){forget_stock_panes();LABELLED.store(u64::MAX,Ordering::Relaxed);CLOSED_VIEW.store(0,Ordering::Relaxed);
  *training_mod_sync::lock_write(&INPUT)=super::arena_wire::MenuButtons::new();
  INPUT_CONTROLLER.store(0,Ordering::Relaxed);INPUT_MASK.store(0,Ordering::Relaxed);
  INPUT_FRAME.store(0,Ordering::Relaxed);INPUT_LAST.store(u32::MAX,Ordering::Relaxed);
@@ -135,14 +138,17 @@ pub unsafe fn input(c:&mut crate::common::input::Controller){
    // Items and Other Settings sit side by side: Left/Right between them is a shared move too (TAIGA-1-US-182).
    let next=if row==5{6}else{5};super::arena_menu::submit_view(next);shared_view(next);consumed=true;
   }else if down.a(){
-   let target=if row==13{super::arena_menu::native_exit();None}else if page==0&&row==5{Some(64)}else if page==0&&row==6{Some(39)}else{None};
+   // Items (row 5) is greyed online (TAIGA-1-US-193): A does nothing there.
+   let target=if row==13{super::arena_menu::native_exit();None}else if page==0&&row==6{Some(39)}else{None};
    if let Some(v)=target{super::arena_menu::submit_view(v);shared_view(v);}consumed=true;
   }else if down.b()&&page==1{super::arena_menu::submit_view(6);shared_view(6);consumed=true;}
+  // B on the main page closes the menu for both players, as offline Training's B does (TAIGA-1-US-193).
+  else if down.b()&&page==0{super::arena_menu::native_close();consumed=true;}
  }
  // Keep native processing from seeing held navigation/confirmation on frames
  // between our edges as well. Left/right value edits on main pages stay native.
  let side=view<64&&(view>>5)&1==0&&(view&31==5||view&31==6);
- let owned=if view==64{15|32|64|256|512}else{5|32|if (view>>5)&1==1{64}else{0}|if side{2|8}else{0}};
+ let owned=if view==64{15|32|64|256|512}else{5|32|64|if side{2|8}else{0}};
  let _=consumed;
  // Mapping can run more than once per frame. Leave the source intact so each
  // invocation sees the same held buttons; mask only during the native UI call.
@@ -227,7 +233,10 @@ unsafe fn arena_native_update(component:usize){
   let view=super::arena_menu::display_view();shared_view(if view&256==0{view}else{0});
   put(state+0x229,1);put(state+0x22d,0);put(state+0x22e,0);put(state+0x22a,0);putw(state+0x210,0);putw(state+0x214,PAD.load(Ordering::Relaxed));
  }
- if !open&&old {NAV.store(0,Ordering::Relaxed);put(state+0x22a,1);}
+ if !open&&old {NAV.store(0,Ordering::Relaxed);put(state+0x22a,1);
+  // Reopen here after the shared TUI (whose closed view reads 256) (TAIGA-1-US-193).
+  let v=super::arena_menu::display_view();if v<64{CLOSED_VIEW.store(v as u32,Ordering::Relaxed);}
+ }
  let controller=INPUT_CONTROLLER.load(Ordering::Relaxed) as *mut crate::common::input::Controller;
  let saved=if open&&!controller.is_null(){
   let c=&mut *controller;let saved=(c.current_buttons,c.just_down,c.autorepeat_keys);let mask=!INPUT_MASK.load(Ordering::Relaxed);
@@ -408,15 +417,22 @@ pub unsafe fn draw_training(){
  // Also every 30 frames, in case the native menu rewrote one of these labels itself.
  let refresh=(crate::arena_probe::sim()/30) as u64;
  let key=(menu as u64)<<20^(row as u64)<<12^(pending as u64)<<11^(refresh&0x7ff);
- if LABELLED.swap(key,Ordering::Relaxed)==key{return;}
- let help=if pending{"Sending shared edit..."}else{match row{0=>"No. of CPUs: shared. 1 takes CPU 2 out of play on both consoles.",1=>"CPU damage: shared.",2=>"CPU fixed damage: shared.",3=>"Trajectory Guide: offline only. Training's launch-path recorder doesn't run in Arena.",4=>"Shared CPU behavior (Control unavailable). Hold +: mash options.",5=>"Items: L/R category, D-pad select, A create, B back. Native limits apply.",12=>"Shared P1 damage (first human).",13=>"Quit Training for both players and return to the Arena.",6=>"Other Settings: shared rows; Speed and Combo are offline only.",
-  7=>"Speed: offline only. Online, both consoles run the match at one fixed speed.",
-  8=>"Combo: offline only. Training's hit counter doesn't run in Arena.",
-  9=>"Invincibility display: shared. Shows the parts that are invincible.",
-  10=>"CPU Shuffling: shared.",11=>"Stale Moves: shared.",_=>""}};
+ // While the menu is open the game rewrites its row help and value texts on its own schedule; writing ours only now
+ // and then left the two alternating on screen (TAIGA-1-US-193, the user: "trying to display 2 things at once"). So
+ // while it is open, ours are written every frame, and only where they differ from the game's.
+ let open=OPEN.load(Ordering::Relaxed);
+ if LABELLED.swap(key,Ordering::Relaxed)==key&&!open{return;}
+ let help=if pending{Some("Sending shared edit...")}else{match row{
+  0=>Some("No. of CPUs (shared): 1 takes CPU 2 out of play on both consoles."),
+  3=>Some("Trajectory Guide: offline only. Training's launch-path recorder doesn't run in Arena."),
+  5=>Some("Items: not available online yet."),
+  7=>Some("Speed: offline only. Online, both consoles run the match at one fixed speed."),
+  8=>Some("Combo: offline only. Training's hit counter doesn't run in Arena."),
+  13=>Some("Quit Training for both players and return to the Arena."),
+  _=>None}};
  // Text references have their pane handle at +8; numeric references above
  // already name that handle. Do not mistake the reference vtable for a pane.
- label(menu,0x350,help);
+ if let Some(help)=help{label(menu,0x350,help);}
  // Rows 3 (Trajectory Guide), 7 (Speed) and 8 (Combo): offline only. Rows 9-11 show their shared values.
  for offset in [0x498,0x4a8,0x538,0x548,0x588,0x598]{label(menu,offset+8,"Offline only");}
  // Training's combo accumulator is not part of the Arena controller.
