@@ -39,6 +39,8 @@ static SHUFFLE:[AtomicU32;4]=[EMPTY;4];
 /// No. of CPUs (TAIGA-1-US-182): with 1, CPU 2 (entry 3) is parked: in the game's STANDBY status (hidden, out of play,
 /// as a Pokemon Trainer's benched Pokemon), its AI, mash and menu adapters skipped. Applied on its first simulation
 /// callback after the agreed value changes, the same frame on both consoles; 2 brings it back at its reset position.
+/// CPU 2's position (x, y) and facing when parked, as f32 bits.
+static PARK_POS:[AtomicU32;3]=[AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0)];
 static PARKED:[AtomicBool;4]=[AtomicBool::new(false),AtomicBool::new(false),AtomicBool::new(false),AtomicBool::new(false)];
 pub fn parked(entry:usize)->bool{entry<4&&PARKED[entry].load(Ordering::Relaxed)}
 static DAMAGE_REV:[AtomicU32;4]=[EMPTY;4];
@@ -316,17 +318,21 @@ pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
   if PARKED[3].load(Ordering::Relaxed)!=want {
    KineticModule::clear_speed_all(boma);
    if want {
+    // Remember where it was, to bring it back there (TAIGA-1-US-193): a fixed return spot could land it on a player.
+    PARK_POS[0].store(PostureModule::pos_x(boma).to_bits(),Ordering::Relaxed);PARK_POS[1].store(PostureModule::pos_y(boma).to_bits(),Ordering::Relaxed);
+    PARK_POS[2].store(PostureModule::lr(boma).to_bits(),Ordering::Relaxed);
     StatusModule::change_status_request(boma,*FIGHTER_STATUS_KIND_STANDBY,false);
     VisibilityModule::set_whole(boma,false);
    }else{
-    let pos=smash::phx::Vector3f{x:30.0,y:12.0,z:0.0};
-    PostureModule::set_pos(boma,&pos);PostureModule::set_lr(boma,-1.0);
+    let at=|i:usize|f32::from_bits(PARK_POS[i].load(Ordering::Relaxed));
+    let pos=smash::phx::Vector3f{x:at(0),y:at(1)+0.5,z:0.0};
+    PostureModule::set_pos(boma,&pos);PostureModule::set_lr(boma,if at(2)<0.0{-1.0}else{1.0});
     VisibilityModule::set_whole(boma,true);
     StatusModule::change_status_request(boma,*FIGHTER_STATUS_KIND_FALL,false);
     BEHAVIOR[3].store(u32::MAX,Ordering::Relaxed);FIXED[3].store(u32::MAX,Ordering::Relaxed);DAMAGE_REV[3].store(u32::MAX,Ordering::Relaxed);
    }
    PARKED[3].store(want,Ordering::Relaxed);
-   crate::arena_probe::record(128,3,[want as u64,crate::arena_probe::sim() as u64,StatusModule::status_kind(boma) as u64,
+   crate::arena_probe::record(173,3,[want as u64,crate::arena_probe::sim() as u64,StatusModule::status_kind(boma) as u64,
     PostureModule::pos_x(boma).to_bits() as u64,PostureModule::pos_y(boma).to_bits() as u64,0,0,0]);
   }
   if want {
@@ -385,7 +391,7 @@ unsafe fn globals(){
  if b(mgr+0xef)!=glow{put(mgr+0xef,glow);}
  let g=p(base()+0x5335e90);if g!=0{let a=p(g+8);if a!=0{let c=p(a+0x1190);if c!=0{let d=p(c+0x28);if d!=0&&b(d+0x2c)!=glow{put(d+0x2c,glow);}}}}
  let both=(stale as u32)|(glow as u32)<<8;
- if GLOBALS.swap(both,Ordering::Relaxed)!=both{crate::arena_probe::record(129,0,[stale as u64,glow as u64,crate::arena_probe::sim() as u64,0,0,0,0,0]);}
+ if GLOBALS.swap(both,Ordering::Relaxed)!=both{crate::arena_probe::record(174,0,[stale as u64,glow as u64,crate::arena_probe::sim() as u64,0,0,0,0,0]);}
 }
 unsafe fn set_damage(boma:&mut BattleObjectModuleAccessor,entry:usize,value:f32){DamageModule::set_damage_lock(boma,false);DamageModule::heal(boma,-DamageModule::damage(boma,0),0);DamageModule::add_damage(boma,value,0);if entry>=2{DamageModule::set_damage_lock(boma,VALUE[1].load(Ordering::Relaxed)!=0);}}
 pub unsafe fn reset_damage(boma:&mut BattleObjectModuleAccessor,entry:usize){let value=if entry>=2{VALUE[0].load(Ordering::Relaxed)}else if entry==0{VALUE[3].load(Ordering::Relaxed)}else{0};set_damage(boma,entry,value as f32);}
