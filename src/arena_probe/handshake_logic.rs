@@ -7,17 +7,24 @@ pub const MAGIC: [u8; 4] = *b"DTMH";
 /// 4: Playtest Build 7 (TAIGA-1-US-188): #79 save states, #80 native rows, #81/#84 CPU picks and panel together; one past
 /// every merged branch (3), so a console on any of them never pairs with this build.
 /// 5: TAIGA-1-US-189: CPU picks 71..=82 are the DLC fighters (a build of 4 would read them as Same as P1).
-pub const PROTOCOL: u8 = 5;
+/// 6: TAIGA-1-US-198: the hello also carries the two start-row digests, and a second packet (`START_MAGIC`) carries the
+/// start rows: the session's start settings go over this channel before the match, not through the fighter inputs.
+pub const PROTOCOL: u8 = 6;
+/// The start-rows packet (TAIGA-1-US-198).
+pub const START_MAGIC: [u8; 4] = *b"DTMS";
 /// A mesh index not known (yet).
 pub const NO_INDEX: u8 = 0xff;
 pub const FRESH_MS: u64 = 1000;
 pub const STABLE_MS: u64 = 1000;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Peer {
     pub id: i64, pub last_rx: u64, pub peer_heard: bool, pub since: u64, pub pick: [u8; 4], pub pick_since: u64,
     /// The peer's mesh index as our manager reports it, and ours as the peer's reports it (its hello). NO_INDEX unknown.
     pub index: u8, pub my_index: u8,
+    /// TAIGA-1-US-198: the digest of the peer's own start rows, the digest of the start rows it holds from us, and when
+    /// either last changed.
+    pub own_digest: u32, pub held_digest: u32, pub digest_since: u64,
 }
 
 /// Which CPU is this console's own (TAIGA-1-US-184): the console with the lower mesh index picks CPU 1, the other CPU 2.
@@ -59,9 +66,67 @@ pub fn agreed_pick(own: [u8; 4], own_since: u64, peers: &[Peer], agreed: bool, n
     Some(if mine == 0 { [own[0], own[1], p.pick[2], p.pick[3]] } else { [p.pick[0], p.pick[1], own[2], own[3]] })
 }
 
-/// A hello: magic, protocol, whether we hear the station, our four pick bytes, the station's mesh index as we see it.
-pub fn packet(hearing: bool, pick: [u8; 4], your_index: u8) -> [u8; 11] {
-    [MAGIC[0], MAGIC[1], MAGIC[2], MAGIC[3], PROTOCOL, hearing as u8, pick[0], pick[1], pick[2], pick[3], your_index]
+/// A hello: magic, protocol, whether we hear the station, our four pick bytes, the station's mesh index as we see it,
+/// the digest of our own start rows and the digest of the start rows we hold from the station (TAIGA-1-US-198).
+pub fn packet(hearing: bool, pick: [u8; 4], your_index: u8, own_digest: u32, held_digest: u32) -> [u8; 19] {
+    let (o, h) = (own_digest.to_le_bytes(), held_digest.to_le_bytes());
+    [MAGIC[0], MAGIC[1], MAGIC[2], MAGIC[3], PROTOCOL, hearing as u8, pick[0], pick[1], pick[2], pick[3], your_index,
+        o[0], o[1], o[2], o[3], h[0], h[1], h[2], h[3]]
+}
+
+/// One start row: the session catalogue's row number, the toggle (or slider byte) and the value, as `send_start`
+/// would send it in a Row command.
+pub type StartRow = (u16, u8, u8);
+
+/// The digest of a list of start rows (FNV-1a over the bytes, never 0: 0 means "none").
+pub fn rows_digest(rows: &[StartRow]) -> u32 {
+    let mut h = 2166136261u32;
+    for b in (rows.len() as u32).to_le_bytes().iter().copied()
+        .chain(rows.iter().flat_map(|(r, t, v)| { let r = r.to_le_bytes(); [r[0], r[1], *t, *v] })) {
+        h = (h ^ b as u32).wrapping_mul(16777619);
+    }
+    if h == 0 { 1 } else { h }
+}
+
+/// The start-rows packet: magic, protocol, digest, count (u16), then four bytes per row. None when it wouldn't fit `max`.
+pub fn start_packet(rows: &[StartRow], max: usize) -> Option<Vec<u8>> {
+    let len = 11 + rows.len() * 4;
+    if len > max || rows.len() > u16::MAX as usize { return None; }
+    let mut out = Vec::with_capacity(len);
+    out.extend_from_slice(&START_MAGIC);
+    out.push(PROTOCOL);
+    out.extend_from_slice(&rows_digest(rows).to_le_bytes());
+    out.extend_from_slice(&(rows.len() as u16).to_le_bytes());
+    for (r, t, v) in rows { out.extend_from_slice(&r.to_le_bytes()); out.push(*t); out.push(*v); }
+    Some(out)
+}
+
+/// A start-rows packet's digest and rows; None unless it is one, whole, and its digest matches.
+pub fn parse_start(packet: &[u8]) -> Option<(u32, Vec<StartRow>)> {
+    if packet.len() < 11 || packet[..4] != START_MAGIC || packet[4] != PROTOCOL { return None; }
+    let digest = u32::from_le_bytes([packet[5], packet[6], packet[7], packet[8]]);
+    let n = u16::from_le_bytes([packet[9], packet[10]]) as usize;
+    if packet.len() != 11 + n * 4 { return None; }
+    let rows: Vec<StartRow> = packet[11..].chunks(4).map(|c| (u16::from_le_bytes([c[0], c[1]]), c[2], c[3])).collect();
+    if rows_digest(&rows) != digest { return None; }
+    Some((digest, rows))
+}
+
+/// Whether this match's session start settings come from the handshake (TAIGA-1-US-198), and from whom.
+/// The console owning CPU 1 (`own_cpu` Some(0), the host: the one that sends `send_start` otherwise) is the starter.
+/// - Starter: its own rows, once the other console has echoed them (held digest == own digest) for STABLE_MS. Then it
+///   skips `send_start`, so its player isn't held while the rows go through the inputs.
+/// - The other console: the rows it holds, when they are the starter's current ones (held == the starter's own digest).
+///   If the starter doesn't skip after all, its commands only set the same values again.
+/// Some(true) = use own rows, Some(false) = use the held rows, None = the old path (Row commands in the match).
+pub fn start_source(peers: &[Peer], agreed: bool, own_digest: u32, held_digest: u32, now: u64) -> Option<bool> {
+    let (Some(cpu), [p]) = (own_cpu(peers), peers) else { return None };
+    if !agreed || now.saturating_sub(p.last_rx) > FRESH_MS { return None; }
+    if cpu == 0 {
+        (own_digest != 0 && p.held_digest == own_digest && now.saturating_sub(p.digest_since) >= STABLE_MS).then_some(true)
+    } else {
+        (held_digest != 0 && held_digest == p.own_digest).then_some(false)
+    }
 }
 
 /// Every connected station agreed: modded, in the mesh, heard within FRESH_MS, hearing us, for STABLE_MS.
@@ -83,12 +148,14 @@ pub fn evaluate(peers: &[Peer], stations: &[(i64, bool, bool)], now: u64) -> (bo
     (n > 0 && agreed == n, n.min(255) | modded.min(255) << 8 | mesh.min(255) << 16 | agreed.min(255) << 24)
 }
 
-/// Heard, the sender's picks, and our mesh index as the sender sees it.
-pub fn parse(packet: &[u8]) -> Option<(bool, [u8; 4], u8)> {
-    if packet.len() < 11 || packet[..4] != MAGIC || packet[4] != PROTOCOL {
+/// A hello's fields: heard, the sender's picks, our mesh index as the sender sees it, the sender's own start-rows
+/// digest, and the digest of the start rows it holds from us.
+pub fn parse(packet: &[u8]) -> Option<(bool, [u8; 4], u8, u32, u32)> {
+    if packet.len() < 19 || packet[..4] != MAGIC || packet[4] != PROTOCOL {
         return None;
     }
-    Some((packet[5] != 0, [packet[6], packet[7], packet[8], packet[9]], packet[10]))
+    let u = |i: usize| u32::from_le_bytes([packet[i], packet[i + 1], packet[i + 2], packet[i + 3]]);
+    Some((packet[5] != 0, [packet[6], packet[7], packet[8], packet[9]], packet[10], u(11), u(15)))
 }
 
 #[cfg(test)]
@@ -97,7 +164,7 @@ mod tests {
     #[test]
     fn needs_every_station_both_ways_for_a_second() {
         let s = [(7i64, true, true)];
-        let p = |heard, since, last_rx| [Peer { id: 7, last_rx, peer_heard: heard, since, pick: [0; 4], pick_since: 0, index: 1, my_index: 0 }];
+        let p = |heard, since, last_rx| [Peer { id: 7, last_rx, peer_heard: heard, since, pick: [0; 4], pick_since: 0, index: 1, my_index: 0, ..Default::default() }];
         assert!(evaluate(&p(true, 0, 5000), &s, 5000).0);
         assert!(!evaluate(&p(false, 0, 5000), &s, 5000).0, "peer has not heard us");
         assert!(!evaluate(&p(true, 4500, 5000), &s, 5000).0, "not stable for a second");
@@ -111,15 +178,16 @@ mod tests {
     }
     #[test]
     fn parses_only_our_packets() {
-        assert_eq!(parse(&packet(true, [3, 1, 70, 7], 1)), Some((true, [3, 1, 70, 7], 1)));
-        assert_eq!(parse(&packet(false, [0; 4], NO_INDEX)), Some((false, [0; 4], NO_INDEX)));
+        assert_eq!(parse(&packet(true, [3, 1, 70, 7], 1, 9, 8)), Some((true, [3, 1, 70, 7], 1, 9, 8)));
+        assert_eq!(parse(&packet(false, [0; 4], NO_INDEX, 0, 0)), Some((false, [0; 4], NO_INDEX, 0, 0)));
         assert_eq!(parse(b"DTMH\x02\x01\0\0\0\0"), None, "protocol 2 (#81) never pairs");
-        assert_eq!(parse(b"DTMH\x03\x01\0\0\0\0"), None, "too short for the index");
-        assert_eq!(parse(b"XXXX\x03\x01\0\0\0\0\0"), None);
+        assert_eq!(parse(b"DTMH\x05\x01\0\0\0\0\0"), None, "protocol 5 (#87) never pairs");
+        assert_eq!(parse(&packet(true, [0; 4], 1, 9, 8)[..18]), None, "too short for the digests");
+        assert_eq!(parse(b"XXXX\x06\x01\0\0\0\0\0\0\0\0\0\0\0\0\0"), None);
         assert_eq!(parse(b"DTM"), None);
     }
     fn peer(pick: [u8; 4], pick_since: u64, last_rx: u64, index: u8, my_index: u8) -> [Peer; 1] {
-        [Peer { id: 7, last_rx, peer_heard: true, since: 0, pick, pick_since, index, my_index }]
+        [Peer { id: 7, last_rx, peer_heard: true, since: 0, pick, pick_since, index, my_index, ..Default::default() }]
     }
     #[test]
     fn each_console_owns_one_cpu_by_mesh_index() {
@@ -167,5 +235,36 @@ mod tests {
         assert_eq!(agreed_pick(own, 0, &p(0, 5000), false, 5000), None, "handshake not agreed");
         assert_eq!(agreed_pick(own, 0, &peer([0, 0, 7, 1], 0, 5000, NO_INDEX, 0), true, 5000), None, "ownership unknown");
         assert_eq!(agreed_pick(own, 0, &[], true, 5000), None, "no peer");
+    }
+    #[test]
+    fn start_rows_round_trip_and_reject_damage() {
+        let rows: Vec<StartRow> = vec![(3, 0, 1), (200, 5, 7), (17, 2, 0)];
+        let p = start_packet(&rows, 1400).unwrap();
+        assert_eq!(parse_start(&p), Some((rows_digest(&rows), rows.clone())));
+        assert_eq!(parse_start(&start_packet(&[], 64).unwrap()), Some((rows_digest(&[]), vec![])), "no rows is a list too");
+        assert_ne!(rows_digest(&[]), 0);
+        assert_ne!(rows_digest(&rows), rows_digest(&rows[..2]));
+        let mut bad = p.clone(); bad[12] ^= 1;
+        assert_eq!(parse_start(&bad), None, "digest mismatch");
+        assert_eq!(parse_start(&p[..p.len() - 1]), None, "cut short");
+        assert_eq!(start_packet(&rows, 22), None, "too big for the channel");
+        assert_eq!(parse_start(&packet(true, [0; 4], 1, 0, 0)), None, "a hello isn't a start packet");
+    }
+    #[test]
+    fn start_rows_from_the_cpu1_owner_once_echoed() {
+        let peer = |index, my_index, own_digest, held_digest, digest_since| [Peer { id: 7, last_rx: 5000, peer_heard: true,
+            index, my_index, own_digest, held_digest, digest_since, ..Default::default() }];
+        // We are index 0 (the starter): our rows once the guest has held them for a second.
+        assert_eq!(start_source(&peer(1, 0, 0, 44, 3000), true, 44, 0, 5000), Some(true));
+        assert_eq!(start_source(&peer(1, 0, 0, 44, 4500), true, 44, 0, 5000), None, "echoed just now");
+        assert_eq!(start_source(&peer(1, 0, 0, 43, 3000), true, 44, 0, 5000), None, "the guest holds older rows");
+        assert_eq!(start_source(&peer(1, 0, 0, 0, 3000), true, 0, 0, 5000), None, "no rows of our own yet");
+        // We are index 1: the rows we hold, when they are the starter's current ones.
+        assert_eq!(start_source(&peer(0, 1, 44, 0, 4900), true, 0, 44, 5000), Some(false));
+        assert_eq!(start_source(&peer(0, 1, 45, 0, 4900), true, 0, 44, 5000), None, "the starter's rows changed");
+        assert_eq!(start_source(&peer(0, 1, 44, 0, 0), true, 0, 0, 5000), None, "none held");
+        assert_eq!(start_source(&peer(0, 1, 44, 0, 0), false, 0, 44, 5000), None, "handshake not agreed");
+        assert_eq!(start_source(&peer(NO_INDEX, 1, 44, 0, 0), true, 0, 44, 5000), None, "roles unknown");
+        assert_eq!(start_source(&[], true, 44, 44, 5000), None);
     }
 }

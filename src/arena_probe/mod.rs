@@ -16,7 +16,7 @@ use skyline::hooks::{getRegionAddress, InlineCtx, Region};
 const CAPACITY: usize = 4096;
 const DIRECTORY: &str = "sd:/ultimate/arena-training-probe";
 mod cpu;
-mod handshake;
+pub(crate) mod handshake;
 pub mod ko_count;
 mod training_init;
 const SIGNATURES: [(usize, [u8; 16]); 3] = [

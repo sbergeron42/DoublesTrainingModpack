@@ -6,13 +6,15 @@ static ROUND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0
 /// init_rules once the Team Battle gate passes, cleared by the next init_rules and at the battle's end.
 static QUICK_START: AtomicBool = AtomicBool::new(false);
 static QUICK_START_LOGGED: AtomicBool = AtomicBool::new(false);
-const HEADS: [(usize,[u8;16]);5] = [
+const HEADS: [(usize,[u8;16]);6] = [
     (0x1785b90,[0xff,0x83,0x02,0xd1,0xfc,0x6f,0x04,0xa9,0xfa,0x67,0x05,0xa9,0xf8,0x5f,0x06,0xa9]),
     (0x1513970,[0xff,0x43,0x01,0xd1,0xf7,0x0b,0x00,0xf9,0xf6,0x57,0x02,0xa9,0xf4,0x4f,0x03,0xa9]),
     (0x1555eb0,[0xff,0x43,0x01,0xd1,0xf8,0x5f,0x01,0xa9,0xf6,0x57,0x02,0xa9,0xf4,0x4f,0x03,0xa9]),
     (0x1518820,[0xf7,0x0f,0x1c,0xf8,0xf6,0x57,0x01,0xa9,0xf4,0x4f,0x02,0xa9,0xfd,0x7b,0x03,0xa9]),
     // The entrance state's update (StateAppearanceProduction, TAIGA-1-US-169).
     (0x14f7230,[0xff,0x03,0x02,0xd1,0xfc,0x6f,0x02,0xa9,0xfa,0x67,0x03,0xa9,0xf8,0x5f,0x04,0xa9]),
+    // The announcer's start calls (load_vc_narration_audiofiles, TAIGA-1-US-198). The same in 13.0.4 and 13.0.5.
+    (0x156bb00,[0xff,0x43,0x01,0xd1,0xf7,0x0b,0x00,0xf9,0xf6,0x57,0x02,0xa9,0xf4,0x4f,0x03,0xa9]),
 ];
 pub fn signatures_match()->bool {
     crate::training::arena_session::supported() && HEADS.iter().all(|(o,b)|(0..16).all(|i|unsafe {byte(base()+o+i)==b[i]}))
@@ -68,6 +70,7 @@ unsafe fn init_rules(config:usize) {
     // same on both consoles.
     put8(r+0x13,1);
     QUICK_START.store(true,Ordering::Relaxed);
+    NARRATION_LOGGED.store(false,Ordering::Relaxed);
     QUICK_START_LOGGED.store(false,Ordering::Relaxed);
     record(47,round,[round as u64,byte(r) as u64,byte(r+2) as u64,word(r+0x48) as u64,word(r+0x4c) as u64,byte(r+0x13) as u64,0,0]);
     snapshot(41);
@@ -94,6 +97,26 @@ unsafe fn appearance_update(x0:u64,x1:u64,x2:u64,x3:u64)->u32 {
     if !QUICK_START_LOGGED.swap(true,Ordering::Relaxed) {record(125,0,[2,sim() as u64,0,0,0,0,0,0]);}
     2
 }
+static NARRATION_LOGGED: AtomicBool = AtomicBool::new(false);
+/// The announcer's start calls (load_vc_narration_audiofiles, 0x710156bb00 in 13.0.4 and 13.0.5): it resets the narrator's
+/// state, then queues READY and GO (with their delays) unless the match is Training (mode 0x11 with +6 clear), where it
+/// stops there. In Arena practice it stops there too (TAIGA-1-US-198: the user still heard the GO the quick start had
+/// taken off the screen): the same field writes as its early exit, and nothing queued. Operation 199 records the first
+/// one of a match with the sim frame.
+#[skyline::hook(offset=0x156bb00)]
+unsafe fn narration_start(n:*mut u8) {
+    if !QUICK_START.load(Ordering::Relaxed) {return original!()(n);}
+    if !NARRATION_LOGGED.swap(true,Ordering::Relaxed) {record(199,0,[1,sim() as u64,0,0,0,0,0,0]);}
+    core::ptr::write_unaligned(n.add(8) as *mut u16,1);
+    core::ptr::write_unaligned(n.add(0x18) as *mut u64,0x1_0000_0001);
+    let w28=core::ptr::read_unaligned(n.add(0x28) as *const u32);
+    core::ptr::write_unaligned(n.add(0x20) as *mut u32,0);
+    core::ptr::write_unaligned(n.add(0x24) as *mut u32,w28);
+    *n.add(0xa)=0;
+    *n.add(0x2c)=0;
+    core::ptr::write_unaligned(n.add(0x2f) as *mut u16,0);
+    core::ptr::write_unaligned(n.add(0x50) as *mut u64,0);
+}
 #[skyline::hook(offset=0x1518820,inline)]
 unsafe fn end_battle(ctx:&mut InlineCtx) {
     QUICK_START.store(false,Ordering::Relaxed);
@@ -103,4 +126,4 @@ unsafe fn end_battle(ctx:&mut InlineCtx) {
         record(44,0,[if p==0 {u64::MAX}else{byte(p) as u64},0,0,0,0,0,0,0]);
     }
 }
-pub fn install(){skyline::install_hooks!(init_rules,make_controller,training_constructor,end_battle,appearance_update);}
+pub fn install(){skyline::install_hooks!(init_rules,make_controller,training_constructor,end_battle,appearance_update,narration_start);}

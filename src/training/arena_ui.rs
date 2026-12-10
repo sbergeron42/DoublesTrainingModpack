@@ -58,6 +58,9 @@ const COUNTDOWN_PANES: [&str; 10] =
 ///
 /// The pilot's two attempts both looked for `info_center` exactly: the archive patch for `blyt/info_center.bflyt` (never in the
 /// archive, so operation 121 never ran) and, by the handoff's account, a draw-time hide of the same name.
+/// GO's flash panes in the start layout (`info_center`), siblings of `go` (TAIGA-1-US-198).
+const GO_FLASH_PANES: [&str; 3] = ["wind", "eff_lightning_00", "eff_lightning_01"];
+
 pub fn is_countdown_layout(name: &str) -> bool {
     name == "info_center" || name.starts_with("info_center+")
 }
@@ -73,6 +76,17 @@ pub unsafe fn hide_countdown(root: &Pane, layout_name: &str) {
         if let Some(p) = find(root, name) {
             p.set_visible(false);
             hidden += 1;
+        }
+    }
+    // TAIGA-1-US-198: GO's flash still showed (a diagonal light streak and sparks about 3.5 s in): its `wind` and
+    // `eff_lightning_00`/`_01` panes sit beside `go`, not under it. Hidden for the start only (the same window as the
+    // stadium screen's), in a quick-start match.
+    if crate::arena_probe::quick_start() && crate::arena_probe::sim() < STAGE_SCREEN_QUIET_SIMS {
+        for name in GO_FLASH_PANES {
+            if let Some(p) = find(root, name) {
+                p.set_visible(false);
+                hidden += 1;
+            }
         }
     }
     if !COUNTDOWN_SEEN.swap(true, Ordering::Relaxed) {

@@ -280,6 +280,27 @@ pub fn begin(){
  for i in 0..2 {LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);MISSING_PLAYER[i].store(false,Ordering::Relaxed);}
  let hash=settings_hash(&lock_read(&QUICK_MENU_APP));
  record(122,0,[n as u64,hash as u64,0,0,0,0,0,0]);
+ // TAIGA-1-US-198: both consoles start the session from the CPU 1 owner's start rows the handshake brought, here,
+ // before any gameplay frame, so no Row command has to go through P1's inputs in the match.
+ if let Some(rows)=crate::arena_probe::handshake::latched_start(){
+  let catalogue=read_clone(&CATALOGUE);let mut picks=false;
+  let hash={let mut app=lock_write(&QUICK_MENU_APP);
+   for &(row,t,v) in &rows{if let Some(e)=catalogue.get(row as usize){set_value(&mut app,e,t as usize,v);picks|=ARENA_PICKS.contains(&e.id);}}
+   // The agreed CPU picks over the starter's (as `adopt_cpu_picks` put them into both consoles' saved rows).
+   if crate::arena_probe::handshake::latched_pick_agreed(){
+    let pick=crate::arena_probe::handshake::latched_pick();
+    for cpu in 0..2{
+     let (fa,fb,fc,fd,k)=training_mod_consts::arena_cpu_rows(pick[cpu*2],pick[cpu*2+1]);
+     let vals=[serde_json::to_value(fa),serde_json::to_value(fb),serde_json::to_value(fc),serde_json::to_value(fd),serde_json::to_value(k)];
+     for (&id,v) in ARENA_PICKS[cpu*5..cpu*5+5].iter().zip(vals){if let Ok(v)=v{let mut o=serde_json::Map::new();o.insert(id.to_string(),v);app.update_one_from_json(&serde_json::Value::Object(o).to_string(),id);}}
+    }
+    picks=true;
+   }
+   sync_display(&app);settings_hash(&app)};
+  if picks{PICKS_SET.store(true,Ordering::Relaxed);}
+  START_SENT.store(true,Ordering::Relaxed);
+  record(198,4,[rows.len() as u64,hash as u64,picks as u64,0,0,0,0,0]);
+ }
 }
 /// After Arena: keep the session's GAMEPLAY values, put back this console's own everything else, and save once.
 pub fn finish(){
@@ -401,19 +422,40 @@ fn close_shared(){
  assign(&QUICK_MENU_ACTIVE,false);assign(&MENU_RECEIVED_INPUT,true);
 }
 /// P1's console sends its saved settings that differ from the session's (Build 5's defaults), once both are ready.
+/// Since TAIGA-1-US-198 only when the handshake didn't bring them (`begin` applies `latched_start` then): these
+/// commands travel in the fighter inputs and held P1's player for about 6 s.
 fn send_start(){
  if START_SENT.swap(true,Ordering::Relaxed){return;}
  let Some(own)=read(&OWN) else{return;};
- let mine=[serde_json::to_value(own.menu).unwrap_or_default(),serde_json::to_value(own.profiles[0]).unwrap_or_default(),serde_json::to_value(own.profiles[1]).unwrap_or_default()];
- let catalogue=read_clone(&CATALOGUE);let mut cmds=Vec::new();
- {let app=lock_read(&QUICK_MENU_APP);
-  for (row,e) in catalogue.iter().enumerate(){
-   let want=json_values(&mine[e.target as usize],e.id);let have=values_of(&app,e);
-   for (t,v) in row_commands(e,&want,&have){cmds.push(row_packet(row,t,v));}
-  }}
+ let cmds:Vec<_>=start_rows(&own.menu,&own.profiles).into_iter().map(|(row,t,v)|row_packet(row as usize,t as usize,v)).collect();
  let sender=lock_read(&SENDER);let mut queue=lock_write(&OUTBOX);
  for p in &cmds{queue.push(&sender,p.cpu,p.field,p.index,p.on);}
  record(122,1,[cmds.len() as u64,0,0,0,0,0,0,0]);
+}
+/// The start rows (TAIGA-1-US-198): what `send_start` sends for these saved settings, as (row, toggle, value). Computed
+/// against a private session TUI (Build 5's defaults, the catalogue of the full menu, then the hidden rows taken out:
+/// they have no session values, so they're never sent), and the default profiles, as `begin` leaves the session.
+pub fn start_rows(menu:&TrainingModpackMenu,profiles:&[CpuProfile;2])->Vec<(u16,u8,u8)>{
+ let mut app=crate::common::menu::arena_default_app(ARENA_ASSIGN);
+ let catalogue=build_catalogue(&app);
+ crate::common::menu::hide_rows_in(&mut app,hidden);
+ let root=serde_json::to_value(&app).unwrap_or_default();let base=serde_json::to_value(CpuProfile::default()).unwrap_or_default();
+ let mine=[serde_json::to_value(*menu).unwrap_or_default(),serde_json::to_value(profiles[0]).unwrap_or_default(),serde_json::to_value(profiles[1]).unwrap_or_default()];
+ let mut out=Vec::new();
+ for (row,e) in catalogue.iter().enumerate(){
+  let want=json_values(&mine[e.target as usize],e.id);let have=json_values(if e.target==0{&root}else{&base},e.id);
+  for (t,v) in row_commands(e,&want,&have){out.push((row as u16,t as u8,v));}
+ }
+ out
+}
+/// Whether an Arena session holds this console's settings (between `begin` and `finish`): MENU and PROFILES are the
+/// session's then, not the saved ones.
+pub fn in_session()->bool{read(&OWN).is_some()}
+/// This console's saved settings outside a session, and a key that changes with them.
+pub fn saved_settings()->(String,TrainingModpackMenu,[CpuProfile;2]){
+ let menu=read(&MENU);let p=read(&PROFILES);let profiles=[p[0],p[1]];
+ let key=format!("{}|{}|{}",serde_json::to_string(&menu).unwrap_or_default(),serde_json::to_string(&profiles[0]).unwrap_or_default(),serde_json::to_string(&profiles[1]).unwrap_or_default());
+ (key,menu,profiles)
 }
 pub unsafe fn mapping(idx:i32,s:&mut SomeControllerStruct,out:&mut MappedInputs)->bool {
  if !super::arena::active()||!(0..2).contains(&idx){return false;}
