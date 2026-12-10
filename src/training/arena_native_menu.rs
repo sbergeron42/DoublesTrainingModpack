@@ -70,7 +70,10 @@ pub fn begin(){forget_stock_panes();LABELLED.store(u64::MAX,Ordering::Relaxed);C
 pub fn phase_reset(){for i in 0..4{BEHAVIOR[i].store(u32::MAX,Ordering::Relaxed);FIXED[i].store(u32::MAX,Ordering::Relaxed);SHUFFLE[i].store(u32::MAX,Ordering::Relaxed);}}
 pub fn pad(id:u32){PAD.store(id,Ordering::Relaxed);}
 pub fn input_epoch()->u32{INPUT_FRAME.load(Ordering::Relaxed)}
-pub fn agreed(row:u8,value:u16){if let Some(i)=native_slot(row){VALUE[i].store(value as u32,Ordering::Relaxed);REV[i].fetch_add(1,Ordering::Relaxed);}}
+/// An agreed value that equals this console's draft settles the draft, whoever sent it: otherwise a draft whose value
+/// was agreed through an earlier packet is re-submitted forever (nothing left to send, so never acknowledged) and the
+/// help line stays on "Sending shared edit..." (TAIGA-1-US-193).
+pub fn agreed(row:u8,value:u16){if let Some(i)=native_slot(row){VALUE[i].store(value as u32,Ordering::Relaxed);REV[i].fetch_add(1,Ordering::Relaxed);super::arena_wire::ack_native_draft(&DRAFT[i],value);}}
 pub fn acknowledged(row:u8,value:u16){if let Some(i)=native_slot(row){super::arena_wire::ack_native_draft(&DRAFT[i],value);}}
 pub fn item_view(category:u8,index:u16){ITEM_VIEW.store((category as u32)<<16|index as u32,Ordering::Relaxed);shared_view(64);}
 // Native Training asks its item creation planner whether each icon is available.
