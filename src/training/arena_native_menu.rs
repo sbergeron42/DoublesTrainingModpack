@@ -30,7 +30,7 @@ pub fn navigation(){NAV.store(20,Ordering::Relaxed);NAV_LAST.store(u32::MAX,Orde
 pub fn shared_view(v:u16){NAV.store(0,Ordering::Relaxed);VIEW.store(v as u32,Ordering::Relaxed);}
 // Shared rows by slot (ROWS): CPU damage, fixed damage, CPU behavior, P1 damage, No. of CPUs, Invincibility display,
 // CPU Shuffling, Stale Moves (TAIGA-1-US-182). Start values: arena_wire::NATIVE_DEFAULTS.
-const SLOTS:usize=10;
+const SLOTS:usize=12;
 static DRAFT:[AtomicU32;SLOTS]=[EMPTY;SLOTS];
 const ZERO:AtomicU32=AtomicU32::new(0);
 static VALUE:[AtomicU32;SLOTS]=[ZERO;SLOTS];
@@ -47,7 +47,15 @@ static DAMAGE_REV:[AtomicU32;4]=[EMPTY;4];
 static BEHAVIOR:[AtomicU32;4]=[EMPTY;4];
 static FIXED:[AtomicU32;4]=[EMPTY;4];
 static STATUS:[AtomicU32;4]=[EMPTY;4];
-const ROWS:[u8;SLOTS]=[1,2,4,12,0,9,10,11,7,8];
+const ROWS:[u8;SLOTS]=[1,2,4,12,0,9,10,11,7,8,14,15];
+/// Player Damage % (TAIGA-1-US-194), as offline Team Training's: the main page's damage row edits one player at a
+/// time, L/R picks who (P1-P4 = entries 0-3). Each entry's value is its own shared row: P1 12 (also Other Settings'
+/// P1 Damage %), P2 14, CPU 1 (P3) 1, CPU 2 (P4) 15. Which player this console's row shows is local.
+const DAMAGE_SLOT:[usize;4]=[3,10,0,11];
+const DAMAGE_ROW:[u8;4]=[12,14,1,15];
+static EDIT:AtomicU32=AtomicU32::new(0);
+static BOMA:[AtomicUsize;4]=[AtomicUsize::new(0),AtomicUsize::new(0),AtomicUsize::new(0),AtomicUsize::new(0)];
+pub fn edit_entry()->u32{EDIT.load(Ordering::Relaxed)}
 fn base()->usize{unsafe{getRegionAddress(Region::Text) as usize}}
 unsafe fn p(a:usize)->usize{core::ptr::read_volatile(a as *const usize)}
 unsafe fn w(a:usize)->u32{core::ptr::read_volatile(a as *const u32)}
@@ -57,7 +65,7 @@ unsafe fn putw(a:usize,v:u32){core::ptr::write_volatile(a as *mut u32,v)}
 /// The native menu's last view when it closed (TAIGA-1-US-193): main page row 0 at a match's start.
 static CLOSED_VIEW:AtomicU32=AtomicU32::new(0);
 pub fn closed_view()->u16{CLOSED_VIEW.load(Ordering::Relaxed) as u16}
-pub fn begin(){forget_stock_panes();LABELLED.store(u64::MAX,Ordering::Relaxed);CLOSED_VIEW.store(0,Ordering::Relaxed);
+pub fn begin(){forget_stock_panes();LABELLED.store(u64::MAX,Ordering::Relaxed);CLOSED_VIEW.store(0,Ordering::Relaxed);EDIT.store(0,Ordering::Relaxed);for b in &BOMA{b.store(0,Ordering::Relaxed);}
  *training_mod_sync::lock_write(&INPUT)=super::arena_wire::MenuButtons::new();
  INPUT_CONTROLLER.store(0,Ordering::Relaxed);INPUT_MASK.store(0,Ordering::Relaxed);
  INPUT_FRAME.store(0,Ordering::Relaxed);INPUT_LAST.store(u32::MAX,Ordering::Relaxed);
@@ -140,6 +148,11 @@ pub unsafe fn input(c:&mut crate::common::input::Controller){
    let rows:&[u16]=if page==0{&[0,1,2,3,4,5,6,13]}else{&[7,8,9,10,11,12,13]};
    let i=rows.iter().position(|r|*r==row).unwrap_or(0);let next=rows[(i+if down.dpad_down()||repeat&4!=0{1}else{rows.len()-1})%rows.len()]|(page<<5);
    super::arena_menu::submit_view(next);shared_view(next);consumed=true;
+  }else if page==0&&row==1&&(down.l()||down.r()){
+   // Player Damage % (TAIGA-1-US-194): L/R picks the player this console's row edits; CPU 2 is skipped while parked.
+   let mut e=EDIT.load(Ordering::Relaxed);
+   for _ in 0..4{e=(e+if down.r(){1}else{3})%4;if !(e==3&&parked(3)){break;}}
+   EDIT.store(e,Ordering::Relaxed);LABELLED.store(u64::MAX,Ordering::Relaxed);consumed=true;
   }else if page==0&&(row==5||row==6)&&(down.dpad_left()||down.dpad_right()){
    // Items and Other Settings sit side by side: Left/Right between them is a shared move too (TAIGA-1-US-182).
    let next=if row==5{6}else{5};super::arena_menu::submit_view(next);shared_view(next);consumed=true;
@@ -154,7 +167,8 @@ pub unsafe fn input(c:&mut crate::common::input::Controller){
  // Keep native processing from seeing held navigation/confirmation on frames
  // between our edges as well. Left/right value edits on main pages stay native.
  let side=view<64&&(view>>5)&1==0&&(view&31==5||view&31==6);
- let owned=if view==64{15|32|64|256|512}else{5|32|64|if side{2|8}else{0}};
+ let damage_row=view<64&&(view>>5)&1==0&&view&31==1;
+ let owned=if view==64{15|32|64|256|512}else{5|32|64|if side{2|8}else{0}|if damage_row{256|512}else{0}};
  let _=consumed;
  // Mapping can run more than once per frame. Leave the source intact so each
  // invocation sees the same held buttons; mask only during the native UI call.
@@ -209,16 +223,24 @@ pub unsafe fn arena_native_set(holder:usize,row:*const u32,value:*const u32,orig
  let r=*row;let mut v=(*value as i32).max(0).min(999) as u16;
  // Speed (TAIGA-1-US-195): Right from x1 goes to 2/3, Left from 2/3 back to x1, past the offline-only 1 Frame.
  if r==7{let cur=field(p(holder+8),7);if v==2{v=if cur>=3{1}else{3};}else if v>5{v=5;}}
- if r<=12&&native_valid(r as u8,v)&&super::arena_menu::paused()&&!super::arena_menu::is_open()&&!super::arena_menu::exiting(){
+ let target=if r==1{DAMAGE_ROW[EDIT.load(Ordering::Relaxed) as usize&3]}else{r as u8};
+ if r<=12&&native_valid(target,v)&&super::arena_menu::paused()&&!super::arena_menu::is_open()&&!super::arena_menu::exiting(){
   // Native UI also calls this setter each frame to refresh its current row.
   // Only a change from the displayed value represents a new local intent.
   if super::arena_wire::native_intent_changed(r as u8,field(p(holder+8),r as u8),v){
-   DRAFT[native_slot(r as u8).unwrap()].store(v as u32,Ordering::Relaxed);
-   crate::arena_probe::record(87,0,[r as u64,v as u64,0,0,0,0,0,0]);
+   DRAFT[native_slot(target).unwrap()].store(v as u32,Ordering::Relaxed);
+   crate::arena_probe::record(87,0,[target as u64,v as u64,0,0,0,0,0,0]);
   }
   original(holder,row,&(v as u32));
  }
  // Other rows stay unchanged: their gameplay adapters are not implemented.
+}
+/// The damage row's number for a player nobody has set this match: their damage now, as offline (TAIGA-1-US-10).
+unsafe fn player_shown(slot:usize,value:u32)->u32{
+ if REV[slot].load(Ordering::Relaxed)!=0||DRAFT[slot].load(Ordering::Relaxed)!=u32::MAX{return value;}
+ let e=DAMAGE_SLOT.iter().position(|s|*s==slot).unwrap_or(0);let b=BOMA[e].load(Ordering::Relaxed);
+ if b==0{return value;}let d=DamageModule::damage(&mut *(b as *mut BattleObjectModuleAccessor),0);
+ if d.is_finite(){(d as i32).clamp(0,999) as u32}else{value}
 }
 unsafe fn display_value(menu:usize,row:u8,value:u32){
  if field(menu,row)==value{return;}
@@ -304,8 +326,12 @@ unsafe fn arena_native_update(component:usize){
  for i in 0..SLOTS {
   let draft=DRAFT[i].load(Ordering::Relaxed);
   if draft!=u32::MAX {super::arena_menu::native_submit(ROWS[i],draft as u16);}
-  let preview=DRAFT[i].load(Ordering::Relaxed);display_value(menu,ROWS[i],if preview==u32::MAX{values[i] as u32}else{preview});
+  let preview=DRAFT[i].load(Ordering::Relaxed);
+  // Rows 14/15 have no menu field; row 1 shows the edited player (below).
+  match ROWS[i]{1|14|15=>{},r=>display_value(menu,r,if preview==u32::MAX{values[i] as u32}else{preview})}
  }
+ {let s=DAMAGE_SLOT[EDIT.load(Ordering::Relaxed) as usize&3];let pv=DRAFT[s].load(Ordering::Relaxed);
+  display_value(menu,1,player_shown(s,if pv==u32::MAX{values[s] as u32}else{pv}));}
  let stamp=w(state+0x200)|(b(state+0x22d) as u32)<<8|(b(state+0x22e) as u32)<<9|(b(state+0x22f) as u32)<<10|(w(menu+0x7f0)<<16);
  if LAST.swap(stamp,Ordering::Relaxed)!=stamp{crate::arena_probe::record(85,0,[stamp as u64,w(menu+0xb40) as u64,w(menu+0xb44) as u64,w(menu+0xb4c) as u64,w(menu+0xb54) as u64,w(menu+0xb64) as u64,PAD.load(Ordering::Relaxed) as u64,b(menu+0xb48) as u64]);}
 }
@@ -314,6 +340,7 @@ unsafe fn arena_native_update(component:usize){
 pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
  if entry>=4||crate::arena_probe::sim()<crate::arena_probe::practice_start_sim(){return;}
  if entry<2{HUMAN[entry].store(boma as *mut _ as usize,Ordering::Relaxed);}
+ BOMA[entry].store(boma as *mut _ as usize,Ordering::Relaxed);
  if entry==0{globals();}
  combo(boma,entry);
  // No. of CPUs: park or bring back CPU 2 (entry 3) on its first callback after the agreed value changes.
@@ -377,8 +404,7 @@ pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
    }
   }
  }
- if entry==1{return;}
- let slot=if entry>=2{0}else{3};let revision=REV[slot].load(Ordering::Relaxed);
+ let slot=DAMAGE_SLOT[entry];let revision=REV[slot].load(Ordering::Relaxed);
  if DAMAGE_REV[entry].swap(revision,Ordering::Relaxed)!=revision {
   let value=VALUE[slot].load(Ordering::Relaxed);set_damage(boma,entry,value as f32);
   crate::arena_probe::record(89,entry as u32,[ROWS[slot] as u64,value as u64,revision as u64,DamageModule::damage(boma,0).to_bits() as u64,0,0,0,0]);
@@ -455,7 +481,7 @@ unsafe fn globals(){
  if GLOBALS.swap(both,Ordering::Relaxed)!=both{crate::arena_probe::record(174,0,[stale as u64,glow as u64,crate::arena_probe::sim() as u64,0,0,0,0,0]);}
 }
 unsafe fn set_damage(boma:&mut BattleObjectModuleAccessor,entry:usize,value:f32){DamageModule::set_damage_lock(boma,false);DamageModule::heal(boma,-DamageModule::damage(boma,0),0);DamageModule::add_damage(boma,value,0);if entry>=2{DamageModule::set_damage_lock(boma,VALUE[1].load(Ordering::Relaxed)!=0);}}
-pub unsafe fn reset_damage(boma:&mut BattleObjectModuleAccessor,entry:usize){let value=if entry>=2{VALUE[0].load(Ordering::Relaxed)}else if entry==0{VALUE[3].load(Ordering::Relaxed)}else{0};set_damage(boma,entry,value as f32);}
+pub unsafe fn reset_damage(boma:&mut BattleObjectModuleAccessor,entry:usize){if entry>=4{return;}let value=VALUE[DAMAGE_SLOT[entry]].load(Ordering::Relaxed);set_damage(boma,entry,value as f32);}
 /// Whether a pane's name contains "stock" (any case), read in place: no allocation (TAIGA-1-US-172).
 unsafe fn stock_name(pane:*const Pane)->bool{
  let name=&(*pane).name;let len=name.iter().position(|c|*c==0).unwrap_or(name.len());
@@ -500,6 +526,7 @@ pub unsafe fn draw_training(){
  if LABELLED.swap(key,Ordering::Relaxed)==key&&!open{return;}
  let help=if pending{Some("Sending shared edit...")}else{match row{
   0=>Some("No. of CPUs (shared): 1 takes CPU 2 out of play on both consoles."),
+  1=>Some("Set each player's damage percent (shared). L/R: choose the player (P1, P2 humans; P3, P4 CPUs)."),
   3=>Some("Trajectory Guide: offline only. Training's launch-path recorder doesn't run in Arena."),
   5=>Some("Items: not available online yet."),
   7=>Some("Speed (shared): slows both consoles together. 1 Frame is offline only."),
