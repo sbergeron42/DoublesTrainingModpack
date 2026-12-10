@@ -19,6 +19,12 @@
 //! The CPU panel is locked against a controller (panel+0x1C0 = 0), and the game's join and toggle on it are refused
 //! (`refuse`): with two slots the online select offers "Add Members" (a second local player), which must never turn the
 //! CPU panel into a second member of the room.
+//!
+//! Team Training select (TAIGA-1-US-197): the CPU panel shows only after X turns it on, so by default the select looks like
+//! the plain one. X again hides it. It only hides: the CPUs play with their last picks either way. The choice is this
+//! console's own and lasts until the game closes (each console shows only its own CPU panel, so the other console's
+//! screen never changes with it). The title reads "Team Training" while the panel shows. The second panel is guarded
+//! (`refuse`) from the first frame either way.
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use skyline::nn::ui2d::Pane;
@@ -39,17 +45,23 @@ static EXPAND: AtomicBool = AtomicBool::new(false);
 /// This console's own CPU (0 = CPU 1, 1 = CPU 2), as the gate gave it at setup.
 static OWN: AtomicU32 = AtomicU32::new(0);
 static SCENE: AtomicUsize = AtomicUsize::new(0);
-/// 0 waiting for the panels, 1 CPU panel shown.
+/// 0 waiting for the panels, 1 CPU panel shown, 2 hidden (Team Training select off).
 static STEP: AtomicU32 = AtomicU32::new(0);
 static WAITED: AtomicU32 = AtomicU32::new(0);
-/// The CPU panel (0 none) and whether the mod's own toggle is running.
+/// The CPU panel while it shows (0 none) and whether the mod's own toggle is running.
 static CPU_PANEL: AtomicUsize = AtomicUsize::new(0);
+/// The second panel, guarded against the game's join and toggle whether the CPU panel shows or not (0 none).
+static GUARDED: AtomicUsize = AtomicUsize::new(0);
+/// Team Training select: the CPU panel shows (X switches it; off when the game starts). TAIGA-1-US-197.
+static TEAM_SELECT: AtomicBool = AtomicBool::new(false);
+/// X as last read, for its press.
+static X_HELD: AtomicBool = AtomicBool::new(true);
 static OWN_TOGGLE: AtomicBool = AtomicBool::new(false);
 /// The CPU panel's fighter and costume (hash | costume << 40): as last seen, how long it has held, and as last taken.
 static SEEN: AtomicU64 = AtomicU64::new(0);
 static HELD: AtomicU32 = AtomicU32::new(0);
 static TAKEN: AtomicU64 = AtomicU64::new(0);
-/// What the title shows: 0 the game's own text, 2 "Not for CPUs".
+/// What the title shows: 0 the game's own text ("Team Training" while the CPU panel shows), 2 "Not for CPUs".
 static STATUS: AtomicU32 = AtomicU32::new(0);
 /// The menu has a pick not saved to the file yet.
 static UNSAVED: AtomicBool = AtomicBool::new(false);
@@ -79,6 +91,7 @@ fn no_fighter(ui: u64) -> bool {
 /// Any select's setup (css_setup_hook, first thing): the old CPU panel is gone; saves a pick the last select left.
 pub fn reset() {
     CPU_PANEL.store(0, Ordering::Relaxed);
+    GUARDED.store(0, Ordering::Relaxed);
     EXPAND.store(false, Ordering::Relaxed);
     end(1);
 }
@@ -89,6 +102,7 @@ pub unsafe fn setup(mode_params: *mut u8) {
     SCENE.store(0, Ordering::Relaxed);
     STEP.store(0, Ordering::Relaxed);
     WAITED.store(0, Ordering::Relaxed);
+    X_HELD.store(true, Ordering::Relaxed);
     let p = mode_params as usize;
     let gate = crate::arena_probe::arena_select_own_cpu();
     record(156, gate.map_or(0xff, |c| c as u32), [r64(p), r64(p + 8), 0, 0, 0, 0, 0, 0]);
@@ -117,15 +131,31 @@ pub unsafe fn update(scene: usize) {
     let (vec, n) = panels(scene);
     if n < 2 { return; }
     let p1 = r64(vec + 0x18) as usize;
-    if STEP.load(Ordering::Relaxed) == 0 {
+    // X's press (any of this console's controllers): read every frame so a press held into the select doesn't count.
+    let x = super::doubles::hid_buttons() & super::doubles::HID_BUTTON_X != 0;
+    let pressed = x && !X_HELD.swap(x, Ordering::Relaxed);
+    if !x { X_HELD.store(false, Ordering::Relaxed); }
+    let step = STEP.load(Ordering::Relaxed);
+    if step == 0 {
         if !ready(p1) {
             if WAITED.fetch_add(1, Ordering::Relaxed) == 300 { record(157, 0, [n as u64, p1 as u64, 0, 0, 0, 0, 0, 0]); }
             return;
         }
-        show(scene, vec, p1);
-        STEP.store(1, Ordering::Relaxed);
+        GUARDED.store(p1, Ordering::Relaxed);
+        if TEAM_SELECT.load(Ordering::Relaxed) { show(scene, vec, p1); STEP.store(1, Ordering::Relaxed); }
+        else { STEP.store(2, Ordering::Relaxed); }
+        record(164, 0, [TEAM_SELECT.load(Ordering::Relaxed) as u64, 0, 0, 0, 0, 0, 0, 0]);
+        return;
     }
-    if CPU_PANEL.load(Ordering::Relaxed) != p1 { return; }
+    if pressed {
+        let on = !TEAM_SELECT.load(Ordering::Relaxed);
+        TEAM_SELECT.store(on, Ordering::Relaxed);
+        if on { show(scene, vec, p1); STEP.store(1, Ordering::Relaxed); }
+        else { hide(scene, p1); STEP.store(2, Ordering::Relaxed); }
+        record(164, 1, [on as u64, r32(scene + 0x160) as u64, r32(p1 + 0x1F8) as u64, r8(p1 + 0x1C0) as u64, 0, 0, 0, 0]);
+        return;
+    }
+    if step != 1 || CPU_PANEL.load(Ordering::Relaxed) != p1 { return; }
     // The CPU panel's fighter: taken once it has held STABLE frames.
     let now = (r64(p1 + 0x200) & HASH) | ((r8(p1 + 0x210) & 7) as u64) << 40;
     if SEEN.swap(now, Ordering::Relaxed) != now { HELD.store(0, Ordering::Relaxed); }
@@ -182,10 +212,29 @@ unsafe fn show(scene: usize, vec: usize, p1: usize) {
         r64(p1 + 0x200) & HASH, r8(p1 + 0x1C0) as u64, OWN.load(Ordering::Relaxed) as u64, 0, 0]);
 }
 
-/// The select's panel toggle (state_toggle) and human join (make_panel_human): refused on the CPU panel, except the
+/// Hides the CPU panel (Team Training select off): the layout shows one panel again, in Smash's layout mode, which tears
+/// the CPU panel's hand and token down as offline Training's Team-to-Solo does. The panel stays guarded.
+unsafe fn hide(scene: usize, p1: usize) {
+    CPU_PANEL.store(0, Ordering::Relaxed);
+    STATUS.store(0, Ordering::Relaxed);
+    let orig = super::doubles::panel_layout_original();
+    if orig == 0 { return; }
+    type LayoutFn = unsafe extern "C" fn(*mut u8, u32, u32);
+    let layout: LayoutFn = core::mem::transmute(orig);
+    let old = r32(scene + 0x160);
+    OWN_TOGGLE.store(true, Ordering::Relaxed);
+    core::ptr::write_volatile((scene + 0x160) as *mut u32, 1);
+    core::ptr::write_volatile((scene + 0x16C) as *mut u32, MODE_SMASH);
+    layout(scene as *mut u8, old, 1);
+    core::ptr::write_volatile((scene + 0x16C) as *mut u32, MODE_ONLINE);
+    OWN_TOGGLE.store(false, Ordering::Relaxed);
+    core::ptr::write_volatile((p1 + 0x1C0) as *mut u8, 0);
+}
+
+/// The select's panel toggle (state_toggle) and human join (make_panel_human): refused on the second panel, except the
 /// mod's own toggle. Logs op 163 (slot: refused; v0 0 toggle / 1 join, v1 new type or join argument).
 pub unsafe fn refuse(entry: *const u8, what: u32, kind: u32) -> bool {
-    let cpu = CPU_PANEL.load(Ordering::Relaxed);
+    let cpu = GUARDED.load(Ordering::Relaxed);
     if cpu == 0 || entry.is_null() || OWN_TOGGLE.load(Ordering::Relaxed) { return false; }
     let hit = r64(entry as usize + 8) as usize == cpu;
     record(163, hit as u32, [what as u64, kind as u64, 0, 0, 0, 0, 0, 0]);
@@ -197,18 +246,21 @@ pub unsafe fn refuse(entry: *const u8, what: u32, kind: u32) -> bool {
 fn end(why: u32) {
     if STEP.swap(0, Ordering::Relaxed) == 0 && !UNSAVED.load(Ordering::Relaxed) { return; }
     CPU_PANEL.store(0, Ordering::Relaxed);
+    GUARDED.store(0, Ordering::Relaxed);
     STATUS.store(0, Ordering::Relaxed);
     let saved = UNSAVED.swap(false, Ordering::Relaxed);
     if saved { super::arena::save_menu(); }
     record(154, OWN.load(Ordering::Relaxed), [why as u64, saved as u64, TAKEN.load(Ordering::Relaxed), 0, 0, 0, 0, 0]);
 }
 
+/// The title while the CPU panel shows, as offline Training's Team select.
+const TEAM_TITLE: &str = "Team Training";
 /// The select's title text box and its own text, per layout root.
 struct Title { root: usize, pane: usize, original: Option<String> }
 static TITLE: Mutex<Title> = Mutex::new(Title { root: 0, pane: 0, original: None });
 
 /// Draw hook: "Not for CPUs" in the select's title ("chara_select_base") while the CPU panel holds a fighter #81 can't
-/// insert; the lobby ends the select.
+/// insert, "Team Training" while the CPU panel shows; the lobby ends the select.
 pub unsafe fn draw(root: &Pane, layout: &str) {
     if layout == "online_buddy" { end(3); return; }
     if layout != "chara_select_base" { return; }
@@ -223,11 +275,14 @@ pub unsafe fn draw(root: &Pane, layout: &str) {
     if t.pane == 0 { return; }
     let tb = (*(t.pane as *mut Pane)).as_textbox();
     let Some(current) = super::doubles::textbox_string(tb) else { return };
-    let want: String = if STATUS.load(Ordering::Relaxed) == 2 {
-        if t.original.is_none() { t.original = Some(current.clone()); }
-        "Not for CPUs".to_string()
-    } else {
-        match t.original.take() { Some(s) => s, None => return }
+    let ours = if STATUS.load(Ordering::Relaxed) == 2 { Some("Not for CPUs") }
+        else if CPU_PANEL.load(Ordering::Relaxed) != 0 { Some(TEAM_TITLE) } else { None };
+    let want: String = match ours {
+        Some(s) => {
+            if t.original.is_none() && current != "Not for CPUs" && current != TEAM_TITLE { t.original = Some(current.clone()); }
+            s.to_string()
+        }
+        None => match t.original.take() { Some(s) => s, None => return },
     };
     if current != want { tb.set_text_string(&want); }
 }

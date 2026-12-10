@@ -184,6 +184,22 @@ pub fn set_menu_from_json(message: &str) {
     };
 }
 
+/// The Arena CPU picks (arena_cpu1_* / arena_cpu2_*) of `from` into `to`. Since TAIGA-1-US-197 they aren't rows of the
+/// TUI, so the menu the TUI serializes has them at their defaults; the saved picks come from MENU (the select writes
+/// them there, `arena::set_cpu_pick`).
+fn keep_arena_picks(to: &mut training_mod_consts::TrainingModpackMenu, from: &training_mod_consts::TrainingModpackMenu) {
+    to.arena_cpu1_fighter_a = from.arena_cpu1_fighter_a;
+    to.arena_cpu1_fighter_b = from.arena_cpu1_fighter_b;
+    to.arena_cpu1_fighter_c = from.arena_cpu1_fighter_c;
+    to.arena_cpu1_fighter_d = from.arena_cpu1_fighter_d;
+    to.arena_cpu1_costume = from.arena_cpu1_costume;
+    to.arena_cpu2_fighter_a = from.arena_cpu2_fighter_a;
+    to.arena_cpu2_fighter_b = from.arena_cpu2_fighter_b;
+    to.arena_cpu2_fighter_c = from.arena_cpu2_fighter_c;
+    to.arena_cpu2_fighter_d = from.arena_cpu2_fighter_d;
+    to.arena_cpu2_costume = from.arena_cpu2_costume;
+}
+
 /// Build the full MenuJsonStruct from current app state and PROFILES
 fn build_menu_json(app: &training_mod_tui::App<'static>) -> String {
     let menu_json_str = app.current_settings_to_json();
@@ -192,11 +208,14 @@ fn build_menu_json(app: &training_mod_tui::App<'static>) -> String {
     menu.cpu_profile_assign = app.cpu_profile_assign;
     // Grab's facing is set on Grab's own page, not a row of the tabs (`hit_choice::grab_facing`).
     menu.partner_grab_facing = crate::training::partner::hit_choice::grab_facing();
+    // The Arena CPU picks are set on the Arena character select, not rows of the tabs (TAIGA-1-US-197).
+    keep_arena_picks(&mut menu, &read(&MENU));
 
     let defaults_json_str = &app.serialized_default_settings;
     let mut defaults_menu: training_mod_consts::TrainingModpackMenu =
         serde_json::from_str(defaults_json_str).expect("Could not parse default settings");
     defaults_menu.partner_grab_facing = read_with(&DEFAULTS_MENU, |m| m.partner_grab_facing);
+    keep_arena_picks(&mut defaults_menu, &read(&DEFAULTS_MENU));
 
     let profiles = read(&PROFILES);
     let default_profiles = read(&DEFAULT_PROFILES);
