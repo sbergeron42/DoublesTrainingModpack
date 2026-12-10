@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool,AtomicU64,Ordering};
 static NATIVE:AtomicBool=AtomicBool::new(false);
 static LAST_NATIVE:AtomicU64=AtomicU64::new(u64::MAX);
 static LAST_PAINT:AtomicU64=AtomicU64::new(u64::MAX);
-pub fn begin(){NATIVE.store(false,Ordering::Relaxed);P4_HIDDEN.store(false,Ordering::Relaxed);LAST_NATIVE.store(u64::MAX,Ordering::Relaxed);LAST_PAINT.store(u64::MAX,Ordering::Relaxed);}
+pub fn begin(){NATIVE.store(false,Ordering::Relaxed);for h in &HIDDEN{h.store(false,Ordering::Relaxed);}LAST_NATIVE.store(u64::MAX,Ordering::Relaxed);LAST_PAINT.store(u64::MAX,Ordering::Relaxed);}
 
 fn u16at(b:&[u8],o:usize)->u16{u16::from_le_bytes(b[o..o+2].try_into().unwrap())}
 fn u32at(b:&[u8],o:usize)->u32{u32::from_le_bytes(b[o..o+4].try_into().unwrap())}
