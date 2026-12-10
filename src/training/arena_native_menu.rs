@@ -247,6 +247,10 @@ unsafe fn arena_native_update(component:usize){
  if let Some((current,down,repeat))=saved{let c=&mut *controller;c.current_buttons=current;c.just_down=down;c.autorepeat_keys=repeat;}
  let fsm=w(state+0x200);
  if open&&(5..=10).contains(&fsm){
+  // The game's own page can drift from the shared view (A on the greyed Items opened the item grid on one console
+  // only, TAIGA-1-US-193): whenever nothing is being applied and the page differs, bring it back to the shared view.
+  let shown=super::arena_menu::display_view();
+  if VIEW.load(Ordering::Relaxed)==u32::MAX&&shown<64&&fsm!=5+((shown as u32>>5)&1){shared_view(shown);crate::arena_probe::record(172,0,[shown as u64,fsm as u64,0,0,0,0,0,0]);}
   let view=VIEW.load(Ordering::Relaxed);
   if view!=u32::MAX {
    let item=ITEM_VIEW.load(Ordering::Relaxed);let page=if view==64{2+(item>>16)}else{(view>>5)&1};let row=view&31;let wanted=5+page;
@@ -413,7 +417,9 @@ static LABELLED:core::sync::atomic::AtomicU64=core::sync::atomic::AtomicU64::new
 pub unsafe fn draw_training(){
  if !super::arena::active(){return;}let menu=MENU.load(Ordering::Relaxed);if menu==0{return;}
  let pending=DRAFT.iter().any(|d|d.load(Ordering::Relaxed)!=u32::MAX);
- let row=w(menu+0x7f0);
+ let shown=super::arena_menu::display_view();
+ // The shared view's row (Quit Training is not in the main rows' list, so menu+0x7f0 can't say it).
+ let row=if shown<64{(shown&31) as u32}else{w(menu+0x7f0)};
  // Also every 30 frames, in case the native menu rewrote one of these labels itself.
  let refresh=(crate::arena_probe::sim()/30) as u64;
  let key=(menu as u64)<<20^(row as u64)<<12^(pending as u64)<<11^(refresh&0x7ff);
