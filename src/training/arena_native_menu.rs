@@ -30,7 +30,7 @@ pub fn navigation(){NAV.store(20,Ordering::Relaxed);NAV_LAST.store(u32::MAX,Orde
 pub fn shared_view(v:u16){NAV.store(0,Ordering::Relaxed);VIEW.store(v as u32,Ordering::Relaxed);}
 // Shared rows by slot (ROWS): CPU damage, fixed damage, CPU behavior, P1 damage, No. of CPUs, Invincibility display,
 // CPU Shuffling, Stale Moves (TAIGA-1-US-182). Start values: arena_wire::NATIVE_DEFAULTS.
-const SLOTS:usize=8;
+const SLOTS:usize=10;
 static DRAFT:[AtomicU32;SLOTS]=[EMPTY;SLOTS];
 const ZERO:AtomicU32=AtomicU32::new(0);
 static VALUE:[AtomicU32;SLOTS]=[ZERO;SLOTS];
@@ -47,7 +47,7 @@ static DAMAGE_REV:[AtomicU32;4]=[EMPTY;4];
 static BEHAVIOR:[AtomicU32;4]=[EMPTY;4];
 static FIXED:[AtomicU32;4]=[EMPTY;4];
 static STATUS:[AtomicU32;4]=[EMPTY;4];
-const ROWS:[u8;SLOTS]=[1,2,4,12,0,9,10,11];
+const ROWS:[u8;SLOTS]=[1,2,4,12,0,9,10,11,7,8];
 fn base()->usize{unsafe{getRegionAddress(Region::Text) as usize}}
 unsafe fn p(a:usize)->usize{core::ptr::read_volatile(a as *const usize)}
 unsafe fn w(a:usize)->u32{core::ptr::read_volatile(a as *const u32)}
@@ -67,7 +67,8 @@ pub fn begin(){forget_stock_panes();LABELLED.store(u64::MAX,Ordering::Relaxed);C
  STARTED.store(false,Ordering::Relaxed);OPEN.store(false,Ordering::Relaxed);EXIT_SENT.store(false,Ordering::Relaxed);MENU.store(0,Ordering::Relaxed);LAST.store(u32::MAX,Ordering::Relaxed);STOCK.store(false,Ordering::Relaxed);
  for i in 0..SLOTS {DRAFT[i].store(u32::MAX,Ordering::Relaxed);VALUE[i].store(super::arena_wire::NATIVE_DEFAULTS[i] as u32,Ordering::Relaxed);REV[i].store(0,Ordering::Relaxed);}
  for i in 0..4 {DAMAGE_REV[i].store(0,Ordering::Relaxed);BEHAVIOR[i].store(u32::MAX,Ordering::Relaxed);FIXED[i].store(u32::MAX,Ordering::Relaxed);STATUS[i].store(u32::MAX,Ordering::Relaxed);PARKED[i].store(false,Ordering::Relaxed);SHUFFLE[i].store(u32::MAX,Ordering::Relaxed);}
- GLOBALS.store(u32::MAX,Ordering::Relaxed);
+ GLOBALS.store(u32::MAX,Ordering::Relaxed);SPEED.store(u32::MAX,Ordering::Relaxed);SPEED_SLOT.store(0xff,Ordering::Relaxed);
+ for i in 0..4{COMBO_LAST[i].store(0,Ordering::Relaxed);COMBO_TOTAL[i].store(0,Ordering::Relaxed);SHOWN[i].store(0,Ordering::Relaxed);}SHOWN_REV.fetch_add(1,Ordering::Relaxed);
 }
 pub fn phase_reset(){for i in 0..4{BEHAVIOR[i].store(u32::MAX,Ordering::Relaxed);FIXED[i].store(u32::MAX,Ordering::Relaxed);SHUFFLE[i].store(u32::MAX,Ordering::Relaxed);}}
 pub fn pad(id:u32){PAD.store(id,Ordering::Relaxed);}
@@ -198,14 +199,16 @@ unsafe fn enable(ctx:&mut InlineCtx){
  if crate::arena_probe::arena_active(){let root=ctx.registers[19].x() as usize;put(root+0x1d0,1);crate::arena_probe::record(83,0,[1,w(base()+0x53050f0) as u64,b(base()+0x52c51b0) as u64,0,0,0,0,0]);}
 }
 unsafe fn field(menu:usize,row:u8)->u32{match row{0=>w(menu+0xb40),1=>w(menu+0xb44),2=>b(menu+0xb48) as u32,4=>w(menu+0xb4c),
- 9=>b(menu+0xb58) as u32,10=>w(menu+0xb5c),11=>b(menu+0xb60) as u32,12=>w(menu+0xb64),_=>0}}
+ 7=>w(menu+0xb54),8=>b(menu+0xb6c) as u32,9=>b(menu+0xb58) as u32,10=>w(menu+0xb5c),11=>b(menu+0xb60) as u32,12=>w(menu+0xb64),_=>0}}
 /// Whether Arena practice owns the Training menu's row setter (0x1bbacc0) this frame. The setter has one hook,
 /// doubles::training_row_set_hook (two hooks on one function crash at boot); it hands the call here.
 pub fn owns_row_set()->bool {NATIVE_HOOKED.load(Ordering::Relaxed)&&super::arena::active()}
 static NATIVE_HOOKED:AtomicBool=AtomicBool::new(false);
 pub unsafe fn arena_native_set(holder:usize,row:*const u32,value:*const u32,original:&dyn Fn(usize,*const u32,*const u32)){
  if !super::arena::active()||INTERNAL.load(Ordering::Relaxed){original(holder,row,value);return;}
- let r=*row;let v=(*value as i32).max(0).min(999) as u16;
+ let r=*row;let mut v=(*value as i32).max(0).min(999) as u16;
+ // Speed (TAIGA-1-US-195): Right from x1 goes to 1/2, Left from 1/2 back to x1, past the offline-only 1 Frame and 2/3.
+ if r==7{let cur=field(p(holder+8),7);if v==2||v==3{v=if cur>=4{1}else{4};}else if v>5{v=5;}}
  if r<=12&&native_valid(r as u8,v)&&super::arena_menu::paused()&&!super::arena_menu::is_open()&&!super::arena_menu::exiting(){
   // Native UI also calls this setter each frame to refresh its current row.
   // Only a change from the displayed value represents a new local intent.
@@ -312,6 +315,7 @@ pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
  if entry>=4||crate::arena_probe::sim()<crate::arena_probe::practice_start_sim(){return;}
  if entry<2{HUMAN[entry].store(boma as *mut _ as usize,Ordering::Relaxed);}
  if entry==0{globals();}
+ combo(boma,entry);
  // No. of CPUs: park or bring back CPU 2 (entry 3) on its first callback after the agreed value changes.
  if entry==3 {
   let want=VALUE[4].load(Ordering::Relaxed)==1;
@@ -384,7 +388,48 @@ pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
 /// the display's second byte), written as Training's applier does (FUN_710155a000). Called from P1's simulation
 /// callback, so both consoles write the agreed value on the same frame; written again whenever it differs.
 static GLOBALS:AtomicU32=AtomicU32::new(u32::MAX);
+/// Speed (TAIGA-1-US-195): the agreed value, and the slot this mod holds in the game's whole-world slow table
+/// (DAT_71052c3610 +0x20: 16 x {active, magnitude}, +0x40 dirty; the largest magnitude wins). The Timer item and
+/// SlowModule::set_whole use the same table in online matches. Written from P1's simulation callback, so both consoles
+/// slow down on the same frame.
+static SPEED:AtomicU32=EMPTY;
+static SPEED_SLOT:AtomicU32=AtomicU32::new(0xff);
+pub fn speed()->u32{VALUE[8].load(Ordering::Relaxed)}
+pub fn combo_on()->bool{VALUE[9].load(Ordering::Relaxed)!=0}
+unsafe fn apply_speed(){
+ let want=VALUE[8].load(Ordering::Relaxed);let t=p(base()+0x52c3610);if t==0||SPEED.load(Ordering::Relaxed)==want{return;}
+ let s=SPEED_SLOT.swap(0xff,Ordering::Relaxed) as usize;
+ if s<16{put(t+0x20+s*2,0);put(t+0x21+s*2,1);put(t+0x40,1);}
+ let mag:u8=match want{4=>2,5=>4,_=>0};let mut slot=0xffu32;
+ if mag!=0{if let Some(i)=(0..16usize).find(|i|b(t+0x20+i*2)==0){put(t+0x20+i*2,1);put(t+0x21+i*2,mag);put(t+0x40,1);slot=i as u32;SPEED_SLOT.store(slot,Ordering::Relaxed);}}
+ SPEED.store(want,Ordering::Relaxed);
+ crate::arena_probe::record(175,0,[want as u64,mag as u64,slot as u64,crate::arena_probe::sim() as u64,0,0,0,0]);
+}
+/// Combo display (TAIGA-1-US-195): Training's panel numbers from the victim's own work values, which every mode keeps
+/// (FUN_71006347e0): combo hits INT_SUCCEED_HIT_COUNT 0x10000037, combo damage FLOAT_SUCCEED_HIT_DAMAGE 0x11, and
+/// FLAG_SUCCEED_HIT_COUNT_RED 0x200000B1 (the victim could have escaped). Training's receiver (FUN_710136aa20) exists
+/// only in Training. As offline, P1 (entry 0) gets no counter. Simulation state: the same on both consoles.
+static COMBO_LAST:[AtomicU32;4]=[ZERO;4];
+static COMBO_TOTAL:[AtomicU32;4]=[ZERO;4];
+/// Shown: hits, combo damage (f32 bits), last hit's damage (f32 bits), red; and a revision for redrawing.
+static SHOWN:[AtomicU32;4]=[ZERO;4];
+static SHOWN_REV:AtomicU32=AtomicU32::new(0);
+unsafe fn combo(boma:&mut BattleObjectModuleAccessor,entry:usize){
+ if entry==0||entry>=4{return;}
+ let count=WorkModule::get_int(boma,0x10000037).max(0) as u32;let total=WorkModule::get_float(boma,0x11);
+ let last=COMBO_LAST[entry].swap(count,Ordering::Relaxed);
+ let before=f32::from_bits(COMBO_TOTAL[entry].swap(total.to_bits(),Ordering::Relaxed));
+ if count>last&&count>0{
+  let hit=if count>1&&total>=before{total-before}else{total};
+  // Training rounds on the float's bit pattern before showing it (FUN_710136aa20).
+  let round=|x:f32|f32::from_bits((x.to_bits()+0xf)&!0xf);
+  SHOWN[0].store(count,Ordering::Relaxed);SHOWN[1].store(round(total).to_bits(),Ordering::Relaxed);
+  SHOWN[2].store(round(hit).to_bits(),Ordering::Relaxed);SHOWN[3].store(WorkModule::is_flag(boma,0x200000B1) as u32,Ordering::Relaxed);
+  SHOWN_REV.fetch_add(1,Ordering::Relaxed);
+ }
+}
 unsafe fn globals(){
+ apply_speed();
  let mgr=*(training_mod_sync::read(&crate::common::FIGHTER_MANAGER_ADDR) as *const usize);if mgr==0{return;}
  let stale=VALUE[7].load(Ordering::Relaxed) as u8;let glow=VALUE[5].load(Ordering::Relaxed) as u8;
  if b(mgr+0xcf)!=stale{put(mgr+0xcf,stale);}
@@ -431,7 +476,7 @@ pub unsafe fn draw_training(){
  let row=if shown<64{(shown&31) as u32}else{w(menu+0x7f0)};
  // Also every 30 frames, in case the native menu rewrote one of these labels itself.
  let refresh=(crate::arena_probe::sim()/30) as u64;
- let key=(menu as u64)<<20^(row as u64)<<12^(pending as u64)<<11^(refresh&0x7ff);
+ let key=(menu as u64)<<20^(row as u64)<<12^(pending as u64)<<11^(refresh&0x7ff)^(SHOWN_REV.load(Ordering::Relaxed) as u64)<<40;
  // While the menu is open the game rewrites its row help and value texts on its own schedule; writing ours only now
  // and then left the two alternating on screen (TAIGA-1-US-193, the user: "trying to display 2 things at once"). So
  // while it is open, ours are written every frame, and only where they differ from the game's.
@@ -441,18 +486,25 @@ pub unsafe fn draw_training(){
   0=>Some("No. of CPUs (shared): 1 takes CPU 2 out of play on both consoles."),
   3=>Some("Trajectory Guide: offline only. Training's launch-path recorder doesn't run in Arena."),
   5=>Some("Items: not available online yet."),
-  7=>Some("Speed: offline only. Online, both consoles run the match at one fixed speed."),
-  8=>Some("Combo: offline only. Training's hit counter doesn't run in Arena."),
+  7=>Some("Speed (shared): 1/2 and 1/4 slow both consoles together. 1 Frame and 2/3 are offline only."),
   13=>Some("Quit Training for both players and return to the Arena."),
   _=>None}};
  // Text references have their pane handle at +8; numeric references above
  // already name that handle. Do not mistake the reference vtable for a pane.
  if let Some(help)=help{label(menu,0x350,help);}
- // Rows 3 (Trajectory Guide), 7 (Speed) and 8 (Combo): offline only. Rows 9-11 show their shared values.
- for offset in [0x498,0x4a8,0x538,0x548,0x588,0x598]{label(menu,offset+8,"Offline only");}
- // Training's combo accumulator is not part of the Arena controller.
- for offset in [0x2e8,0x308,0x318]{label(menu,offset+8,"--");}
- for offset in [0x2f8,0x328]{label(menu,offset+8,"");}
+ // Row 3 (Trajectory Guide): offline only. Rows 7-11 show their shared values.
+ for offset in [0x498,0x4a8]{label(menu,offset+8,"Offline only");}
+ // The right-hand panel (status_R_numbers): Total Damage (num_00 + its decimal), Combo (num_01), Damage (num_02 + its
+ // decimal), as Training writes them (FUN_71013e8d80); "--" until the first hit.
+ if SHOWN[0].load(Ordering::Relaxed)==0{
+  for offset in [0x2e8,0x308,0x318]{label(menu,offset+8,"--");}
+  for offset in [0x2f8,0x328]{label(menu,offset+8,"");}
+ }else{
+  let split=|bits:u32|{let x=f32::from_bits(bits);let t=(x*10.0).round() as i64;(format!("{}",t/10),format!(".{}",t%10))};
+  let (ti,td)=split(SHOWN[1].load(Ordering::Relaxed));let (di,dd)=split(SHOWN[2].load(Ordering::Relaxed));
+  label(menu,0x2e8+8,&ti);label(menu,0x2f8+8,&td);label(menu,0x308+8,&format!("{}",SHOWN[0].load(Ordering::Relaxed)));
+  label(menu,0x318+8,&di);label(menu,0x328+8,&dd);
+ }
 }
 pub fn install(){
  let signatures:[(usize,[u8;16]);14]=[
