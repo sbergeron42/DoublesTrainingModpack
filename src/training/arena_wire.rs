@@ -13,9 +13,9 @@ pub const VERSION:u32=3;
 // merged branch, so a console on any one of them never pairs with this build.
 // 19: TAIGA-1-US-189 adds row D (the DLC fighters) to each Arena CPU (row numbers move).
 // 20: TAIGA-1-US-195 (#90): Speed (row 7) and Combo (row 8) become shared native rows (NATIVE_DEFAULTS 8 -> 10).
-// 21: TAIGA-1-US-194 (#89): Player Damage % per player: P2 (row 14) and CPU 2 (row 15) join P1 (row 12) and CPU 1
+// 23: TAIGA-1-US-194 (#89) (21 is #92 US-197, 22 #91 US-196): Player Damage % per player: P2 (row 14) and CPU 2 (row 15) join P1 (row 12) and CPU 1
 // (row 1) as shared rows (NATIVE_DEFAULTS 10 -> 12).
-pub const SCHEMA:u16=21;
+pub const SCHEMA:u16=23;
 // Native UI input is consumed after sampling. Do not use the game's just_down
 // on the next frame: clearing its current buttons can synthesize another edge.
 pub struct MenuButtons { held:u32, ticks:u32 }
