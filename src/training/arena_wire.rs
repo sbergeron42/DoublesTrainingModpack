@@ -12,7 +12,9 @@ pub const VERSION:u32=3;
 // 18: Playtest Build 7 (TAIGA-1-US-188): #80 (14), #79 (16) and #84 with #81/#82 (17) merged on Build 6, one past every
 // merged branch, so a console on any one of them never pairs with this build.
 // 19: TAIGA-1-US-189 adds row D (the DLC fighters) to each Arena CPU (row numbers move).
-pub const SCHEMA:u16=19;
+// 22: TAIGA-1-US-196 lets No. of CPUs (native row 0) carry 3: one CPU, CPU 2 in (CPU 1 parked). A build of 19-21 would
+// reject that value. 20 is TAIGA-1-US-195's, 21 TAIGA-1-US-197's.
+pub const SCHEMA:u16=22;
 // Native UI input is consumed after sampling. Do not use the game's just_down
 // on the next frame: clearing its current buttons can synthesize another edge.
 pub struct MenuButtons { held:u32, ticks:u32 }
@@ -92,7 +94,7 @@ pub fn menu_mask(p:&Packet)->u16{p.index|(((p.cpu&7) as u16)<<10)}
 pub fn view_valid(v:u16)->bool {let row=v&31;let page=(v>>5)&3;v==256||v<64&&((page==0&&(row<=6||row==13))||(page==1&&((7..=13).contains(&row))))}
 /// The Vanilla Training Menu's shared rows: CPU damage, fixed damage, CPU behavior, P1 damage, and (TAIGA-1-US-182) No. of CPUs.
 pub fn native_slot(row:u8)->Option<usize>{match row{1=>Some(0),2=>Some(1),4=>Some(2),12=>Some(3),0=>Some(4),9=>Some(5),10=>Some(6),11=>Some(7),_=>None}}
-pub fn native_valid(row:u8,value:u16)->bool{match row{1|12=>value<=999,2|9|11=>value<=1,4=>(1..=7).contains(&value),0=>(1..=2).contains(&value),10=>(1..=3).contains(&value),_=>false}}
+pub fn native_valid(row:u8,value:u16)->bool{match row{1|12=>value<=999,2|9|11=>value<=1,4=>(1..=7).contains(&value),0=>(1..=3).contains(&value),10=>(1..=3).contains(&value),_=>false}}
 /// Each shared native row's value at practice start, by slot (TAIGA-1-US-182): CPU damage 0, fixed damage Off, CPU
 /// behavior Stop, P1 damage 0, No. of CPUs 2, Invincibility display Off, CPU Shuffling None (the game's 1), Stale
 /// Moves On (as offline Team Training, which turns it on at session start).
@@ -325,7 +327,7 @@ impl Outbox {
   for r in [0,3,5,6,7,8,10,13,14,15]{assert!(!native_valid(r,0));}
   assert!(native_valid(9,1)&&!native_valid(9,2)&&native_valid(11,0)&&!native_valid(11,2)&&native_valid(10,3)&&!native_valid(10,4));
   assert_eq!(Session::new().native,NATIVE_DEFAULTS);
-  assert!(native_valid(0,1)&&native_valid(0,2)&&!native_valid(0,3));assert_eq!(Session::new().native[4],2);
+  assert!(native_valid(0,1)&&native_valid(0,2)&&native_valid(0,3)&&!native_valid(0,4));assert_eq!(Session::new().native[4],2);
  }
  #[test]fn coalesced_revert_and_opposing_echo_do_not_drop_or_repeat_intent(){
   use core::sync::atomic::{AtomicU32,Ordering::Relaxed};

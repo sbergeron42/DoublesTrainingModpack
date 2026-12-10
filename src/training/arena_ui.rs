@@ -149,13 +149,15 @@ unsafe fn find(parent:&Pane,name:&str)->Option<&'static mut Pane>{
  if pane==0{None}else{Some(&mut *(pane as *mut Pane))}
 }
 static LAST_TUI:AtomicU64=AtomicU64::new(u64::MAX);
-/// CPU 2's HUD panel (p4) while it is parked by No. of CPUs 1 (TAIGA-1-US-182): hidden, as offline drops a removed
-/// CPU's panel. Written only when the parked state changes, so the game's own visibility is otherwise untouched.
-static P4_HIDDEN:core::sync::atomic::AtomicBool=core::sync::atomic::AtomicBool::new(false);
+/// A parked CPU's HUD panel (p3 for CPU 1, p4 for CPU 2) while No. of CPUs is 1 (TAIGA-1-US-182, -196): hidden, as offline
+/// drops a removed CPU's panel. Written only when the parked state changes, so the game's own visibility is otherwise untouched.
+static HIDDEN:[core::sync::atomic::AtomicBool;2]=[core::sync::atomic::AtomicBool::new(false),core::sync::atomic::AtomicBool::new(false)];
 pub unsafe fn draw(root:&Pane){
  super::arena_native_menu::draw(root);
- let parked=super::arena_native_menu::parked(3);
- if P4_HIDDEN.load(Ordering::Relaxed)!=parked{if let Some(p4)=find(root,"p4"){p4.set_visible(!parked);P4_HIDDEN.store(parked,Ordering::Relaxed);}}
+ for (i,name) in ["p3","p4"].iter().enumerate(){
+  let parked=super::arena_native_menu::parked(i+2);
+  if HIDDEN[i].load(Ordering::Relaxed)!=parked{if let Some(p)=find(root,name){p.set_visible(!parked);HIDDEN[i].store(parked,Ordering::Relaxed);}}
+ }
  if let Some(panel)=find(root,"ArenaTui"){
   // The TUI itself is Build 5's, drawn in Training's layout (draw_native); this panel only says what the other side is doing.
   let visible=super::arena_menu::exiting()||(!NATIVE.load(Ordering::Relaxed)&&super::arena_menu::paused());
