@@ -25,6 +25,10 @@ const SLOT_TEAM: usize = 0x34;
 pub(super) unsafe fn practice_team() -> Option<u32> {
     super::teams::practice_team(word(base()+SLOT+SLOT_TEAM), word(base()+SLOT+STRIDE+SLOT_TEAM))
 }
+/// The team rule (0x710530a9c0). With it on, the fighter setup gives each fighter its slot's team when at least two teams
+/// are in use (0x71017ac9d0); off, its player number. The game turns it off for two players in a Team Battle Arena, which
+/// is why two red players came out red and blue (TAIGA-1-US-199, read on both consoles in a match).
+const TEAM_RULE: usize = 0x530a9c0;
 const ROOM_HOLDER: usize = 0x52c4c58;
 const ROOM_FORMAT: usize = 0x9dc7;
 /// The current Arena room's Format, read from *(*(*(main + 0x52c4c58) + 8) + 0x88) + 0x9dc7; None without a room.
@@ -79,7 +83,7 @@ unsafe fn prepare() {
         let cpus=super::teams::cpu_team(team.unwrap_or(0));
         CPU_TEAM.store(cpus,Ordering::Relaxed);
         note(15,ordinal,[format.map_or(u64::MAX,|f|f as u64),humans as u64,valid as u64,peer as u64,
-            word(base()+SLOT+SLOT_TEAM) as u64,word(base()+SLOT+STRIDE+SLOT_TEAM) as u64,cpus as u64,0]);
+            word(base()+SLOT+SLOT_TEAM) as u64,word(base()+SLOT+STRIDE+SLOT_TEAM) as u64,cpus as u64,byte(base()+TEAM_RULE) as u64]);
         ACTIVE.store(false,Ordering::Relaxed);
         // The mod menu's CPU picks as both consoles agreed them (handshake, TAIGA-1-US-183); fighter 0 = Same as P1.
         let pick=super::handshake::latched_pick();
@@ -113,7 +117,13 @@ unsafe fn prepare() {
         }
     }
     PREPARING.store(true,Ordering::Relaxed);
+    // A practice match is a real team match: the rule is on while the game sets its fighters up, then back as it was, so the
+    // room's own state (shared with the other console) and the match report see no change.
+    let practice=word(base()+0x53050f0)==ARENA && ACTIVE.load(Ordering::Relaxed);
+    let rule=byte(base()+TEAM_RULE);
+    if practice {put8(base()+TEAM_RULE,1);}
     original!()();
+    if practice {put8(base()+TEAM_RULE,rule);}
     PREPARING.store(false,Ordering::Relaxed);
     if word(base()+0x53050f0)==ARENA {
         let mut kinds=[0u64;8];
