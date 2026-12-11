@@ -158,7 +158,7 @@ pub unsafe fn draw(root:&Pane){
  if P4_HIDDEN.load(Ordering::Relaxed)!=parked{if let Some(p4)=find(root,"p4"){p4.set_visible(!parked);P4_HIDDEN.store(parked,Ordering::Relaxed);}}
  if let Some(panel)=find(root,"ArenaTui"){
   // The TUI itself is Build 5's, drawn in Training's layout (draw_native); this panel only says what the other side is doing.
-  let visible=super::arena_menu::exiting()||(!NATIVE.load(Ordering::Relaxed)&&super::arena_menu::paused());
+  let visible=!super::arena_menu::exiting()&&!NATIVE.load(Ordering::Relaxed)&&super::arena_menu::paused();
   panel.set_visible(visible);if !visible{return;}
   let lines=super::arena_menu::lines();
   let paint=lines.iter().fold(name_hash(""),|h,l|h.rotate_left(7)^name_hash(l));
@@ -170,6 +170,18 @@ pub unsafe fn draw(root:&Pane){
 // has it open and while it fades out after closing. Its buttons are driven in arena_menu::mapping, never by the offline
 // input path (which doesn't run in Arena).
 pub unsafe fn draw_native(root:&Pane){
+ // Player Damage % (TAIGA-1-US-194): the damage row's title says whom it edits, as offline Team Training's.
+ if let Some(row)=find(root,"set_main_01"){if let Some(t)=find(row,"set_txt_title"){
+  const T:[&str;4]=["Player Damage % (P1)","Player Damage % (P2)","Player Damage % (P3)","Player Damage % (P4)"];
+  t.as_textbox().set_text_string(T[super::arena_native_menu::edit_entry() as usize&3]);}}
+ // Combo (TAIGA-1-US-195): Do Not Display hides the right-hand numbers, as offline.
+ if let Some(p)=find(root,"status_R_numbers"){p.set_visible(super::arena_native_menu::combo_on());}
+ // Speed badge (top right), as offline shows it when the speed isn't x1.
+ {let s=super::arena_native_menu::speed();let on=s==3||s==4||s==5;
+  for name in ["pic_speed","pic_icn_speed","set_txt_speed"]{if let Some(p)=find(root,name){p.alpha=if on{255}else{0};}}
+  if on{if let Some(p)=find(root,"set_txt_speed"){p.as_textbox().set_text_string(match s{3=>"2/3",4=>"1/2",_=>"1/4"});}}}
+ // Items is greyed online (TAIGA-1-US-193, the user: not working online yet); arena_native_menu ignores A on it.
+ if let Some(items)=find(root,"set_main_items"){for name in ["wnd_bg_00","set_txt_title","pic_00"]{if let Some(p)=find(items,name){p.alpha=90;}}}
  let Some(panel)=find(root,"TrModMenu") else{return;};
  NATIVE.store(true,Ordering::Relaxed);
  for name in ["TrModDisplay","TrModDisp0","TrModInputLog"]{if let Some(p)=find(root,name){p.set_visible(false);}}

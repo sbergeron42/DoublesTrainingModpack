@@ -305,7 +305,7 @@ pub fn finish(){
    if picks{if let Ok(m)=serde_json::from_value(mine){menu=m;changed=true;}}
   }}
  *lock_write(&MENU)=menu;
- unsafe{super::save_states::arena_end();}
+ unsafe{super::save_states::arena_end();super::arena_native_menu::speed_end();}
  lock_write(&HIDDEN_IDS).clear();
  crate::common::menu::arena_restore_app();
  if changed{crate::common::menu::arena_save();}
@@ -428,11 +428,13 @@ pub unsafe fn mapping(idx:i32,s:&mut SomeControllerStruct,out:&mut MappedInputs)
  if state.ready()&&idx==0{send_start();}
  let open=is_open();
  // + as offline: count the hold; a hold of HOLD_FRAMES opens the TUI, a shorter press toggles the vanilla menu on release.
+ // Speed 2/3 runs two input frames a screen frame (TAIGA-1-US-195): the same hold in time is twice the count.
+ let hold=if super::arena_native_menu::fast(){2*HOLD_FRAMES}else{HOLD_FRAMES};
  let held_frames=if b.plus()&&!state.exiting{PLUS_FRAMES[idx as usize].fetch_add(1,Ordering::Relaxed)+1}else{0};
  let plus_up=if b.plus(){0}else{PLUS_FRAMES[idx as usize].swap(0,Ordering::Relaxed)};
- let want_open=(chord&&!was||held_frames==HOLD_FRAMES)&&!open&&!state.exiting&&state.ready();
+ let want_open=(chord&&!was||held_frames==hold)&&!open&&!state.exiting&&state.ready();
  if want_open&&!REQUESTED.swap(true,Ordering::Relaxed){submit_view(256);record(60,idx as u32,[2,0,0,0,0,0,0,0]);}
- if plus_up>0&&plus_up<HOLD_FRAMES&&!state.exiting&&!open&&!REQUESTED.load(Ordering::Relaxed) {
+ if plus_up>0&&plus_up<hold&&!state.exiting&&!open&&!REQUESTED.load(Ordering::Relaxed) {
   let sender=lock_write(&SENDER);let mut queue=lock_write(&OUTBOX);
   let target=!queue.desired(&sender,0,Field::Control,0,true).map_or(state.paused,|v|v.3);
   if queue.push(&sender,0,Field::Control,0,target){record(74,idx as u32,[target as u64,0,0,0,0,0,0,0]);}
@@ -606,7 +608,7 @@ pub unsafe fn aerial_kind(b:&mut BattleObjectModuleAccessor,original:i32)->i32 {
 /// The text panel's lines (info_melee), used when Training's own layout isn't there: status only; the TUI itself is
 /// drawn in Training's layout (`arena_ui::draw_native`).
 pub fn lines()->Vec<String>{
- if exiting(){return vec![String::from("Exiting Training..."),String::from("Returning both players to the Arena")];}
+ if exiting(){return Vec::new();} // No overlay on Quit (TAIGA-1-US-193).
  let mut lines=Vec::new();
  if paused()&&!is_open(){lines.push(String::from("Training Menu | + Close | Hold + Mod Menu"));}
  let sender=lock_read(&SENDER);
@@ -620,11 +622,17 @@ pub fn native_submit(row:u8,value:u16)->bool{
  let state=read(&SESSION);if !state.ready()||state.exiting{return false;}
  let sender=lock_write(&SENDER);lock_write(&OUTBOX).push(&sender,row,Field::Native,value,true)
 }
-pub fn native_values()->[u16;8]{read(&SESSION).native}
+pub fn native_values()->[u16;12]{read(&SESSION).native}
 /// The view to show. A TUI closed from inside (B on its last page, a Menu command both consoles apply) leaves the
 /// agreed view at 256; that reads as the native menu's first row, or the native menu's shared navigation stays off
 /// for the rest of the match (TAIGA-1-US-182).
-pub fn display_view()->u16{let v=VIEW_DRAFT.load(Ordering::Relaxed);let v=if v==u32::MAX{read(&SESSION).view}else{v as u16};if v==256&&!is_open(){0}else{v}}
+pub fn display_view()->u16{let v=VIEW_DRAFT.load(Ordering::Relaxed);let v=if v==u32::MAX{read(&SESSION).view}else{v as u16};if v==256&&!is_open(){super::arena_native_menu::closed_view()}else{v}}
+/// B on the native menu's main page (TAIGA-1-US-193): resume, as + does; both consoles close the menu on the agreed frame.
+pub fn native_close(){
+ let state=read(&SESSION);if !state.ready()||state.exiting||!state.paused{return;}
+ let sender=lock_write(&SENDER);let mut queue=lock_write(&OUTBOX);
+ if queue.push(&sender,0,Field::Control,0,false){record(74,LOCAL.load(Ordering::Relaxed) as u32,[0,1,0,0,0,0,0,0]);}
+}
 pub fn native_exit()->bool{
  let state=read(&SESSION);if state.exiting{return true;}if !state.ready(){return false;}
  let sender=lock_read(&SENDER);lock_write(&OUTBOX).push(&sender,0,Field::Control,1,true)
