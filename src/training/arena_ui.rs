@@ -156,7 +156,8 @@ pub unsafe fn draw(root:&Pane){
  super::arena_native_menu::draw(root);
  for (i,name) in ["p3","p4"].iter().enumerate(){
   let parked=super::arena_native_menu::parked(i+2);
-  if HIDDEN[i].load(Ordering::Relaxed)!=parked{if let Some(p)=find(root,name){p.set_visible(!parked);HIDDEN[i].store(parked,Ordering::Relaxed);}}
+  // Every frame while parked: a reset makes the game show every panel again.
+  if parked||HIDDEN[i].load(Ordering::Relaxed)!=parked{if let Some(p)=find(root,name){p.set_visible(!parked);HIDDEN[i].store(parked,Ordering::Relaxed);}}
  }
  if let Some(panel)=find(root,"ArenaTui"){
   // The TUI itself is Build 5's, drawn in Training's layout (draw_native); this panel only says what the other side is doing.

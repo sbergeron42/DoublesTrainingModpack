@@ -3013,7 +3013,7 @@ pub unsafe fn training_row_get_hook(adapter: *mut u8, row: *const u32) -> u32 {
 static SOLO_PICK: AtomicI32 = AtomicI32::new(0);
 /// A pending L/R step on the No. of Players row (-1 or 1), from the menu draw.
 static SOLO_SWITCH: AtomicI32 = AtomicI32::new(0);
-/// The HUD panels p2-p4 as last shown or hidden for a parked CPU.
+/// The HUD panels p2-p4 as last set for a parked CPU; shown once when it comes back.
 static SOLO_PANEL_HIDDEN: [AtomicBool; 3] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
 /// Set while the mod itself calls the row setter, so the hook passes it through.
 static SOLO_INTERNAL: AtomicBool = AtomicBool::new(false);
@@ -3756,7 +3756,8 @@ pub unsafe fn melee_portrait_team_colors(root_pane: &Pane) {
     // A parked CPU's panel is hidden, as the game drops a removed CPU's (TAIGA-1-US-196).
     for (i, name) in ["p2", "p3", "p4"].iter().enumerate() {
         let parked = solo_parked(i as i32 + 1);
-        if SOLO_PANEL_HIDDEN[i].load(Ordering::Relaxed) != parked {
+        // Every frame while parked: a position reset makes the game show every panel again.
+        if parked || SOLO_PANEL_HIDDEN[i].load(Ordering::Relaxed) != parked {
             if let Some(panel) = crate::training::ui::pane_cache::find(root_pane, *name) {
                 panel.set_visible(!parked);
                 SOLO_PANEL_HIDDEN[i].store(parked, Ordering::Relaxed);
