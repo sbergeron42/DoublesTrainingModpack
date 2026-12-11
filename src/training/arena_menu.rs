@@ -428,11 +428,13 @@ pub unsafe fn mapping(idx:i32,s:&mut SomeControllerStruct,out:&mut MappedInputs)
  if state.ready()&&idx==0{send_start();}
  let open=is_open();
  // + as offline: count the hold; a hold of HOLD_FRAMES opens the TUI, a shorter press toggles the vanilla menu on release.
+ // Speed 2/3 runs two input frames a screen frame (TAIGA-1-US-195): the same hold in time is twice the count.
+ let hold=if super::arena_native_menu::fast(){2*HOLD_FRAMES}else{HOLD_FRAMES};
  let held_frames=if b.plus()&&!state.exiting{PLUS_FRAMES[idx as usize].fetch_add(1,Ordering::Relaxed)+1}else{0};
  let plus_up=if b.plus(){0}else{PLUS_FRAMES[idx as usize].swap(0,Ordering::Relaxed)};
- let want_open=(chord&&!was||held_frames==HOLD_FRAMES)&&!open&&!state.exiting&&state.ready();
+ let want_open=(chord&&!was||held_frames==hold)&&!open&&!state.exiting&&state.ready();
  if want_open&&!REQUESTED.swap(true,Ordering::Relaxed){submit_view(256);record(60,idx as u32,[2,0,0,0,0,0,0,0]);}
- if plus_up>0&&plus_up<HOLD_FRAMES&&!state.exiting&&!open&&!REQUESTED.load(Ordering::Relaxed) {
+ if plus_up>0&&plus_up<hold&&!state.exiting&&!open&&!REQUESTED.load(Ordering::Relaxed) {
   let sender=lock_write(&SENDER);let mut queue=lock_write(&OUTBOX);
   let target=!queue.desired(&sender,0,Field::Control,0,true).map_or(state.paused,|v|v.3);
   if queue.push(&sender,0,Field::Control,0,target){record(74,idx as u32,[target as u64,0,0,0,0,0,0,0]);}

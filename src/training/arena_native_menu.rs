@@ -399,6 +399,7 @@ pub fn speed()->u32{VALUE[8].load(Ordering::Relaxed)}
 /// (FUN_710155a000 case 3: period index 0x593b444 = 4, rate 0x523d004 = 120). The game never puts these back itself in
 /// Arena, so any other speed, a match's start and its end do.
 static FAST:AtomicBool=AtomicBool::new(false);
+pub fn fast()->bool{FAST.load(Ordering::Relaxed)}
 unsafe fn period(fast:bool){
  if FAST.swap(fast,Ordering::Relaxed)==fast{return;}
  putw(base()+0x593b444,if fast{4}else{0});putw(base()+0x523d004,if fast{0x78}else{0x3c});
