@@ -54,7 +54,8 @@ const ROWS:[u8;SLOTS]=[1,2,4,12,0,9,10,11,7,8,14,15];
 const DAMAGE_SLOT:[usize;4]=[3,10,0,11];
 const DAMAGE_ROW:[u8;4]=[12,14,1,15];
 static EDIT:AtomicU32=AtomicU32::new(0);
-static BOMA:[AtomicUsize;4]=[AtomicUsize::new(0),AtomicUsize::new(0),AtomicUsize::new(0),AtomicUsize::new(0)];
+/// Each player's damage as of their last simulation callback (f32 bits), for the menu to show; never a fighter pointer.
+static DAMAGE_NOW:[AtomicU32;4]=[ZERO;4];
 pub fn edit_entry()->u32{EDIT.load(Ordering::Relaxed)}
 fn base()->usize{unsafe{getRegionAddress(Region::Text) as usize}}
 unsafe fn p(a:usize)->usize{core::ptr::read_volatile(a as *const usize)}
@@ -65,7 +66,7 @@ unsafe fn putw(a:usize,v:u32){core::ptr::write_volatile(a as *mut u32,v)}
 /// The native menu's last view when it closed (TAIGA-1-US-193): main page row 0 at a match's start.
 static CLOSED_VIEW:AtomicU32=AtomicU32::new(0);
 pub fn closed_view()->u16{CLOSED_VIEW.load(Ordering::Relaxed) as u16}
-pub fn begin(){forget_stock_panes();LABELLED.store(u64::MAX,Ordering::Relaxed);CLOSED_VIEW.store(0,Ordering::Relaxed);EDIT.store(0,Ordering::Relaxed);for b in &BOMA{b.store(0,Ordering::Relaxed);}
+pub fn begin(){forget_stock_panes();LABELLED.store(u64::MAX,Ordering::Relaxed);CLOSED_VIEW.store(0,Ordering::Relaxed);EDIT.store(0,Ordering::Relaxed);for d in &DAMAGE_NOW{d.store(0,Ordering::Relaxed);}
  *training_mod_sync::lock_write(&INPUT)=super::arena_wire::MenuButtons::new();
  INPUT_CONTROLLER.store(0,Ordering::Relaxed);INPUT_MASK.store(0,Ordering::Relaxed);
  INPUT_FRAME.store(0,Ordering::Relaxed);INPUT_LAST.store(u32::MAX,Ordering::Relaxed);
@@ -238,8 +239,7 @@ pub unsafe fn arena_native_set(holder:usize,row:*const u32,value:*const u32,orig
 /// The damage row's number for a player nobody has set this match: their damage now, as offline (TAIGA-1-US-10).
 unsafe fn player_shown(slot:usize,value:u32)->u32{
  if REV[slot].load(Ordering::Relaxed)!=0||DRAFT[slot].load(Ordering::Relaxed)!=u32::MAX{return value;}
- let e=DAMAGE_SLOT.iter().position(|s|*s==slot).unwrap_or(0);let b=BOMA[e].load(Ordering::Relaxed);
- if b==0{return value;}let d=DamageModule::damage(&mut *(b as *mut BattleObjectModuleAccessor),0);
+ let e=DAMAGE_SLOT.iter().position(|s|*s==slot).unwrap_or(0);let d=f32::from_bits(DAMAGE_NOW[e].load(Ordering::Relaxed));
  if d.is_finite(){(d as i32).clamp(0,999) as u32}else{value}
 }
 unsafe fn display_value(menu:usize,row:u8,value:u32){
@@ -340,7 +340,7 @@ unsafe fn arena_native_update(component:usize){
 pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
  if entry>=4||crate::arena_probe::sim()<crate::arena_probe::practice_start_sim(){return;}
  if entry<2{HUMAN[entry].store(boma as *mut _ as usize,Ordering::Relaxed);}
- BOMA[entry].store(boma as *mut _ as usize,Ordering::Relaxed);
+ DAMAGE_NOW[entry].store(DamageModule::damage(boma,0).to_bits(),Ordering::Relaxed);
  if entry==0{globals();}
  combo(boma,entry);
  // No. of CPUs: park or bring back CPU 2 (entry 3) on its first callback after the agreed value changes.
