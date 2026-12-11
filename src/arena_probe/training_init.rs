@@ -6,7 +6,7 @@ static ROUND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0
 /// init_rules once the Team Battle gate passes, cleared by the next init_rules and at the battle's end.
 static QUICK_START: AtomicBool = AtomicBool::new(false);
 static QUICK_START_LOGGED: AtomicBool = AtomicBool::new(false);
-const HEADS: [(usize,[u8;16]);6] = [
+const HEADS: [(usize,[u8;16]);8] = [
     (0x1785b90,[0xff,0x83,0x02,0xd1,0xfc,0x6f,0x04,0xa9,0xfa,0x67,0x05,0xa9,0xf8,0x5f,0x06,0xa9]),
     (0x1513970,[0xff,0x43,0x01,0xd1,0xf7,0x0b,0x00,0xf9,0xf6,0x57,0x02,0xa9,0xf4,0x4f,0x03,0xa9]),
     (0x1555eb0,[0xff,0x43,0x01,0xd1,0xf8,0x5f,0x01,0xa9,0xf6,0x57,0x02,0xa9,0xf4,0x4f,0x03,0xa9]),
@@ -15,6 +15,9 @@ const HEADS: [(usize,[u8;16]);6] = [
     (0x14f7230,[0xff,0x03,0x02,0xd1,0xfc,0x6f,0x02,0xa9,0xfa,0x67,0x03,0xa9,0xf8,0x5f,0x04,0xa9]),
     // The announcer's start calls (load_vc_narration_audiofiles, TAIGA-1-US-198). The same in 13.0.4 and 13.0.5.
     (0x156bb00,[0xff,0x43,0x01,0xd1,0xf7,0x0b,0x00,0xf9,0xf6,0x57,0x02,0xa9,0xf4,0x4f,0x03,0xa9]),
+    // The ready panel's colors by ring order, and where its close calls that when everyone is on one color (TAIGA-1-US-199).
+    (0x18961c0,[0xff,0xc3,0x00,0xd1,0xf4,0x4f,0x01,0xa9,0xfd,0x7b,0x02,0xa9,0xfd,0x83,0x00,0x91]),
+    (0x1894770,[0x20,0x01,0x00,0x14,0xe0,0x03,0x13,0xaa,0x92,0x06,0x00,0x94,0x78,0x00,0x00,0x14]),
 ];
 pub fn signatures_match()->bool {
     crate::training::arena_session::supported() && HEADS.iter().all(|(o,b)|(0..16).all(|i|unsafe {byte(base()+o+i)==b[i]}))
@@ -132,4 +135,24 @@ unsafe fn end_battle(ctx:&mut InlineCtx) {
         record(44,0,[if p==0 {u64::MAX}else{byte(p) as u64},0,0,0,0,0,0,0]);
     }
 }
-pub fn install(){skyline::install_hooks!(init_rules,make_controller,training_constructor,end_battle,appearance_update,narration_start);}
+/// The next `ring_order_colors` call comes from the ready panel closing with everyone on one color.
+static ONE_COLOR: AtomicBool = AtomicBool::new(false);
+/// When the ready panel of a Team Battle Arena closes, the game counts the colors in use (0x7101893958). With only one it
+/// puts everyone back on the ring order's colors (first red, second blue), so two players who picked the same color were
+/// split again on both consoles (TAIGA-1-US-199, seen on hardware by #91's run). This marks that call; the panel opening
+/// makes the same call and must keep it.
+#[skyline::hook(offset=0x1894774,inline)]
+unsafe fn panel_closes_on_one_color(_ctx:&mut InlineCtx) {ONE_COLOR.store(true,Ordering::Relaxed);}
+/// Gives the ring's players their colors by ring order. Skipped for that one call when the match can be practice, that is
+/// when both consoles run the mod and agree: the players keep the color they both picked, and the panel goes on from the
+/// same point as with two colors. Against a console without the mod the game's own split stays. Operation 200 records the
+/// call: skipped, and the two colors before it.
+#[skyline::hook(offset=0x18961c0)]
+unsafe fn ring_order_colors(panel:u64) {
+    if !ONE_COLOR.swap(false,Ordering::Relaxed) {return original!()(panel);}
+    let keep=super::handshake::own_cpu_now().is_some() && super::cpu::room_format()==Some(super::cpu::TEAM_BATTLE);
+    let slots=base()+0x5308770;
+    record(200,0,[keep as u64,word(slots+0x34) as u64,word(slots+0x1c8+0x34) as u64,0,0,0,0,0]);
+    if !keep {original!()(panel);}
+}
+pub fn install(){skyline::install_hooks!(init_rules,make_controller,training_constructor,end_battle,appearance_update,narration_start,panel_closes_on_one_color,ring_order_colors);}
