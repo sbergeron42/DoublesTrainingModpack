@@ -414,6 +414,8 @@ static COMBO_TOTAL:[AtomicU32;4]=[ZERO;4];
 /// Shown: hits, combo damage (f32 bits), last hit's damage (f32 bits), red; and a revision for redrawing.
 static SHOWN:[AtomicU32;4]=[ZERO;4];
 static SHOWN_REV:AtomicU32=AtomicU32::new(0);
+/// The revision whose count colour was last played.
+static COLOURED:AtomicU32=AtomicU32::new(0);
 unsafe fn combo(boma:&mut BattleObjectModuleAccessor,entry:usize){
  if entry==0||entry>=4{return;}
  let count=WorkModule::get_int(boma,0x10000037).max(0) as u32;let total=WorkModule::get_float(boma,0x11);
@@ -500,10 +502,17 @@ pub unsafe fn draw_training(){
   for offset in [0x2e8,0x308,0x318]{label(menu,offset+8,"--");}
   for offset in [0x2f8,0x328]{label(menu,offset+8,"");}
  }else{
-  let split=|bits:u32|{let x=f32::from_bits(bits);let t=(x*10.0).round() as i64;(format!("{}",t/10),format!(".{}",t%10))};
+  // Cut, not rounded, to one decimal, as Training does (1.575 reads 1.5, like the percent on the HUD).
+  let split=|bits:u32|{let x=f32::from_bits(bits);let whole=x as i32;(format!("{}",whole),format!(".{}",((x-whole as f32)*10.0) as i32))};
   let (ti,td)=split(SHOWN[1].load(Ordering::Relaxed));let (di,dd)=split(SHOWN[2].load(Ordering::Relaxed));
   label(menu,0x2e8+8,&ti);label(menu,0x2f8+8,&td);label(menu,0x308+8,&format!("{}",SHOWN[0].load(Ordering::Relaxed)));
   label(menu,0x318+8,&di);label(menu,0x328+8,&dd);
+  // The count's colour, once per new hit: animation 0x2d8 when the victim could have escaped, else 0x2c8 (FUN_71013e8d80).
+  let rev=SHOWN_REV.load(Ordering::Relaxed);
+  if COLOURED.swap(rev,Ordering::Relaxed)!=rev{
+   let at=menu+if SHOWN[3].load(Ordering::Relaxed)!=0{0x2d8}else{0x2c8};
+   if p(at+8)!=0{let play:unsafe extern "C" fn(f32,usize)=core::mem::transmute(base()+0x377aee0);play(1.0,at);}
+  }
  }
 }
 pub fn install(){
