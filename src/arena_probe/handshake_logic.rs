@@ -11,7 +11,8 @@ pub const MAGIC: [u8; 4] = *b"DTMH";
 /// start rows: the session's start settings go over this channel before the match, not through the fighter inputs.
 /// 7: TAIGA-1-US-199: practice only when both players picked the same team color, and the CPUs share one team (a 6 would
 /// start practice on different colors while a 7 plays a normal match).
-pub const PROTOCOL: u8 = 7;
+/// 8: Playtest Build 8 (TAIGA-1-US-211): #88 to #94 merged on Build 7, one past every merged branch.
+pub const PROTOCOL: u8 = 8;
 /// The start-rows packet (TAIGA-1-US-198).
 pub const START_MAGIC: [u8; 4] = *b"DTMS";
 /// A mesh index not known (yet).

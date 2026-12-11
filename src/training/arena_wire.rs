@@ -13,10 +13,11 @@ pub const VERSION:u32=3;
 // merged branch, so a console on any one of them never pairs with this build.
 // 19: TAIGA-1-US-189 adds row D (the DLC fighters) to each Arena CPU (row numbers move).
 // 20: TAIGA-1-US-195 (#90): Speed (row 7) and Combo (row 8) become shared native rows (NATIVE_DEFAULTS 8 -> 10).
-// 23: TAIGA-1-US-194 (#89) (21 is #92 US-197, 22 #91 US-196): Player Damage % per player: P2 (row 14) and CPU 2 (row 15) join P1 (row 12) and CPU 1
-// (row 1) as shared rows (NATIVE_DEFAULTS 10 -> 12).
+// 21: TAIGA-1-US-197 removes the Arena CPU fighter rows from the catalogue (row numbers move); 20 is TAIGA-1-US-195's.
 // 22: TAIGA-1-US-196 lets No. of CPUs (native row 0) carry 3: one CPU, CPU 2 in (CPU 1 parked). A build of 19-21 would
 // reject that value. 20 is TAIGA-1-US-195's, 21 TAIGA-1-US-197's.
+// 23: TAIGA-1-US-194 (#89) (21 is #92 US-197, 22 #91 US-196): Player Damage % per player: P2 (row 14) and CPU 2 (row 15) join P1 (row 12) and CPU 1
+// (row 1) as shared rows (NATIVE_DEFAULTS 10 -> 12).
 // 24: Playtest Build 8 (TAIGA-1-US-211): #88 to #94 merged on Build 7, one past every merged branch.
 pub const SCHEMA:u16=24;
 // Native UI input is consumed after sampling. Do not use the game's just_down

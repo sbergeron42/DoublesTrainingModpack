@@ -1591,6 +1591,14 @@ static HID_POLL_CURRENT: AtomicU64 = AtomicU64::new(0);
 /// Whether the hid polling thread has been started.
 static HID_POLL_STARTED: AtomicBool = AtomicBool::new(false);
 
+/// The buttons held on any of this console's controllers, from the background hid polling thread (started on the first
+/// call). For a select's own controls (the Arena select's CPU panel toggle, TAIGA-1-US-197).
+pub(crate) fn hid_buttons() -> u64 {
+    ensure_hid_poll_thread();
+    HID_POLL_CURRENT.load(Ordering::Relaxed)
+}
+pub(crate) const HID_BUTTON_X: u64 = HID_X;
+
 /// Start the background hid polling thread (idempotent — only starts once).
 fn ensure_hid_poll_thread() {
     if HID_POLL_STARTED.swap(true, Ordering::SeqCst) {
