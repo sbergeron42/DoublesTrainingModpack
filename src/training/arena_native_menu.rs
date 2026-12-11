@@ -207,8 +207,8 @@ static NATIVE_HOOKED:AtomicBool=AtomicBool::new(false);
 pub unsafe fn arena_native_set(holder:usize,row:*const u32,value:*const u32,original:&dyn Fn(usize,*const u32,*const u32)){
  if !super::arena::active()||INTERNAL.load(Ordering::Relaxed){original(holder,row,value);return;}
  let r=*row;let mut v=(*value as i32).max(0).min(999) as u16;
- // Speed (TAIGA-1-US-195): Right from x1 goes to 1/2, Left from 1/2 back to x1, past the offline-only 1 Frame and 2/3.
- if r==7{let cur=field(p(holder+8),7);if v==2||v==3{v=if cur>=4{1}else{4};}else if v>5{v=5;}}
+ // Speed (TAIGA-1-US-195): Right from x1 goes to 2/3, Left from 2/3 back to x1, past the offline-only 1 Frame.
+ if r==7{let cur=field(p(holder+8),7);if v==2{v=if cur>=3{1}else{3};}else if v>5{v=5;}}
  if r<=12&&native_valid(r as u8,v)&&super::arena_menu::paused()&&!super::arena_menu::is_open()&&!super::arena_menu::exiting(){
   // Native UI also calls this setter each frame to refresh its current row.
   // Only a change from the displayed value represents a new local intent.
@@ -395,12 +395,25 @@ static GLOBALS:AtomicU32=AtomicU32::new(u32::MAX);
 static SPEED:AtomicU32=EMPTY;
 static SPEED_SLOT:AtomicU32=AtomicU32::new(0xff);
 pub fn speed()->u32{VALUE[8].load(Ordering::Relaxed)}
+/// 2/3 runs the main loop's simulation at 120 steps a second (two a screen frame), each at 1/3 speed, as Training does
+/// (FUN_710155a000 case 3: period index 0x593b444 = 4, rate 0x523d004 = 120). The game never puts these back itself in
+/// Arena, so any other speed, a match's start and its end do.
+static FAST:AtomicBool=AtomicBool::new(false);
+unsafe fn period(fast:bool){
+ if FAST.swap(fast,Ordering::Relaxed)==fast{return;}
+ putw(base()+0x593b444,if fast{4}else{0});putw(base()+0x523d004,if fast{0x78}else{0x3c});
+}
+/// The practice is over on this console: normal speed, whatever was set.
+pub unsafe fn speed_end(){
+ period(false);let t=p(base()+0x52c3610);let s=SPEED_SLOT.swap(0xff,Ordering::Relaxed) as usize;
+ if t!=0&&s<16{put(t+0x20+s*2,0);put(t+0x21+s*2,1);put(t+0x40,1);}
+}
 pub fn combo_on()->bool{VALUE[9].load(Ordering::Relaxed)!=0}
 unsafe fn apply_speed(){
  let want=VALUE[8].load(Ordering::Relaxed);let t=p(base()+0x52c3610);if t==0||SPEED.load(Ordering::Relaxed)==want{return;}
  let s=SPEED_SLOT.swap(0xff,Ordering::Relaxed) as usize;
  if s<16{put(t+0x20+s*2,0);put(t+0x21+s*2,1);put(t+0x40,1);}
- let mag:u8=match want{4=>2,5=>4,_=>0};let mut slot=0xffu32;
+ let mag:u8=match want{3=>3,4=>2,5=>4,_=>0};period(want==3);let mut slot=0xffu32;
  if mag!=0{if let Some(i)=(0..16usize).find(|i|b(t+0x20+i*2)==0){put(t+0x20+i*2,1);put(t+0x21+i*2,mag);put(t+0x40,1);slot=i as u32;SPEED_SLOT.store(slot,Ordering::Relaxed);}}
  SPEED.store(want,Ordering::Relaxed);
  crate::arena_probe::record(175,0,[want as u64,mag as u64,slot as u64,crate::arena_probe::sim() as u64,0,0,0,0]);
@@ -488,7 +501,7 @@ pub unsafe fn draw_training(){
   0=>Some("No. of CPUs (shared): 1 takes CPU 2 out of play on both consoles."),
   3=>Some("Trajectory Guide: offline only. Training's launch-path recorder doesn't run in Arena."),
   5=>Some("Items: not available online yet."),
-  7=>Some("Speed (shared): 1/2 and 1/4 slow both consoles together. 1 Frame and 2/3 are offline only."),
+  7=>Some("Speed (shared): slows both consoles together. 1 Frame is offline only."),
   13=>Some("Quit Training for both players and return to the Arena."),
   _=>None}};
  // Text references have their pane handle at +8; numeric references above

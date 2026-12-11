@@ -173,9 +173,9 @@ pub unsafe fn draw_native(root:&Pane){
  // Combo (TAIGA-1-US-195): Do Not Display hides the right-hand numbers, as offline.
  if let Some(p)=find(root,"status_R_numbers"){p.set_visible(super::arena_native_menu::combo_on());}
  // Speed badge (top right), as offline shows it when the speed isn't x1.
- {let s=super::arena_native_menu::speed();let on=s==4||s==5;
+ {let s=super::arena_native_menu::speed();let on=s==3||s==4||s==5;
   for name in ["pic_speed","pic_icn_speed","set_txt_speed"]{if let Some(p)=find(root,name){p.alpha=if on{255}else{0};}}
-  if on{if let Some(p)=find(root,"set_txt_speed"){p.as_textbox().set_text_string(if s==4{"1/2"}else{"1/4"});}}}
+  if on{if let Some(p)=find(root,"set_txt_speed"){p.as_textbox().set_text_string(match s{3=>"2/3",4=>"1/2",_=>"1/4"});}}}
  // Items is greyed online (TAIGA-1-US-193, the user: not working online yet); arena_native_menu ignores A on it.
  if let Some(items)=find(root,"set_main_items"){for name in ["wnd_bg_00","set_txt_title","pic_00"]{if let Some(p)=find(items,name){p.alpha=90;}}}
  let Some(panel)=find(root,"TrModMenu") else{return;};

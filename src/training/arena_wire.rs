@@ -94,8 +94,8 @@ pub fn view_valid(v:u16)->bool {let row=v&31;let page=(v>>5)&3;v==256||v<64&&((p
 /// The Vanilla Training Menu's shared rows: CPU damage, fixed damage, CPU behavior, P1 damage, and (TAIGA-1-US-182) No. of CPUs.
 pub fn native_slot(row:u8)->Option<usize>{match row{1=>Some(0),2=>Some(1),4=>Some(2),12=>Some(3),0=>Some(4),9=>Some(5),10=>Some(6),11=>Some(7),7=>Some(8),8=>Some(9),_=>None}}
 pub fn native_valid(row:u8,value:u16)->bool{match row{1|12=>value<=999,2|9|11=>value<=1,4=>(1..=7).contains(&value),0=>(1..=2).contains(&value),10=>(1..=3).contains(&value),
- // Speed (TAIGA-1-US-195): x1, 1/2, 1/4 (the game's 1, 4, 5). 1 Frame (2) and 2/3 (3) stay offline only.
- 7=>matches!(value,1|4|5),8=>value<=1,_=>false}}
+ // Speed (TAIGA-1-US-195): x1, 2/3, 1/2, 1/4 (the game's 1, 3, 4, 5). 1 Frame (2) stays offline only.
+ 7=>matches!(value,1|3|4|5),8=>value<=1,_=>false}}
 /// Each shared native row's value at practice start, by slot (TAIGA-1-US-182): CPU damage 0, fixed damage Off, CPU
 /// behavior Stop, P1 damage 0, No. of CPUs 2, Invincibility display Off, CPU Shuffling None (the game's 1), Stale
 /// Moves On (as offline Team Training, which turns it on at session start).
@@ -327,7 +327,7 @@ impl Outbox {
    let src=r as usize%2;assert!(matches!(a.apply(src,p),Applied::Native{..}));b.apply(src,p);assert_eq!(a.signature(),b.signature());assert_eq!(a.apply(src,p),Applied::Duplicate);seq[src]=(seq[src]+1)&15;
   }}
   for r in [0,3,5,6,7,10,13,14,15]{assert!(!native_valid(r,0));}
-  assert!(native_valid(7,1)&&!native_valid(7,2)&&!native_valid(7,3)&&native_valid(7,4)&&native_valid(7,5)&&!native_valid(7,6)&&native_valid(8,0)&&!native_valid(8,2));
+  assert!(native_valid(7,1)&&!native_valid(7,2)&&native_valid(7,3)&&native_valid(7,4)&&native_valid(7,5)&&!native_valid(7,6)&&native_valid(8,0)&&!native_valid(8,2));
   assert!(native_valid(9,1)&&!native_valid(9,2)&&native_valid(11,0)&&!native_valid(11,2)&&native_valid(10,3)&&!native_valid(10,4));
   assert_eq!(Session::new().native,NATIVE_DEFAULTS);
   assert!(native_valid(0,1)&&native_valid(0,2)&&!native_valid(0,3));assert_eq!(Session::new().native[4],2);

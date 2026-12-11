@@ -305,7 +305,7 @@ pub fn finish(){
    if picks{if let Ok(m)=serde_json::from_value(mine){menu=m;changed=true;}}
   }}
  *lock_write(&MENU)=menu;
- unsafe{super::save_states::arena_end();}
+ unsafe{super::save_states::arena_end();super::arena_native_menu::speed_end();}
  lock_write(&HIDDEN_IDS).clear();
  crate::common::menu::arena_restore_app();
  if changed{crate::common::menu::arena_save();}
