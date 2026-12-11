@@ -206,6 +206,9 @@ static NATIVE_HOOKED:AtomicBool=AtomicBool::new(false);
 pub unsafe fn arena_native_set(holder:usize,row:*const u32,value:*const u32,original:&dyn Fn(usize,*const u32,*const u32)){
  if !super::arena::active()||INTERNAL.load(Ordering::Relaxed){original(holder,row,value);return;}
  let r=*row;let v=(*value as i32).max(0).min(999) as u16;
+ // The game's own step runs past 2 (it clamps in the setter); 3 is this row's one-CPU-with-CPU-2 value, set only by L/R
+ // (TAIGA-1-US-196), so a step to it is dropped.
+ if r==0&&v>2{return;}
  if r<=12&&native_valid(r as u8,v)&&super::arena_menu::paused()&&!super::arena_menu::is_open()&&!super::arena_menu::exiting(){
   // Native UI also calls this setter each frame to refresh its current row.
   // Only a change from the displayed value represents a new local intent.
@@ -313,7 +316,7 @@ pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
  // its first callback after the agreed value changes.
  if entry>=2 {
   let want=parks(VALUE[4].load(Ordering::Relaxed))==entry;
-  if PARKED[3].load(Ordering::Relaxed)!=want {
+  if PARKED[entry].load(Ordering::Relaxed)!=want {
    KineticModule::clear_speed_all(boma);
    if want {
     StatusModule::change_status_request(boma,*FIGHTER_STATUS_KIND_STANDBY,false);
