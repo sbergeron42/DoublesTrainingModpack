@@ -9,7 +9,9 @@ pub const MAGIC: [u8; 4] = *b"DTMH";
 /// 5: TAIGA-1-US-189: CPU picks 71..=82 are the DLC fighters (a build of 4 would read them as Same as P1).
 /// 6: TAIGA-1-US-198: the hello also carries the two start-row digests, and a second packet (`START_MAGIC`) carries the
 /// start rows: the session's start settings go over this channel before the match, not through the fighter inputs.
-pub const PROTOCOL: u8 = 6;
+/// 7: TAIGA-1-US-199: practice only when both players picked the same team color, and the CPUs share one team (a 6 would
+/// start practice on different colors while a 7 plays a normal match).
+pub const PROTOCOL: u8 = 7;
 /// The start-rows packet (TAIGA-1-US-198).
 pub const START_MAGIC: [u8; 4] = *b"DTMS";
 /// A mesh index not known (yet).

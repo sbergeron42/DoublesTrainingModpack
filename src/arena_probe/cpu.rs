@@ -8,6 +8,8 @@ const STRIDE: usize = 0x1c8;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static PREPARING: AtomicBool = AtomicBool::new(false);
 static SETUPS: AtomicU32 = AtomicU32::new(0);
+/// The CPUs' team for this match, for `finalize`.
+static CPU_TEAM: AtomicU32 = AtomicU32::new(1);
 /// Arena practice CPUs fill slots 2..CPU_END (two CPUs). One CPU did not change the 45 fps of TAIGA-1-US-172: the
 /// cost was the Arena draw code, not the CPUs.
 const CPU_END: usize = 4;
@@ -15,6 +17,14 @@ const CPU_END: usize = 4;
 /// guest before match setup (agent repo knowledge/arena-room-settings.md): 1 = 4-Player Smash, 2 = 3-Player Smash,
 /// 3 = 1-on-1, 4 = Team Battle. Every other Arena, and Team Battle with three or four humans, stays vanilla.
 pub(super) const TEAM_BATTLE: u8 = 4;
+/// A match slot's team color (TAIGA-1-US-199): the player's pick on the ready panel, carried to both consoles in the room's
+/// player record (+0x3c; 0x71016eb370 copies it here). The game's HUD and fighter setup take the team from it.
+const SLOT_TEAM: usize = 0x34;
+/// The two humans' team if they picked the same color, which is what asks for practice; None is a vanilla match. Read by
+/// the rules step (training_init) and the CPU setup below, after both humans' slots are filled in.
+pub(super) unsafe fn practice_team() -> Option<u32> {
+    super::teams::practice_team(word(base()+SLOT+SLOT_TEAM), word(base()+SLOT+STRIDE+SLOT_TEAM))
+}
 const ROOM_HOLDER: usize = 0x52c4c58;
 const ROOM_FORMAT: usize = 0x9dc7;
 /// The current Arena room's Format, read from *(*(*(main + 0x52c4c58) + 8) + 0x88) + 0x9dc7; None without a room.
@@ -63,8 +73,13 @@ unsafe fn prepare() {
         // Two humans in a Team Battle Arena: the CPUs make it the 2v2 the format expects. Both consoles must run the
         // mod (TAIGA-1-US-177): the handshake's answer as latched by this match's rules setup (training_init).
         let peer=super::handshake::latched();
-        let valid=humans && format==Some(TEAM_BATTLE) && peer;
-        note(15,ordinal,[format.map_or(u64::MAX,|f|f as u64),humans as u64,valid as u64,peer as u64,0,0,0,0]);
+        // Both humans on the same team color (TAIGA-1-US-199); on different colors it's an ordinary 1v1.
+        let team=practice_team();
+        let valid=humans && format==Some(TEAM_BATTLE) && peer && team.is_some();
+        let cpus=super::teams::cpu_team(team.unwrap_or(0));
+        CPU_TEAM.store(cpus,Ordering::Relaxed);
+        note(15,ordinal,[format.map_or(u64::MAX,|f|f as u64),humans as u64,valid as u64,peer as u64,
+            word(base()+SLOT+SLOT_TEAM) as u64,word(base()+SLOT+STRIDE+SLOT_TEAM) as u64,cpus as u64,0]);
         ACTIVE.store(false,Ordering::Relaxed);
         // The mod menu's CPU picks as both consoles agreed them (handshake, TAIGA-1-US-183); fighter 0 = Same as P1.
         let pick=super::handshake::latched_pick();
@@ -78,7 +93,7 @@ unsafe fn prepare() {
             for i in 0x28..0x60 { put8(dst+i,byte(src+i)); }
             put32(dst+0x28,(slot+1) as u32); // native one-based slot index
             put32(dst+0x30,1); // CPU kind
-            put32(dst+0x34,slot as u32);
+            put32(dst+SLOT_TEAM,cpus); // both CPUs on one team, never the humans' (TAIGA-1-US-199)
             put8(dst+0x48,(byte(src+0x48)+slot as u8-1)%8);
             put8(dst+0x49,1); // level 1; native AI (not Training Stop)
             let (fighter,costume)=(pick[(slot-2)*2] as usize,pick[(slot-2)*2+1]);
@@ -126,7 +141,7 @@ unsafe fn finalize() {
         put32(p+0x10,(slot+1) as u32);
         put32(p+0x14,slot as u32);
         put32(p+0x1c,u32::MAX);
-        put32(p+0x24,slot as u32);
+        put32(p+0x24,CPU_TEAM.load(Ordering::Relaxed)); // the team, as the game's own setup has it in a team battle
         note(14,slot as u32,[1,after as u64,word(base()+0x5314494) as u64,
             byte(p+10) as u64,word(p+0xc) as u64,word(p+0x1c) as u64,0,0]);
         }

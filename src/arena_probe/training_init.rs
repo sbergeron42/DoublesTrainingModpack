@@ -47,9 +47,12 @@ unsafe fn init_rules(config:usize) {
         && pointer(slots+0x40)>>56==0xc1;
     // Same gate as the CPUs (cpu::prepare): practice rules only in a Team Battle Arena (TAIGA-1-US-175).
     let format=super::cpu::room_format();
-    record(48,0,[format.map_or(u64::MAX,|f|f as u64),valid as u64,peer as u64,0,0,0,0,0]);
+    // Both humans on the same team color, picked on the ready panel (TAIGA-1-US-199).
+    let team=super::cpu::practice_team();
+    record(48,0,[format.map_or(u64::MAX,|f|f as u64),valid as u64,peer as u64,
+        word(slots+0x34) as u64,word(slots+0x1c8+0x34) as u64,team.is_some() as u64,byte(base()+0x52c51e8) as u64,0]);
     // Practice only when every console in the Arena answered the handshake; otherwise a vanilla match.
-    if !valid || format!=Some(super::cpu::TEAM_BATTLE) || !peer {return;}
+    if !valid || format!=Some(super::cpu::TEAM_BATTLE) || !peer || team.is_none() {return;}
     // Both consoles start this practice match from the same CPU rows: the agreed picks, each CPU from its owner
     // (TAIGA-1-US-184). Not on the fallback, which would drop a player's own pick.
     if super::handshake::latched_pick_agreed() { crate::training::arena::adopt_cpu_picks(super::handshake::latched_pick()); }
@@ -59,6 +62,9 @@ unsafe fn init_rules(config:usize) {
     // Keep compact Arena 0x14, its factory choice, pause policy and network path.
     // Native zero-limit rules; clear the derived timer enable/display flags too.
     put32(r+0x48,0);put8(r+0xe,0);put8(r+0x10,0);
+    // Team battle (0x71052c51e8): the game sets it when at least two teams are in use (0x71017ac9d0), and it counted before
+    // the CPUs' slots are filled, with both humans on one team (TAIGA-1-US-199). The CPUs are the second team.
+    put8(r+0x38,1);
     if round>=1 {
         put8(r+2,0); // native Time rules: respawns without a finite stock budget
         put32(r+0x4c,0);
