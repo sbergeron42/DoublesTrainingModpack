@@ -26,9 +26,9 @@ pub(super) unsafe fn practice_team() -> Option<u32> {
     super::teams::practice_team(word(base()+SLOT+SLOT_TEAM), word(base()+SLOT+STRIDE+SLOT_TEAM))
 }
 /// The team rule (0x710530a9c0). With it on, the fighter setup gives each fighter its slot's team when at least two teams
-/// are in use (0x71017ac9d0); off, its player number. The game turns it off for two players in a Team Battle Arena, which
-/// is why two red players came out red and blue (TAIGA-1-US-199, read on both consoles in a match). The versus screen
-/// takes its colors by it too, so it stays on until the fight begins.
+/// are in use (0x71017ac9d0); off, its player number. The game turns it off as the ready panel closes with everyone on one
+/// color (with two colors it stays on), which is why two red players came out red and blue (TAIGA-1-US-199, read on both
+/// consoles). The versus screen takes its colors by it too, so it stays on until the fight begins.
 const TEAM_RULE: usize = 0x530a9c0;
 /// The game's own value while a practice match holds the rule on; NO_RULE when it doesn't.
 static HELD_RULE: AtomicU32 = AtomicU32::new(NO_RULE);
