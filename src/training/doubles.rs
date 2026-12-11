@@ -28,6 +28,8 @@ const HID_A: u64 = 1 << 0;
 const HID_X: u64 = 1 << 2;
 const HID_L: u64 = 1 << 6;
 const HID_R: u64 = 1 << 7;
+/// D-pad right, and the left stick held right.
+const HID_RIGHT: u64 = 1 << 14 | 1 << 18;
 
 use crate::common::{FIGHTER_MANAGER_ADDR, MENU, TRAINING_MENU_ADDR};
 use crate::common::text_box::SmashTextBox;
@@ -3105,6 +3107,18 @@ unsafe fn solo_row_set(asked: i32) -> Option<i32> {
     Some(second.max(highest_human(count)).clamp(1, 3))
 }
 
+/// Right on No. of Players while the last CPU slot is the one kept: the game's count is already 3, its highest, so the
+/// game never asks for more and `solo_row_set` isn't called with a step. Goes to two CPUs as Right does below 3. Called on
+/// release, so the game can't take the same press as a second step.
+unsafe fn solo_right_at_max() {
+    if SOLO_PICK.load(Ordering::Relaxed) == 0 || crate::training::arena::active() || game_cpu_count() != 3 {
+        return;
+    }
+    if let Some(count) = solo_row_set(4) {
+        solo_set_count(count);
+    }
+}
+
 /// Every frame for each fighter in team mode: holds a parked CPU out of play, or brings it back once. Returns
 /// whether the fighter is parked (the caller skips its CPU behavior).
 pub unsafe fn solo_park_tick(boma: &mut BattleObjectModuleAccessor, entry: i32) -> bool {
@@ -3466,7 +3480,7 @@ unsafe fn pane_named(pane: *const Pane, name: &str) -> bool {
         && stored[bytes.len()] == 0
 }
 
-/// L (bit 0), R (bit 1) and A (bit 2) held on any controller, from the game's controller state (a GameCube
+/// L (bit 0), R (bit 1), A (bit 2) and Right (bit 3) held on any controller, from the game's controller state (a GameCube
 /// controller's L and R triggers read as l() and r() there too), or from the HID poll before the game has
 /// controllers.
 unsafe fn switch_buttons_held() -> u64 {
@@ -3479,7 +3493,8 @@ unsafe fn switch_buttons_held() -> u64 {
             let b = (*(addr as *const Controller)).current_buttons;
             held |= (b.l() || b.real_digital_l()) as u64
                 | ((b.r() || b.real_digital_r()) as u64) << 1
-                | (b.a() as u64) << 2;
+                | (b.a() as u64) << 2
+                | ((b.dpad_right() || b.l_right()) as u64) << 3;
         }
     }
     if !any {
@@ -3487,7 +3502,8 @@ unsafe fn switch_buttons_held() -> u64 {
         let buttons = HID_POLL_CURRENT.load(Ordering::Relaxed);
         held = (buttons & HID_L != 0) as u64
             | ((buttons & HID_R != 0) as u64) << 1
-            | ((buttons & HID_A != 0) as u64) << 2;
+            | ((buttons & HID_A != 0) as u64) << 2
+            | ((buttons & HID_RIGHT != 0) as u64) << 3;
     }
     held
 }
@@ -3588,6 +3604,9 @@ pub unsafe fn cpu_behavior_menu_draw(root: &Pane, menu_open: bool) {
     }
     cpu_behavior_key_help(root, switch.map(|(_, text)| text));
     solo_apply_switch();
+    if cursor == ROW_PLAYER_COUNT && released & 0b1000 != 0 {
+        solo_right_at_max();
+    }
 
     let behavior_cpu = if cpus.len() > 1 { edit_entry(&CPU_BEHAVIOR_EDIT, &cpus) } else { None };
     CPU_BEHAVIOR_TITLE.update(root, behavior_cpu, None);
