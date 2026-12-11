@@ -27,8 +27,18 @@ pub(super) unsafe fn practice_team() -> Option<u32> {
 }
 /// The team rule (0x710530a9c0). With it on, the fighter setup gives each fighter its slot's team when at least two teams
 /// are in use (0x71017ac9d0); off, its player number. The game turns it off for two players in a Team Battle Arena, which
-/// is why two red players came out red and blue (TAIGA-1-US-199, read on both consoles in a match).
+/// is why two red players came out red and blue (TAIGA-1-US-199, read on both consoles in a match). The versus screen
+/// takes its colors by it too, so it stays on until the fight begins.
 const TEAM_RULE: usize = 0x530a9c0;
+/// The game's own value while a practice match holds the rule on; NO_RULE when it doesn't.
+static HELD_RULE: AtomicU32 = AtomicU32::new(NO_RULE);
+const NO_RULE: u32 = u32::MAX;
+/// The fight begins: the team rule goes back to the game's value, so the match report and the room see no change. A match
+/// cut off while loading leaves it on, the lobby's own value in a Team Battle Arena.
+pub(super) unsafe fn release_team_rule() {
+    let rule=HELD_RULE.swap(NO_RULE,Ordering::Relaxed);
+    if rule!=NO_RULE {put8(base()+TEAM_RULE,rule as u8);}
+}
 const ROOM_HOLDER: usize = 0x52c4c58;
 const ROOM_FORMAT: usize = 0x9dc7;
 /// The current Arena room's Format, read from *(*(*(main + 0x52c4c58) + 8) + 0x88) + 0x9dc7; None without a room.
@@ -117,13 +127,13 @@ unsafe fn prepare() {
         }
     }
     PREPARING.store(true,Ordering::Relaxed);
-    // A practice match is a real team match: the rule is on while the game sets its fighters up, then back as it was, so the
-    // room's own state (shared with the other console) and the match report see no change.
-    let practice=word(base()+0x53050f0)==ARENA && ACTIVE.load(Ordering::Relaxed);
-    let rule=byte(base()+TEAM_RULE);
-    if practice {put8(base()+TEAM_RULE,1);}
+    // A practice match is a real team match: the rule is on from here until the fight begins (release_team_rule).
+    HELD_RULE.store(NO_RULE,Ordering::Relaxed);
+    if word(base()+0x53050f0)==ARENA && ACTIVE.load(Ordering::Relaxed) {
+        HELD_RULE.store(byte(base()+TEAM_RULE) as u32,Ordering::Relaxed);
+        put8(base()+TEAM_RULE,1);
+    }
     original!()();
-    if practice {put8(base()+TEAM_RULE,rule);}
     PREPARING.store(false,Ordering::Relaxed);
     if word(base()+0x53050f0)==ARENA {
         let mut kinds=[0u64;8];

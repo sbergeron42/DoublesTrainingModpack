@@ -103,6 +103,7 @@ unsafe fn training_constructor(_ctx:&mut InlineCtx) {if observing(){snapshot(43)
 #[skyline::hook(offset=0x14f7230)]
 unsafe fn appearance_update(x0:u64,x1:u64,x2:u64,x3:u64)->u32 {
     if !QUICK_START.load(Ordering::Relaxed) {return original!()(x0,x1,x2,x3);}
+    super::cpu::release_team_rule(); // the versus screen is gone (TAIGA-1-US-199)
     if !QUICK_START_LOGGED.swap(true,Ordering::Relaxed) {record(125,0,[2,sim() as u64,0,0,0,0,0,0]);}
     2
 }
