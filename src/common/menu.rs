@@ -236,7 +236,13 @@ fn close_menu(app: &training_mod_tui::App<'static>) {
 /// with each CPU's profile choice fixed (`assign`), its navigation fresh. The settings then arrive over arena_wire.
 pub fn arena_reset_app(assign: [u8; training_mod_tui::MAX_CPU_SLOTS]) {
     let mut app = lock_write(&QUICK_MENU_APP);
-    *app = unsafe { create_app() };
+    *app = arena_default_app(assign);
+}
+
+/// The TUI an Arena session starts from (Build 5's defaults), as a value: `arena_reset_app` puts it in QUICK_MENU_APP,
+/// and the start rows (TAIGA-1-US-198) are computed against a private one.
+pub fn arena_default_app(assign: [u8; training_mod_tui::MAX_CPU_SLOTS]) -> training_mod_tui::App<'static> {
+    let mut app = unsafe { create_app() };
     let defaults = serde_json::to_string(&training_mod_consts::BASE_MENU).expect("Could not serialize BASE_MENU");
     app.update_all_from_json(&defaults);
     app.serialized_default_settings = defaults;
@@ -244,6 +250,7 @@ pub fn arena_reset_app(assign: [u8; training_mod_tui::MAX_CPU_SLOTS]) {
         serde_json::to_string(&CpuProfile::default()).expect("Could not serialize the default profile");
     app.cpu_profile_assign = assign;
     app.cpu_is_active = [false, true, true];
+    app
 }
 
 /// Arena practice (TAIGA-1-US-181): take the rows `hidden` names out of the session's TUI, so the menu shows only rows
@@ -251,7 +258,11 @@ pub fn arena_reset_app(assign: [u8; training_mod_tui::MAX_CPU_SLOTS]) {
 /// goes (Partner, Input Recording, Buttons, Save States). Run after the session's setting catalogue is built from the
 /// full menu, so the wire's Row ids don't change; both consoles filter alike. `arena_restore_app` rebuilds the full menu.
 pub fn arena_hide_rows(hidden: fn(&str) -> bool) {
-    let mut app = lock_write(&QUICK_MENU_APP);
+    hide_rows_in(&mut lock_write(&QUICK_MENU_APP), hidden);
+}
+
+/// `arena_hide_rows` on a given TUI (TAIGA-1-US-198: also the private one the start rows are computed against).
+pub fn hide_rows_in(app: &mut training_mod_tui::App<'static>, hidden: fn(&str) -> bool) {
     fn filter<'a>(tab: &mut training_mod_tui::Tab<'a>, hidden: fn(&str) -> bool) {
         let kept: Vec<_> = tab.submenus.as_vec().into_iter().filter(|s| !hidden(s.id)).collect();
         if kept.len() != tab.submenus.len() {

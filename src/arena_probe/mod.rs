@@ -16,7 +16,7 @@ use skyline::hooks::{getRegionAddress, InlineCtx, Region};
 const CAPACITY: usize = 4096;
 const DIRECTORY: &str = "sd:/ultimate/arena-training-probe";
 mod cpu;
-mod handshake;
+pub(crate) mod handshake;
 pub mod ko_count;
 mod training_init;
 const SIGNATURES: [(usize, [u8; 16]); 3] = [
@@ -45,6 +45,7 @@ impl Event {
         mode:0, selector:0, callback:0, sim:0, thread:0, event:[0;32], values:[0;8] };
 }
 mod queue;
+mod teams;
 static QUEUE: queue::Queue<Event, CAPACITY> = queue::Queue::new();
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static CALL: AtomicU64 = AtomicU64::new(1);
