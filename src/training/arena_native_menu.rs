@@ -330,6 +330,8 @@ unsafe fn arena_native_update(component:usize){
   // Rows 14/15 have no menu field; row 1 shows the edited player (below).
   match ROWS[i]{1|14|15=>{},r=>display_value(menu,r,if preview==u32::MAX{values[i] as u32}else{preview})}
  }
+ // CPU 2 left play while its row was showing: show CPU 1's instead.
+ if EDIT.load(Ordering::Relaxed)==3&&parked(3){EDIT.store(2,Ordering::Relaxed);LABELLED.store(u64::MAX,Ordering::Relaxed);}
  {let s=DAMAGE_SLOT[EDIT.load(Ordering::Relaxed) as usize&3];let pv=DRAFT[s].load(Ordering::Relaxed);
   display_value(menu,1,player_shown(s,if pv==u32::MAX{values[s] as u32}else{pv}));}
  let stamp=w(state+0x200)|(b(state+0x22d) as u32)<<8|(b(state+0x22e) as u32)<<9|(b(state+0x22f) as u32)<<10|(w(menu+0x7f0)<<16);
