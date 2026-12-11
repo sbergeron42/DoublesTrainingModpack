@@ -36,13 +36,20 @@ const ZERO:AtomicU32=AtomicU32::new(0);
 static VALUE:[AtomicU32;SLOTS]=[ZERO;SLOTS];
 static REV:[AtomicU32;SLOTS]=[ZERO;SLOTS];
 static SHUFFLE:[AtomicU32;4]=[EMPTY;4];
-/// No. of CPUs (TAIGA-1-US-182): with 1, CPU 2 (entry 3) is parked: in the game's STANDBY status (hidden, out of play,
+/// No. of CPUs (TAIGA-1-US-182): with 1, CPU 2 (entry 3) is parked; with 3 (shown as 1, TAIGA-1-US-196) CPU 1 (entry 2) is: in the game's STANDBY status (hidden, out of play,
 /// as a Pokemon Trainer's benched Pokemon), its AI, mash and menu adapters skipped. Applied on its first simulation
-/// callback after the agreed value changes, the same frame on both consoles; 2 brings it back at its reset position.
-/// CPU 2's position (x, y) and facing when parked, as f32 bits.
-static PARK_POS:[AtomicU32;3]=[AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0)];
+/// callback after the agreed value changes, the same frame on both consoles; 2 brings it back where it was parked.
+/// Each CPU's position (x, y) and facing when parked, as f32 bits. One set each: switching the single CPU parks one and
+/// brings the other back in the same frame.
+static PARK_POS:[[AtomicU32;3];2]=[[ZERO;3],[ZERO;3]];
 static PARKED:[AtomicBool;4]=[AtomicBool::new(false),AtomicBool::new(false),AtomicBool::new(false),AtomicBool::new(false)];
 pub fn parked(entry:usize)->bool{entry<4&&PARKED[entry].load(Ordering::Relaxed)}
+/// The entry No. of CPUs parks for an agreed value: 1 parks CPU 2 (entry 3), 3 parks CPU 1 (entry 2), 2 none.
+pub const fn parks(value:u32)->usize{match value{1=>3,3=>2,_=>usize::MAX}}
+/// Which single CPU the player last chose (1 or 3), so Left from 2 returns to it (TAIGA-1-US-196).
+static SOLO:AtomicU32=AtomicU32::new(1);
+/// No. of CPUs as this console shows it: its own pending edit, else the agreed value.
+fn cpu_count()->u32{let d=DRAFT[4].load(Ordering::Relaxed);if d!=u32::MAX{d}else{super::arena_menu::native_values()[4] as u32}}
 static DAMAGE_REV:[AtomicU32;4]=[EMPTY;4];
 static BEHAVIOR:[AtomicU32;4]=[EMPTY;4];
 static FIXED:[AtomicU32;4]=[EMPTY;4];
@@ -150,10 +157,14 @@ pub unsafe fn input(c:&mut crate::common::input::Controller){
    let i=rows.iter().position(|r|*r==row).unwrap_or(0);let next=rows[(i+if down.dpad_down()||repeat&4!=0{1}else{rows.len()-1})%rows.len()]|(page<<5);
    super::arena_menu::submit_view(next);shared_view(next);consumed=true;
   }else if page==0&&row==1&&(down.l()||down.r()){
-   // Player Damage % (TAIGA-1-US-194): L/R picks the player this console's row edits; CPU 2 is skipped while parked.
+   // Player Damage % (TAIGA-1-US-194): L/R picks the player this console's row edits; a parked CPU is skipped.
    let mut e=EDIT.load(Ordering::Relaxed);
-   for _ in 0..4{e=(e+if down.r(){1}else{3})%4;if !(e==3&&parked(3)){break;}}
+   for _ in 0..4{e=(e+if down.r(){1}else{3})%4;if !parked(e as usize){break;}}
    EDIT.store(e,Ordering::Relaxed);LABELLED.store(u64::MAX,Ordering::Relaxed);consumed=true;
+  }else if page==0&&row==0&&(down.l()||down.r())&&down.l()!=down.r(){
+   // One CPU: L/R picks which one stays, a shared edit like Left/Right (TAIGA-1-US-196).
+   let now=cpu_count();if now==1||now==3{let next=4-now;SOLO.store(next,Ordering::Relaxed);DRAFT[4].store(next,Ordering::Relaxed);
+    crate::arena_probe::record(87,0,[0,next as u64,1,0,0,0,0,0]);}consumed=true;
   }else if page==0&&(row==5||row==6)&&(down.dpad_left()||down.dpad_right()){
    // Items and Other Settings sit side by side: Left/Right between them is a shared move too (TAIGA-1-US-182).
    let next=if row==5{6}else{5};super::arena_menu::submit_view(next);shared_view(next);consumed=true;
@@ -169,7 +180,8 @@ pub unsafe fn input(c:&mut crate::common::input::Controller){
  // between our edges as well. Left/right value edits on main pages stay native.
  let side=view<64&&(view>>5)&1==0&&(view&31==5||view&31==6);
  let damage_row=view<64&&(view>>5)&1==0&&view&31==1;
- let owned=if view==64{15|32|64|256|512}else{5|32|64|if side{2|8}else{0}|if damage_row{256|512}else{0}};
+ let solo=view<64&&(view>>5)&1==0&&view&31==0;
+ let owned=if view==64{15|32|64|256|512}else{5|32|64|if side{2|8}else{0}|if damage_row||solo{256|512}else{0}};
  let _=consumed;
  // Mapping can run more than once per frame. Leave the source intact so each
  // invocation sees the same held buttons; mask only during the native UI call.
@@ -224,15 +236,20 @@ pub unsafe fn arena_native_set(holder:usize,row:*const u32,value:*const u32,orig
  let r=*row;let mut v=(*value as i32).max(0).min(999) as u16;
  // Speed (TAIGA-1-US-195): Right from x1 goes to 2/3, Left from 2/3 back to x1, past the offline-only 1 Frame.
  if r==7{let cur=field(p(holder+8),7);if v==2{v=if cur>=3{1}else{3};}else if v>5{v=5;}}
+ // The game's own step runs past 2 (it clamps in the setter); 3 is this row's one-CPU-with-CPU-2 value, set only by L/R
+ // (TAIGA-1-US-196), so a step to it is dropped.
+ if r==0&&v>2{return;}
  let target=if r==1{DAMAGE_ROW[EDIT.load(Ordering::Relaxed) as usize&3]}else{r as u8};
  if r<=12&&native_valid(target,v)&&super::arena_menu::paused()&&!super::arena_menu::is_open()&&!super::arena_menu::exiting(){
   // Native UI also calls this setter each frame to refresh its current row.
   // Only a change from the displayed value represents a new local intent.
   if super::arena_wire::native_intent_changed(r as u8,field(p(holder+8),r as u8),v){
+   // The game's row steps 1..2; 3 is one CPU with CPU 2 in, shown as 1 (TAIGA-1-US-196).
+   let v=if r==0&&v==1{SOLO.load(Ordering::Relaxed) as u16}else{v};
    DRAFT[native_slot(target).unwrap()].store(v as u32,Ordering::Relaxed);
    crate::arena_probe::record(87,0,[target as u64,v as u64,0,0,0,0,0,0]);
   }
-  original(holder,row,&(v as u32));
+  original(holder,row,&(if r==0&&v==3{1}else{v as u32}));
  }
  // Other rows stay unchanged: their gameplay adapters are not implemented.
 }
@@ -326,12 +343,13 @@ unsafe fn arena_native_update(component:usize){
  for i in 0..SLOTS {
   let draft=DRAFT[i].load(Ordering::Relaxed);
   if draft!=u32::MAX {super::arena_menu::native_submit(ROWS[i],draft as u16);}
-  let preview=DRAFT[i].load(Ordering::Relaxed);
+  let preview=DRAFT[i].load(Ordering::Relaxed);let shown=if preview==u32::MAX{values[i] as u32}else{preview};
+  if i==4&&(shown==1||shown==3){SOLO.store(shown,Ordering::Relaxed);}
   // Rows 14/15 have no menu field; row 1 shows the edited player (below).
-  match ROWS[i]{1|14|15=>{},r=>display_value(menu,r,if preview==u32::MAX{values[i] as u32}else{preview})}
+  match ROWS[i]{1|14|15=>{},r=>display_value(menu,r,if r==0&&shown==3{1}else{shown})}
  }
- // CPU 2 left play while its row was showing: show CPU 1's instead.
- if EDIT.load(Ordering::Relaxed)==3&&parked(3){EDIT.store(2,Ordering::Relaxed);LABELLED.store(u64::MAX,Ordering::Relaxed);}
+ // The CPU whose damage was showing left play: show the other CPU's instead.
+ let e=EDIT.load(Ordering::Relaxed);if (e==2||e==3)&&parked(e as usize){EDIT.store(5-e,Ordering::Relaxed);LABELLED.store(u64::MAX,Ordering::Relaxed);}
  {let s=DAMAGE_SLOT[EDIT.load(Ordering::Relaxed) as usize&3];let pv=DRAFT[s].load(Ordering::Relaxed);
   display_value(menu,1,player_shown(s,if pv==u32::MAX{values[s] as u32}else{pv}));}
  let stamp=w(state+0x200)|(b(state+0x22d) as u32)<<8|(b(state+0x22e) as u32)<<9|(b(state+0x22f) as u32)<<10|(w(menu+0x7f0)<<16);
@@ -345,27 +363,28 @@ pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
  DAMAGE_NOW[entry].store(DamageModule::damage(boma,0).to_bits(),Ordering::Relaxed);
  if entry==0{globals();}
  combo(boma,entry);
- // No. of CPUs: park or bring back CPU 2 (entry 3) on its first callback after the agreed value changes.
- if entry==3 {
-  let want=VALUE[4].load(Ordering::Relaxed)==1;
-  if PARKED[3].load(Ordering::Relaxed)!=want {
+ // No. of CPUs: park or bring back CPU 2 (entry 3), or CPU 1 (entry 2) when the players chose CPU 2 (TAIGA-1-US-196), on
+ // its first callback after the agreed value changes.
+ if entry>=2 {
+  let want=parks(VALUE[4].load(Ordering::Relaxed))==entry;
+  if PARKED[entry].load(Ordering::Relaxed)!=want {
    KineticModule::clear_speed_all(boma);
    if want {
     // Remember where it was, to bring it back there (TAIGA-1-US-193): a fixed return spot could land it on a player.
-    PARK_POS[0].store(PostureModule::pos_x(boma).to_bits(),Ordering::Relaxed);PARK_POS[1].store(PostureModule::pos_y(boma).to_bits(),Ordering::Relaxed);
-    PARK_POS[2].store(PostureModule::lr(boma).to_bits(),Ordering::Relaxed);
+    PARK_POS[entry-2][0].store(PostureModule::pos_x(boma).to_bits(),Ordering::Relaxed);PARK_POS[entry-2][1].store(PostureModule::pos_y(boma).to_bits(),Ordering::Relaxed);
+    PARK_POS[entry-2][2].store(PostureModule::lr(boma).to_bits(),Ordering::Relaxed);
     StatusModule::change_status_request(boma,*FIGHTER_STATUS_KIND_STANDBY,false);
     VisibilityModule::set_whole(boma,false);
    }else{
-    let at=|i:usize|f32::from_bits(PARK_POS[i].load(Ordering::Relaxed));
+    let at=|i:usize|f32::from_bits(PARK_POS[entry-2][i].load(Ordering::Relaxed));
     let pos=smash::phx::Vector3f{x:at(0),y:at(1)+0.5,z:0.0};
     PostureModule::set_pos(boma,&pos);PostureModule::set_lr(boma,if at(2)<0.0{-1.0}else{1.0});
     VisibilityModule::set_whole(boma,true);
     StatusModule::change_status_request(boma,*FIGHTER_STATUS_KIND_FALL,false);
-    BEHAVIOR[3].store(u32::MAX,Ordering::Relaxed);FIXED[3].store(u32::MAX,Ordering::Relaxed);DAMAGE_REV[3].store(u32::MAX,Ordering::Relaxed);
+    BEHAVIOR[entry].store(u32::MAX,Ordering::Relaxed);FIXED[entry].store(u32::MAX,Ordering::Relaxed);DAMAGE_REV[entry].store(u32::MAX,Ordering::Relaxed);
    }
-   PARKED[3].store(want,Ordering::Relaxed);
-   crate::arena_probe::record(173,3,[want as u64,crate::arena_probe::sim() as u64,StatusModule::status_kind(boma) as u64,
+   PARKED[entry].store(want,Ordering::Relaxed);
+   crate::arena_probe::record(173,entry as u32,[want as u64,crate::arena_probe::sim() as u64,StatusModule::status_kind(boma) as u64,
     PostureModule::pos_x(boma).to_bits() as u64,PostureModule::pos_y(boma).to_bits() as u64,0,0,0]);
   }
   if want {
@@ -520,14 +539,15 @@ pub unsafe fn draw_training(){
  let row=if shown<64{(shown&31) as u32}else{w(menu+0x7f0)};
  // Also every 30 frames, in case the native menu rewrote one of these labels itself.
  let refresh=(crate::arena_probe::sim()/30) as u64;
- let key=(menu as u64)<<20^(row as u64)<<12^(pending as u64)<<11^(refresh&0x7ff)^(SHOWN_REV.load(Ordering::Relaxed) as u64)<<40;
+ let key=(menu as u64)<<20^(row as u64)<<12^(pending as u64)<<11^(refresh&0x7ff)^(SHOWN_REV.load(Ordering::Relaxed) as u64)<<40^(cpu_count() as u64)<<62;
  // While the menu is open the game rewrites its row help and value texts on its own schedule; writing ours only now
  // and then left the two alternating on screen (TAIGA-1-US-193, the user: "trying to display 2 things at once"). So
  // while it is open, ours are written every frame, and only where they differ from the game's.
  let open=OPEN.load(Ordering::Relaxed);
  if LABELLED.swap(key,Ordering::Relaxed)==key&&!open{return;}
  let help=if pending{Some("Sending shared edit...")}else{match row{
-  0=>Some("No. of CPUs (shared): 1 takes CPU 2 out of play on both consoles."),
+  0=>Some(match cpu_count(){1=>"No. of CPUs (shared): CPU 1 is in. L/R: switch to CPU 2.",3=>"No. of CPUs (shared): CPU 2 is in. L/R: switch to CPU 1.",
+   _=>"No. of CPUs (shared). With 1, L/R picks which CPU stays."}),
   1=>Some("Set each player's damage percent (shared). L/R: choose the player (P1, P2 humans; P3, P4 CPUs)."),
   3=>Some("Trajectory Guide: offline only. Training's launch-path recorder doesn't run in Arena."),
   5=>Some("Items: not available online yet."),

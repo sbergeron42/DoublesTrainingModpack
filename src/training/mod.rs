@@ -196,6 +196,10 @@ fn once_per_frame_per_fighter(module_accessor: &mut BattleObjectModuleAccessor, 
                 doubles::apply_kb_mode();
             }
             doubles::set_cpu_hit_team(module_accessor);
+            // One CPU chosen with L/R on No. of Players (TAIGA-1-US-196): a parked CPU does nothing else.
+            if doubles::solo_park_tick(module_accessor, entry_id) {
+                return;
+            }
         }
 
         if doubles::is_team_mode() && menu::menu_condition() {

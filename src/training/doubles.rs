@@ -28,6 +28,8 @@ const HID_A: u64 = 1 << 0;
 const HID_X: u64 = 1 << 2;
 const HID_L: u64 = 1 << 6;
 const HID_R: u64 = 1 << 7;
+/// D-pad right, and the left stick held right.
+const HID_RIGHT: u64 = 1 << 14 | 1 << 18;
 
 use crate::common::{FIGHTER_MANAGER_ADDR, MENU, TRAINING_MENU_ADDR};
 use crate::common::text_box::SmashTextBox;
@@ -2530,13 +2532,13 @@ unsafe fn entries_present() -> Vec<i32> {
 
 /// CPU entries in the match (fighter entry exists, not a human slot), in entry order.
 unsafe fn cpu_entries() -> Vec<i32> {
-    entries_present().into_iter().filter(|&e| !is_human_entry(e)).collect()
+    entries_present().into_iter().filter(|&e| !is_human_entry(e) && !solo_parked(e)).collect()
 }
 
 /// Entries 0-3 with a fighter in the match (P1 always), in entry order.
 unsafe fn players_present() -> Vec<i32> {
     let mut players = vec![0];
-    players.extend(entries_present());
+    players.extend(entries_present().into_iter().filter(|&e| !solo_parked(e)));
     players
 }
 
@@ -2740,6 +2742,11 @@ fn reset_player_damage() {
     PLAYER_DAMAGE_EDIT.store(0, Ordering::Relaxed);
     PLAYER_DAMAGE_ROW_ENTRY.store(-1, Ordering::Relaxed);
     PLAYER_DAMAGE_SWITCH.store(0, Ordering::Relaxed);
+    SOLO_PICK.store(0, Ordering::Relaxed);
+    SOLO_SWITCH.store(0, Ordering::Relaxed);
+    for p in &SOLO_PARKED {
+        p.store(false, Ordering::Relaxed);
+    }
     PLAYER_DAMAGE_PREV_ENTRY.store(i32::MAX, Ordering::Relaxed);
     PLAYER_DAMAGE_LAST_STORED.store(DAMAGE_UNKNOWN, Ordering::Relaxed);
     PLAYER_DAMAGE_ROW_WRITTEN.store(DAMAGE_UNKNOWN, Ordering::Relaxed);
@@ -2996,6 +3003,150 @@ pub unsafe fn training_row_get_hook(adapter: *mut u8, row: *const u32) -> u32 {
 /// In team mode row 3 sets the knockback mode through the game's own On/Off path (its switch animation and
 /// sound), keeping Trajectory Guide's byte as it was; row 12 flips Trajectory Guide on any change and leaves
 /// P1 Damage % (+0xB64, which the mod uses for P1's damage) alone. Labels are drawn in cpu_behavior_menu_draw.
+// ---------------------------------------------------------------------------
+// One CPU: which one stays (TAIGA-1-US-196)
+// ---------------------------------------------------------------------------
+// With one CPU on No. of Players, L/R on that row picks which CPU stays. The game keeps the entries up to its count
+// (+0xB40) and rebuilds them at every reset (FUN_7101508ba0 runs over count + 1 entries), so a later CPU needs the
+// count raised to it: the CPUs before it are parked, as online's No. of CPUs 1 parks CPU 2 (arena_native_menu):
+// STANDBY, hidden, no AI, held there every frame (a reset puts them back in play, the next frame parks them again).
+
+/// The CPU entry kept alone with earlier CPUs parked, or 0 when no CPU is parked (the game's own entries).
+static SOLO_PICK: AtomicI32 = AtomicI32::new(0);
+/// A pending L/R step on the No. of Players row (-1 or 1), from the menu draw.
+static SOLO_SWITCH: AtomicI32 = AtomicI32::new(0);
+/// The HUD panels p2-p4 as last set for a parked CPU; shown once when it comes back.
+static SOLO_PANEL_HIDDEN: [AtomicBool; 3] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+/// Set while the mod itself calls the row setter, so the hook passes it through.
+static SOLO_INTERNAL: AtomicBool = AtomicBool::new(false);
+/// Each entry's parked state as last applied to its fighter, so bringing one back happens once.
+static SOLO_PARKED: [AtomicBool; 4] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+
+unsafe fn game_cpu_count() -> i32 {
+    if TRAINING_MENU_ADDR.is_null() {
+        return 0;
+    }
+    core::ptr::read_volatile((TRAINING_MENU_ADDR as *const u8).add(MENU_CPU_COUNT) as *const u32) as i32
+}
+
+/// The entries 1-3 that are CPU slots (not humans picked at CSS).
+fn solo_candidates() -> Vec<i32> {
+    (1..4).filter(|&e| !is_human_entry(e)).collect()
+}
+
+/// The highest human entry within the game's count (0 when P1 is the only human there).
+fn highest_human(count: i32) -> i32 {
+    (1..=count.min(3)).filter(|&e| is_human_entry(e)).max().unwrap_or(0)
+}
+
+/// Whether entry `entry` is a CPU parked because the player chose another CPU to stay alone.
+pub unsafe fn solo_parked(entry: i32) -> bool {
+    let pick = SOLO_PICK.load(Ordering::Relaxed);
+    pick != 0 && is_team_mode() && !crate::training::arena::active() && (1..=game_cpu_count()).contains(&entry) && entry != pick && !is_human_entry(entry)
+}
+
+/// CPUs in play: the game's CPU entries less the parked ones.
+unsafe fn solo_cpus_in_play() -> usize {
+    let count = game_cpu_count();
+    solo_candidates().into_iter().filter(|&e| e <= count && !solo_parked(e)).count()
+}
+
+/// Calls the game's row setter for the count, past the hook's own handling.
+unsafe fn solo_set_count(count: i32) {
+    if TRAINING_MENU_ADDR.is_null() {
+        return;
+    }
+    let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+    let holder = [0usize, TRAINING_MENU_ADDR as usize];
+    let setter: unsafe extern "C" fn(usize, *const u32, *const u32) = core::mem::transmute(text + OFFSET_TRAINING_ROW_SET);
+    SOLO_INTERNAL.store(true, Ordering::Relaxed);
+    setter(holder.as_ptr() as usize, &(ROW_PLAYER_COUNT as u32), &(count as u32));
+    SOLO_INTERNAL.store(false, Ordering::Relaxed);
+}
+
+/// Whether L/R on the No. of Players row switches CPU: one CPU in play and another CPU slot to choose.
+unsafe fn solo_switchable() -> bool {
+    // Online Arena practice has its own (arena_native_menu: No. of CPUs, L/R).
+    is_team_mode() && !crate::training::arena::active() && solo_cpus_in_play() == 1 && solo_candidates().len() > 1
+}
+
+/// Applies a pending L/R step: the next CPU slot stays, the count is raised or lowered to it, earlier CPUs parked.
+unsafe fn solo_apply_switch() {
+    let step = SOLO_SWITCH.swap(0, Ordering::Relaxed);
+    if step == 0 || !solo_switchable() {
+        return;
+    }
+    let candidates = solo_candidates();
+    let count = game_cpu_count();
+    let pick = SOLO_PICK.load(Ordering::Relaxed);
+    let current = if pick != 0 { pick } else { candidates.iter().copied().find(|&e| e <= count).unwrap_or(candidates[0]) };
+    let at = candidates.iter().position(|&e| e == current).unwrap_or(0) as i32;
+    let next = candidates[(at + step).rem_euclid(candidates.len() as i32) as usize];
+    let new_count = next.max(highest_human(count)).clamp(1, 3);
+    // No CPU to park when the chosen one is the first CPU slot: the game's own count does it.
+    let parks = candidates.iter().any(|&e| e <= new_count && e != next);
+    SOLO_PICK.store(if parks { next } else { 0 }, Ordering::Relaxed);
+    if new_count != count {
+        solo_set_count(new_count);
+    }
+}
+
+/// The row setter for No. of Players while a CPU is parked: Right goes to two CPUs (the first two CPU slots), the
+/// game's way; Left stays at one. Returns the count to pass on, or None to leave the row as it is.
+unsafe fn solo_row_set(asked: i32) -> Option<i32> {
+    let count = game_cpu_count();
+    if SOLO_PICK.load(Ordering::Relaxed) == 0 || asked == count {
+        return Some(asked);
+    }
+    if asked < count {
+        return None;
+    }
+    SOLO_PICK.store(0, Ordering::Relaxed);
+    let candidates = solo_candidates();
+    let second = candidates.get(1).copied().unwrap_or(3);
+    Some(second.max(highest_human(count)).clamp(1, 3))
+}
+
+/// Right on No. of Players while the last CPU slot is the one kept: the game's count is already 3, its highest, so the
+/// game never asks for more and `solo_row_set` isn't called with a step. Goes to two CPUs as Right does below 3. Called on
+/// release, so the game can't take the same press as a second step.
+unsafe fn solo_right_at_max() {
+    if SOLO_PICK.load(Ordering::Relaxed) == 0 || crate::training::arena::active() || game_cpu_count() != 3 {
+        return;
+    }
+    if let Some(count) = solo_row_set(4) {
+        solo_set_count(count);
+    }
+}
+
+/// Every frame for each fighter in team mode: holds a parked CPU out of play, or brings it back once. Returns
+/// whether the fighter is parked (the caller skips its CPU behavior).
+pub unsafe fn solo_park_tick(boma: &mut BattleObjectModuleAccessor, entry: i32) -> bool {
+    if !(1..4).contains(&entry) {
+        return false;
+    }
+    let want = solo_parked(entry);
+    let was = SOLO_PARKED[entry as usize].swap(want, Ordering::Relaxed);
+    if want {
+        let status = StatusModule::status_kind(boma);
+        if status != *FIGHTER_STATUS_KIND_STANDBY && status != *FIGHTER_STATUS_KIND_DEAD {
+            KineticModule::clear_speed_all(boma);
+            StatusModule::change_status_request(boma, *FIGHTER_STATUS_KIND_STANDBY, false);
+        }
+        VisibilityModule::set_whole(boma, false);
+        return true;
+    }
+    if was {
+        KineticModule::clear_speed_all(boma);
+        let pos = smash::phx::Vector3f { x: -30.0 + 20.0 * entry as f32, y: 12.0, z: 0.0 };
+        PostureModule::set_pos(boma, &pos);
+        PostureModule::set_lr(boma, -1.0);
+        VisibilityModule::set_whole(boma, true);
+        StatusModule::change_status_request(boma, *FIGHTER_STATUS_KIND_FALL, false);
+    }
+    false
+}
+
 #[skyline::hook(offset = OFFSET_TRAINING_ROW_SET)]
 pub unsafe fn training_row_set_hook(adapter: *mut u8, row: *const u32, value: *const u32) {
     if crate::training::arena_native_menu::owns_row_set() {
@@ -3007,6 +3158,13 @@ pub unsafe fn training_row_set_hook(adapter: *mut u8, row: *const u32, value: *c
         let menu = *(adapter.add(8) as *const *mut u8);
         if !menu.is_null() {
             match *row {
+                0 if !SOLO_INTERNAL.load(Ordering::Relaxed) => {
+                    match solo_row_set(*value as i32) {
+                        Some(count) => call_original!(adapter, row, &(count as u32)),
+                        None => {}
+                    }
+                    return;
+                }
                 ROW_TRAJECTORY => {
                     let doubles = *value != 0;
                     let trajectory = *menu.add(MENU_TRAJECTORY);
@@ -3305,7 +3463,9 @@ unsafe fn update_player_count_label(menu: *const u8) {
         return;
     }
     let cpus = core::ptr::read_volatile(menu.add(MENU_CPU_COUNT) as *const u32);
-    let want = (cpus + 1).to_string();
+    // Parked CPUs (TAIGA-1-US-196) aren't players.
+    let parked = (1..=cpus as i32).filter(|&e| solo_parked(e)).count() as u32;
+    let want = (cpus + 1 - parked).to_string();
     if textbox_string(&*tb).as_deref() != Some(want.as_str()) {
         (*tb).set_text_string(&want);
     }
@@ -3320,7 +3480,7 @@ unsafe fn pane_named(pane: *const Pane, name: &str) -> bool {
         && stored[bytes.len()] == 0
 }
 
-/// L (bit 0), R (bit 1) and A (bit 2) held on any controller, from the game's controller state (a GameCube
+/// L (bit 0), R (bit 1), A (bit 2) and Right (bit 3) held on any controller, from the game's controller state (a GameCube
 /// controller's L and R triggers read as l() and r() there too), or from the HID poll before the game has
 /// controllers.
 unsafe fn switch_buttons_held() -> u64 {
@@ -3333,7 +3493,8 @@ unsafe fn switch_buttons_held() -> u64 {
             let b = (*(addr as *const Controller)).current_buttons;
             held |= (b.l() || b.real_digital_l()) as u64
                 | ((b.r() || b.real_digital_r()) as u64) << 1
-                | (b.a() as u64) << 2;
+                | (b.a() as u64) << 2
+                | ((b.dpad_right() || b.l_right()) as u64) << 3;
         }
     }
     if !any {
@@ -3341,7 +3502,8 @@ unsafe fn switch_buttons_held() -> u64 {
         let buttons = HID_POLL_CURRENT.load(Ordering::Relaxed);
         held = (buttons & HID_L != 0) as u64
             | ((buttons & HID_R != 0) as u64) << 1
-            | ((buttons & HID_A != 0) as u64) << 2;
+            | ((buttons & HID_A != 0) as u64) << 2
+            | ((buttons & HID_RIGHT != 0) as u64) << 3;
     }
     held
 }
@@ -3410,6 +3572,7 @@ pub unsafe fn cpu_behavior_menu_draw(root: &Pane, menu_open: bool) {
     let switch = match cursor {
         ROW_CPU_BEHAVIOR if cpus.len() > 1 => Some((&CPU_BEHAVIOR_SWITCH, "Switch CPU")),
         ROW_CPU_DAMAGE if players.len() > 1 => Some((&PLAYER_DAMAGE_SWITCH, "Switch Player")),
+        ROW_PLAYER_COUNT if team && solo_switchable() => Some((&SOLO_SWITCH, "Switch CPU")),
         _ => None,
     };
 
@@ -3440,6 +3603,10 @@ pub unsafe fn cpu_behavior_menu_draw(root: &Pane, menu_open: bool) {
         }
     }
     cpu_behavior_key_help(root, switch.map(|(_, text)| text));
+    solo_apply_switch();
+    if cursor == ROW_PLAYER_COUNT && released & 0b1000 != 0 {
+        solo_right_at_max();
+    }
 
     let behavior_cpu = if cpus.len() > 1 { edit_entry(&CPU_BEHAVIOR_EDIT, &cpus) } else { None };
     CPU_BEHAVIOR_TITLE.update(root, behavior_cpu, None);
@@ -3605,6 +3772,17 @@ static TEAM_COLORS: [AtomicU32; 4] = [
 /// anim_trans_list targets fp_bg/face_bg panes; its frame value selects the
 /// color preset: 9=Red, 10=Blue, 11=Green, 12=Yellow.
 pub unsafe fn melee_portrait_team_colors(root_pane: &Pane) {
+    // A parked CPU's panel is hidden, as the game drops a removed CPU's (TAIGA-1-US-196).
+    for (i, name) in ["p2", "p3", "p4"].iter().enumerate() {
+        let parked = solo_parked(i as i32 + 1);
+        // Every frame while parked: a position reset makes the game show every panel again.
+        if parked || SOLO_PANEL_HIDDEN[i].load(Ordering::Relaxed) != parked {
+            if let Some(panel) = crate::training::ui::pane_cache::find(root_pane, *name) {
+                panel.set_visible(!parked);
+                SOLO_PANEL_HIDDEN[i].store(parked, Ordering::Relaxed);
+            }
+        }
+    }
     for (i, player_name) in ["p1", "p2", "p3", "p4"].iter().enumerate() {
         let color = TEAM_COLORS[i].load(Ordering::Relaxed);
         let target_frame = 9.0 + color as f32;

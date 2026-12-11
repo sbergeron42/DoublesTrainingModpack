@@ -15,7 +15,10 @@ pub const VERSION:u32=3;
 // 20: TAIGA-1-US-195 (#90): Speed (row 7) and Combo (row 8) become shared native rows (NATIVE_DEFAULTS 8 -> 10).
 // 23: TAIGA-1-US-194 (#89) (21 is #92 US-197, 22 #91 US-196): Player Damage % per player: P2 (row 14) and CPU 2 (row 15) join P1 (row 12) and CPU 1
 // (row 1) as shared rows (NATIVE_DEFAULTS 10 -> 12).
-pub const SCHEMA:u16=23;
+// 22: TAIGA-1-US-196 lets No. of CPUs (native row 0) carry 3: one CPU, CPU 2 in (CPU 1 parked). A build of 19-21 would
+// reject that value. 20 is TAIGA-1-US-195's, 21 TAIGA-1-US-197's.
+// 24: Playtest Build 8 (TAIGA-1-US-211): #88 to #94 merged on Build 7, one past every merged branch.
+pub const SCHEMA:u16=24;
 // Native UI input is consumed after sampling. Do not use the game's just_down
 // on the next frame: clearing its current buttons can synthesize another edge.
 pub struct MenuButtons { held:u32, ticks:u32 }
@@ -95,7 +98,7 @@ pub fn menu_mask(p:&Packet)->u16{p.index|(((p.cpu&7) as u16)<<10)}
 pub fn view_valid(v:u16)->bool {let row=v&31;let page=(v>>5)&3;v==256||v<64&&((page==0&&(row<=6||row==13))||(page==1&&((7..=13).contains(&row))))}
 /// The Vanilla Training Menu's shared rows: CPU damage, fixed damage, CPU behavior, P1 damage, and (TAIGA-1-US-182) No. of CPUs.
 pub fn native_slot(row:u8)->Option<usize>{match row{1=>Some(0),2=>Some(1),4=>Some(2),12=>Some(3),0=>Some(4),9=>Some(5),10=>Some(6),11=>Some(7),7=>Some(8),8=>Some(9),14=>Some(10),15=>Some(11),_=>None}}
-pub fn native_valid(row:u8,value:u16)->bool{match row{1|12|14|15=>value<=999,2|9|11=>value<=1,4=>(1..=7).contains(&value),0=>(1..=2).contains(&value),10=>(1..=3).contains(&value),
+pub fn native_valid(row:u8,value:u16)->bool{match row{1|12|14|15=>value<=999,2|9|11=>value<=1,4=>(1..=7).contains(&value),0=>(1..=3).contains(&value),10=>(1..=3).contains(&value),
  // Speed (TAIGA-1-US-195): x1, 2/3, 1/2, 1/4 (the game's 1, 3, 4, 5). 1 Frame (2) stays offline only.
  7=>matches!(value,1|3|4|5),8=>value<=1,_=>false}}
 /// Each shared native row's value at practice start, by slot (TAIGA-1-US-182): CPU damage 0, fixed damage Off, CPU
@@ -334,7 +337,7 @@ impl Outbox {
   assert!(native_valid(7,1)&&!native_valid(7,2)&&native_valid(7,3)&&native_valid(7,4)&&native_valid(7,5)&&!native_valid(7,6)&&native_valid(8,0)&&!native_valid(8,2));
   assert!(native_valid(9,1)&&!native_valid(9,2)&&native_valid(11,0)&&!native_valid(11,2)&&native_valid(10,3)&&!native_valid(10,4));
   assert_eq!(Session::new().native,NATIVE_DEFAULTS);
-  assert!(native_valid(0,1)&&native_valid(0,2)&&!native_valid(0,3));assert_eq!(Session::new().native[4],2);
+  assert!(native_valid(0,1)&&native_valid(0,2)&&native_valid(0,3)&&!native_valid(0,4));assert_eq!(Session::new().native[4],2);
  }
  #[test]fn coalesced_revert_and_opposing_echo_do_not_drop_or_repeat_intent(){
   use core::sync::atomic::{AtomicU32,Ordering::Relaxed};
