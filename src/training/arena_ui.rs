@@ -10,7 +10,8 @@ use core::sync::atomic::{AtomicBool,AtomicU64,Ordering};
 static NATIVE:AtomicBool=AtomicBool::new(false);
 static LAST_NATIVE:AtomicU64=AtomicU64::new(u64::MAX);
 static LAST_PAINT:AtomicU64=AtomicU64::new(u64::MAX);
-pub fn begin(){NATIVE.store(false,Ordering::Relaxed);for h in &HIDDEN{h.store(false,Ordering::Relaxed);}LAST_NATIVE.store(u64::MAX,Ordering::Relaxed);LAST_PAINT.store(u64::MAX,Ordering::Relaxed);}
+static NO_PANEL:AtomicBool=AtomicBool::new(false);
+pub fn begin(){NATIVE.store(false,Ordering::Relaxed);for h in &HIDDEN{h.store(false,Ordering::Relaxed);}LAST_NATIVE.store(u64::MAX,Ordering::Relaxed);LAST_PAINT.store(u64::MAX,Ordering::Relaxed);NO_PANEL.store(false,Ordering::Relaxed);}
 
 fn u16at(b:&[u8],o:usize)->u16{u16::from_le_bytes(b[o..o+2].try_into().unwrap())}
 fn u32at(b:&[u8],o:usize)->u32{u32::from_le_bytes(b[o..o+4].try_into().unwrap())}
@@ -209,7 +210,10 @@ pub unsafe fn draw_native(root:&Pane){
   if on{if let Some(p)=find(root,"set_txt_speed"){p.as_textbox().set_text_string(match s{3=>"2/3",4=>"1/2",_=>"1/4"});}}}
  // Items is greyed online (TAIGA-1-US-193, the user: not working online yet); arena_native_menu ignores A on it.
  if let Some(items)=find(root,"set_main_items"){for name in ["wnd_bg_00","set_txt_title","pic_00"]{if let Some(p)=find(items,name){p.alpha=90;}}}
- let Some(panel)=find(root,"TrModMenu") else{return;};
+ let Some(panel)=find(root,"TrModMenu") else{
+  // The TUI open with no panel to draw it in would look like a menu that never opened (TAIGA-1-US-213).
+  if super::arena_menu::is_open()&&!NO_PANEL.swap(true,Ordering::Relaxed){crate::arena_probe::record(217,0,[0,0,0,0,0,0,0,0]);}
+  return;};
  NATIVE.store(true,Ordering::Relaxed);
  for name in ["TrModDisplay","TrModDisp0","TrModInputLog"]{if let Some(p)=find(root,name){p.set_visible(false);}}
  // Notifications (TAIGA-1-US-181): Frame Advantage and save states. Drawn on this console only; the box shows only

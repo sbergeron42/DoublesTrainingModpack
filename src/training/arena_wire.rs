@@ -276,7 +276,9 @@ impl Outbox {
   // Every press and spawn counts; a setting or a focus change already wanted is not sent again.
   if field!=Field::ItemSpawn&&field!=Field::Menu&&field!=Field::SaveState&&self.desired(tx,cpu,field,index,on)==Some((cpu,field,index,on)){return true;}
   // Focus changes coalesce while settings/actions retain their order.
-  if field==Field::View{self.items.retain(|v|v.1!=Field::View);}
+  // A queued open of the shared TUI (View 256) stays: dropping it left the opener's request waiting forever, both menus
+  // shut for that player (TAIGA-1-US-213).
+  if field==Field::View{self.items.retain(|v|v.1!=Field::View||v.2==256);}
   self.items.push_back((cpu,field,index,on));true
  }
  pub fn dispatch(&mut self,tx:&mut Sender){if tx.pending.is_none(){if let Some(&(c,f,i,on))=self.items.front(){if tx.submit(c,f,i,on){self.items.pop_front();}}}}
@@ -425,7 +427,7 @@ impl Outbox {
   q.push(&tx,b.cpu,b.field,b.index,b.on);assert_eq!(q.desired(&tx,a.cpu,a.field,a.index,a.on),Some(k(b)));
   assert!(q.push(&tx,b.cpu,b.field,b.index,b.on));q.push(&tx,0,Field::Control,0,false);assert!(q.busy(&tx));
   let mut seen=Vec::new();for t in 0..600{q.dispatch(&mut tx);if let Some(p)=rx.push(tx.advance(),t){assert_ne!(session.apply(0,p),Applied::Rejected);seen.push((p.field,p.cpu,p.index));tx.acknowledge(p);}}
-  assert_eq!(seen,vec![(Field::Control,0,0),(Field::View,0,0),(Field::Row,a.cpu,a.index),(Field::RowHigh,b.cpu,b.index),(Field::Control,0,0)]);
+  assert_eq!(seen,vec![(Field::Control,0,0),(Field::View,0,256),(Field::View,0,0),(Field::Row,a.cpu,a.index),(Field::RowHigh,b.cpu,b.index),(Field::Control,0,0)]);
   assert_eq!(session.view,0);assert!(!session.paused);assert!(!q.busy(&tx));
  }
  #[test]fn carrier_preserves_every_byte_and_neutralizes_only_reserved_frames(){

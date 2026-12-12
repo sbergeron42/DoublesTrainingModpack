@@ -21,6 +21,8 @@ const MAX:AtomicU32=AtomicU32::new(u32::MAX);const EMPTY:AtomicU64=AtomicU64::ne
 static OPEN:AtomicBool=AtomicBool::new(false);
 /// This console asked to open it; until the command applies, its player's input stops as if it were open.
 static REQUESTED:AtomicBool=AtomicBool::new(false);
+/// Mapping indexes past P2 seen this session (TAIGA-1-US-213 log).
+static OUTSIDE:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
 /// Frames + has been held, per local player. As offline (button_config): a tap under HOLD_FRAMES toggles the vanilla
 /// Training menu, holding HOLD_FRAMES opens the TUI.
 static PLUS_FRAMES:[AtomicU32;2]=[AtomicU32::new(0),AtomicU32::new(0)];
@@ -245,7 +247,7 @@ pub fn begin(){
  *lock_write(&TUI_INPUT)=arena_wire::EpochMenuButtons::new();
  LAST_EPOCH.store(u32::MAX,Ordering::Relaxed);LAST_HELD.store(0,Ordering::Relaxed);Y_CHORDED.store(true,Ordering::Relaxed);
  super::arena_ui::begin();
- OPEN.store(false,Ordering::Relaxed);REQUESTED.store(false,Ordering::Relaxed);OPEN_HELD.store(false,Ordering::Relaxed);
+ OPEN.store(false,Ordering::Relaxed);REQUESTED.store(false,Ordering::Relaxed);OPEN_HELD.store(false,Ordering::Relaxed);OUTSIDE.store(0,Ordering::Relaxed);
  LOCAL.store(-1,Ordering::Relaxed);
  *lock_write(&OUTBOX)=arena_wire::Outbox::default();VIEW_DRAFT.store(u32::MAX,Ordering::Relaxed);
  *lock_write(&SENDER)=Sender::new();*lock_write(&DECODERS)=[Decoder::new();2];*lock_write(&SESSION)=Session::new();
@@ -382,8 +384,8 @@ fn apply_menu(app:&mut training_mod_tui::App<'static>,mask:u16)->bool{
  changed
 }
 fn open_shared(){
- if OPEN.swap(true,Ordering::Relaxed){return;}
  REQUESTED.store(false,Ordering::Relaxed);
+ if OPEN.swap(true,Ordering::Relaxed){return;}
  let mut app=lock_write(&QUICK_MENU_APP);
  app.cpu_profile_assign=ARENA_ASSIGN;app.cpu_is_active=[false,true,true];
  app.open();
@@ -434,7 +436,9 @@ pub fn saved_settings()->(String,TrainingModpackMenu,[CpuProfile;2]){
  (key,menu,profiles)
 }
 pub unsafe fn mapping(idx:i32,s:&mut SomeControllerStruct,out:&mut MappedInputs)->bool {
- if !super::arena::active()||!(0..2).contains(&idx){return false;}
+ if !super::arena::active(){return false;}
+ // A player mapped past P2 gets no + or menu handling here (TAIGA-1-US-213): logged once per index and session.
+ if !(0..2).contains(&idx){if (2..8).contains(&idx)&&OUTSIDE.fetch_or(1<<idx,Ordering::Relaxed)&(1<<idx)==0{record(218,idx as u32,[(*s.controller).controller_id as u64,0,0,0,0,0,0,0]);}return false;}
  super::arena_pause::mapping_trace();
  LOCAL.store(idx,Ordering::Relaxed);
  let c=&mut *s.controller;super::arena_native_menu::pad(c.controller_id);let b=c.current_buttons;
@@ -450,9 +454,24 @@ pub unsafe fn mapping(idx:i32,s:&mut SomeControllerStruct,out:&mut MappedInputs)
  let hold=if super::arena_native_menu::fast(){2*HOLD_FRAMES}else{HOLD_FRAMES};
  let held_frames=if b.plus()&&!state.exiting{PLUS_FRAMES[idx as usize].fetch_add(1,Ordering::Relaxed)+1}else{0};
  let plus_up=if b.plus(){0}else{PLUS_FRAMES[idx as usize].swap(0,Ordering::Relaxed)};
- let want_open=(chord&&!was||held_frames==hold)&&!open&&!state.exiting&&state.ready();
+ // TAIGA-1-US-213: an open request whose View 256 left the outbox without being sent would hold REQUESTED for the rest
+ // of the match, and with it both menus (neither + nor the chord opens anything) and this player's fighter input.
+ if REQUESTED.load(Ordering::Relaxed)&&!open{
+  let sender=lock_read(&SENDER);let queued=lock_read(&OUTBOX).desired(&sender,0,Field::View,256,true)==Some((0,Field::View,256,true));
+  if !queued&&REQUESTED.swap(false,Ordering::Relaxed){record(216,idx as u32,[state.ready() as u64,state.exiting as u64,state.paused as u64,sender.pending.map_or(0,|p|p.word()) as u64,0,0,0,0]);}
+ }
+ let gesture=chord&&!was||held_frames==hold;let short=plus_up>0&&plus_up<hold;
+ // Why an open or a + press did nothing (TAIGA-1-US-213), in the probe log.
+ if gesture||short{
+  let requested=REQUESTED.load(Ordering::Relaxed);
+  let refused=if gesture{open||state.exiting||!state.ready()||requested}else{state.exiting||open||requested};
+  if refused{let sender=lock_read(&SENDER);let queue=lock_read(&OUTBOX);
+   record(214,idx as u32,[gesture as u64,open as u64,state.exiting as u64,state.ready() as u64,requested as u64,state.paused as u64,
+    queue.items.len() as u64,sender.pending.map_or(0,|p|p.word()) as u64|((sender.attempts as u64)<<32)]);}
+ }
+ let want_open=gesture&&!open&&!state.exiting&&state.ready();
  if want_open&&!REQUESTED.swap(true,Ordering::Relaxed){submit_view(256);record(60,idx as u32,[2,0,0,0,0,0,0,0]);}
- if plus_up>0&&plus_up<hold&&!state.exiting&&!open&&!REQUESTED.load(Ordering::Relaxed) {
+ if short&&!state.exiting&&!open&&!REQUESTED.load(Ordering::Relaxed) {
   let sender=lock_write(&SENDER);let mut queue=lock_write(&OUTBOX);
   let target=!queue.desired(&sender,0,Field::Control,0,true).map_or(state.paused,|v|v.3);
   if queue.push(&sender,0,Field::Control,0,target){record(74,idx as u32,[target as u64,0,0,0,0,0,0,0]);}
