@@ -67,6 +67,21 @@ pub fn edit_entry()->u32{EDIT.load(Ordering::Relaxed)}
 fn base()->usize{unsafe{getRegionAddress(Region::Text) as usize}}
 unsafe fn p(a:usize)->usize{core::ptr::read_volatile(a as *const usize)}
 unsafe fn w(a:usize)->u32{core::ptr::read_volatile(a as *const u32)}
+/// Offline Training's menu sounds (TAIGA-1-US-213), by name hash: se_system_pause (the battle controller's pause state,
+/// 0x1553134) and se_system_cancel (the menu's B, 0x13e55d0).
+pub const SE_PAUSE:u64=0xf_1ef6_7f2a;pub const SE_CANCEL:u64=0x10_53df_fe8c;
+/// Play one of the game's system sounds as its own callers do: 0x24076d0 builds a sound handle and starts the sound, then
+/// the handle is released (its vtable 0x4f73d50, and the shared count at +0x38 when the handle is the current one).
+pub unsafe fn play_system_se(hash:u64){
+ let mut h=[0u64;12];let a=h.as_mut_ptr() as usize;
+ let play:unsafe extern "C" fn(usize,u64)=core::mem::transmute(base()+0x24076d0);play(a,hash);
+ core::ptr::write_volatile((a+8) as *mut usize,base()+0x4f73d50);
+ let shared=p(a+0x10);
+ if shared!=0&&core::ptr::read_volatile((base()+0x6dd53a8) as *const u8)==1&&w(a+0x18)==w(base()+0x6dd53ac){
+  (*((shared+0x38) as *const AtomicU32)).fetch_sub(1,Ordering::AcqRel);
+ }
+ crate::arena_probe::record(213,0,[hash,0,0,0,0,0,0,0]);
+}
 unsafe fn b(a:usize)->u8{core::ptr::read_volatile(a as *const u8)}
 unsafe fn put(a:usize,v:u8){core::ptr::write_volatile(a as *mut u8,v)}
 unsafe fn putw(a:usize,v:u32){core::ptr::write_volatile(a as *mut u32,v)}
