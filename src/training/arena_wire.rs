@@ -19,7 +19,9 @@ pub const VERSION:u32=3;
 // 23: TAIGA-1-US-194 (#89) (21 is #92 US-197, 22 #91 US-196): Player Damage % per player: P2 (row 14) and CPU 2 (row 15) join P1 (row 12) and CPU 1
 // (row 1) as shared rows (NATIVE_DEFAULTS 10 -> 12).
 // 24: Playtest Build 8 (TAIGA-1-US-211): #88 to #94 merged on Build 7, one past every merged branch.
-pub const SCHEMA:u16=24;
+// 25: TAIGA-1-US-185 (#83): DI Direction, SDI Direction and SDI Strength run for the Arena CPUs (rows shown again, row
+// numbers unchanged). A build of 24 would leave them off on its console while this one runs them, so the two never pair.
+pub const SCHEMA:u16=25;
 // Native UI input is consumed after sampling. Do not use the game's just_down
 // on the next frame: clearing its current buttons can synthesize another edge.
 pub struct MenuButtons { held:u32, ticks:u32 }

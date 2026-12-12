@@ -63,10 +63,12 @@ fn combo_held(style:crate::common::input::ControllerStyle,b:ButtonBitfield,keys:
 /// Arena fixes each CPU's profile: CPU 1 (P3) uses profile 1, CPU 2 (P4) profile 2.
 const ARENA_ASSIGN:[u8;MAX_CPU_SLOTS]=[0,0,1];
 /// The CPU settings whose code runs in Arena practice: their session values stay after Arena.
-pub const GAMEPLAY:[&str;23]=["mash_state","follow_up","mash_triggers","falling_aerials","aerial_delay","oos_offset","reaction_time",
+pub const GAMEPLAY:[&str;26]=["mash_state","follow_up","mash_triggers","falling_aerials","aerial_delay","oos_offset","reaction_time",
  "ledge_neutral_override","ledge_roll_override","ledge_jump_override","ledge_attack_override","tech_action_override",
  "clatter_override","tumble_override","hitstun_override","parry_override","shieldstun_override","footstool_override",
- "landing_override","trump_override","ledge_state","ledge_delay","shield_state"];
+ "landing_override","trump_override","ledge_state","ledge_delay","shield_state",
+ // TAIGA-1-US-185: DI and SDI, from the CPUs' own hooks (`directional_influence::arena_di`, `sdi::arena_sdi`).
+ "di_state","sdi_state","sdi_strength"];
 
 /// This console's Arena CPU picks from its menu: CPU 1 fighter, costume, CPU 2 fighter, costume (fighter 0 = Same as P1,
 /// else 1 + an index into ARENA_CPU_FIGHTERS). Sent in the handshake's hello; used only when both consoles agree.
@@ -156,8 +158,7 @@ pub const SAVE_CPU:[&str;2]=["save_damage_cpu","save_damage_limits_cpu"];
 ///   online would risk a desync.
 /// - update_policy: a setting of this console, not of the match; an Arena session puts it back at the end. Change it offline.
 /// - CPU settings whose code runs only in offline Training (the CPUs' Arena path doesn't call it yet): attack_angle,
-///   throw_state, throw_delay, pummel_delay, full_hop, fast_fall, fast_fall_delay, air_dodge_dir, di_state, sdi_state,
-///   sdi_strength, clatter_strength, tech_state, miss_tech_state, shield_tilt, crouch, stale_dodges, tech_hide, buff_state,
+///   throw_state, throw_delay, pummel_delay, full_hop, fast_fall, fast_fall_delay, air_dodge_dir, clatter_strength, tech_state, miss_tech_state, shield_tilt, crouch, stale_dodges, tech_hide, buff_state,
 ///   held_item. Each needs its own port to the Arena path and a hardware check; until then it isn't shown.
 pub fn hidden(id:&str)->bool{!(GAMEPLAY.contains(&id)||DISPLAY.contains(&id)||SAVE.contains(&id)||SAVE_CPU.contains(&id))}
 /// The session's root rows whose code reads MENU: the display rows and the save state rows.
@@ -254,6 +255,8 @@ pub fn begin(){
  START_SENT.store(false,Ordering::Relaxed);
  for h in &COMBO_HELD{h.store(0,Ordering::Relaxed);}for l in &COMBO_LATCH{l.store(false,Ordering::Relaxed);}
  unsafe{super::save_states::arena_begin();}
+ // TAIGA-1-US-185: no DI pick or SDI roll left from offline or the last match.
+ super::directional_influence::arena_begin();super::sdi::arena_begin();
  // A new seed for the random picks: each thread that picks takes it at its first CPU hook (ensure_rng).
  let e=RNG_EPOCH.load(Ordering::Relaxed).wrapping_add(1);RNG_EPOCH.store(if e==0{1}else{e},Ordering::Relaxed);
  // This console's own settings, once per Arena session (a rematch keeps the first copy).
@@ -569,6 +572,8 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
 pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
  if cat!=FIGHTER_PAD_COMMAND_CATEGORY1{return 0;}
  let entry=WorkModule::get_int(b,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);if !(2..4).contains(&entry){return 0;}
+ // DI (TAIGA-1-US-185): a CPU out of hitstun drops its pick, as offline's command path does; for Popo and Nana each.
+ super::directional_influence::arena_reset(b,entry);
  let i=entry as usize-2;let sim=crate::arena_probe::sim();if LAST_CPU[i].swap(sim,Ordering::Relaxed)==sim{return FLAGS[i].load(Ordering::Relaxed);}
  // No. of CPUs 1: CPU 2 is parked (arena_native_menu), no commands (TAIGA-1-US-182).
  if super::arena_native_menu::parked(entry as usize){FLAGS[i].store(0,Ordering::Relaxed);return 0;}
@@ -620,6 +625,19 @@ pub unsafe fn aerial_kind(b:&mut BattleObjectModuleAccessor,original:i32)->i32 {
  let kind=super::mash::get_attack_air_kind(b).unwrap_or(original);
  if kind!=original{record(113,entry as u32,[0,original as u32 as u64,kind as u32 as u64,StatusModule::status_kind(b) as u64,MotionModule::motion_kind(b),0,0,0]);}
  kind
+}
+/// A CPU (P3 or P4) whose session settings run now, for the CPU hooks outside the command path (DI, SDI;
+/// TAIGA-1-US-185): Arena practice is running, the session is agreed and not ending, and the CPU isn't parked. Seeds this
+/// returns the entry and its session profile, read
+/// directly (not through the current-entry cache another fighter's hook may be setting). Call `ensure_rng` before a random
+/// pick.
+pub unsafe fn arena_cpu(b:&mut BattleObjectModuleAccessor)->Option<(i32,CpuProfile)>{
+ if !super::arena::active()||!crate::common::is_fighter(b){return None;}
+ let entry=WorkModule::get_int(b,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+ if !(2..4).contains(&entry)||super::arena_native_menu::parked(entry as usize){return None;}
+ let state=read(&SESSION);
+ if !state.ready()||state.exiting{return None;}
+ Some((entry,training_mod_consts::get_cpu_profile(entry)))
 }
 /// The text panel's lines (info_melee), used when Training's own layout isn't there: status only; the TUI itself is
 /// drawn in Training's layout (`arena_ui::draw_native`).
