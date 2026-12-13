@@ -38,6 +38,8 @@ static WAS_IN_SHIELDSTUN: [AtomicBool; NUM_ENTRIES] = [
     AtomicBool::new(false), AtomicBool::new(false),
 ];
 static ARENA_SHIELD_CHECKED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+// Every 30th agreed sim frame, the guard-button decision per Arena CPU (op 125), for Mash Shield + Always (#100).
+static ARENA_SHIELD_SAMPLED: [AtomicU32; 2] = [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)];
 // Targeted hardware audit: capture the exact frame the native out-of-shield
 // continuation observes the GuardDamage -> GuardOff transition. This avoids
 // relying on the CPU probe's 10-frame fighter samples for short shieldstun.
@@ -171,6 +173,15 @@ pub unsafe fn arena_tick(module_accessor:&mut app::BattleObjectModuleAccessor) {
         if sim % 30 == 0 {
             crate::arena_probe::record(124, entry as u32, [sim as u64, now.to_bits() as u64, max.to_bits() as u64,
                 StatusModule::status_kind(module_accessor) as u64, 0, 0, 0, 0]);
+        }
+        let sim = crate::arena_probe::sim();
+        if (2..4).contains(&entry) && sim % 30 == 0
+            && ARENA_SHIELD_SAMPLED[(entry - 2) as usize].swap(sim, Ordering::Relaxed) != sim
+        {
+            crate::arena_probe::record(125, entry as u32, [sim as u64, button as u64, hold as u64,
+                mash::request_shield(module_accessor) as u64, current_profile_with(|p| [Shield::INFINITE, Shield::HOLD, Shield::CONSTANT].iter().position(|x| *x == p.shield_state).map_or(0, |i| i + 1)) as u64,
+                was_airborne(module_accessor) as u64, shield_is_suspended() as u64,
+                StatusModule::status_kind(module_accessor) as u64]);
         }
     }
 }
