@@ -30,7 +30,7 @@ pub fn navigation(){NAV.store(20,Ordering::Relaxed);NAV_LAST.store(u32::MAX,Orde
 pub fn shared_view(v:u16){NAV.store(0,Ordering::Relaxed);VIEW.store(v as u32,Ordering::Relaxed);}
 // Shared rows by slot (ROWS): CPU damage, fixed damage, CPU behavior, P1 damage, No. of CPUs, Invincibility display,
 // CPU Shuffling, Stale Moves (TAIGA-1-US-182). Start values: arena_wire::NATIVE_DEFAULTS.
-const SLOTS:usize=12;
+const SLOTS:usize=13;
 static DRAFT:[AtomicU32;SLOTS]=[EMPTY;SLOTS];
 const ZERO:AtomicU32=AtomicU32::new(0);
 static VALUE:[AtomicU32;SLOTS]=[ZERO;SLOTS];
@@ -54,7 +54,7 @@ static DAMAGE_REV:[AtomicU32;4]=[EMPTY;4];
 static BEHAVIOR:[AtomicU32;4]=[EMPTY;4];
 static FIXED:[AtomicU32;4]=[EMPTY;4];
 static STATUS:[AtomicU32;4]=[EMPTY;4];
-const ROWS:[u8;SLOTS]=[1,2,4,12,0,9,10,11,7,8,14,15];
+const ROWS:[u8;SLOTS]=[1,2,4,12,0,9,10,11,7,8,14,15,3];
 /// Player Damage % (TAIGA-1-US-194), as offline Team Training's: the main page's damage row edits one player at a
 /// time, L/R picks who (P1-P4 = entries 0-3). Each entry's value is its own shared row: P1 12 (also Other Settings'
 /// P1 Damage %), P2 14, CPU 1 (P3) 1, CPU 2 (P4) 15. Which player this console's row shows is local.
@@ -225,7 +225,7 @@ pub unsafe fn item_audit(clock:u32){
 unsafe fn enable(ctx:&mut InlineCtx){
  if crate::arena_probe::arena_active(){let root=ctx.registers[19].x() as usize;put(root+0x1d0,1);crate::arena_probe::record(83,0,[1,w(base()+0x53050f0) as u64,b(base()+0x52c51b0) as u64,0,0,0,0,0]);}
 }
-unsafe fn field(menu:usize,row:u8)->u32{match row{0=>w(menu+0xb40),1=>w(menu+0xb44),2=>b(menu+0xb48) as u32,4=>w(menu+0xb4c),
+unsafe fn field(menu:usize,row:u8)->u32{match row{0=>w(menu+0xb40),1=>w(menu+0xb44),2=>b(menu+0xb48) as u32,3=>b(menu+0xb49) as u32,4=>w(menu+0xb4c),
  7=>w(menu+0xb54),8=>b(menu+0xb6c) as u32,9=>b(menu+0xb58) as u32,10=>w(menu+0xb5c),11=>b(menu+0xb60) as u32,12=>w(menu+0xb64),_=>0}}
 /// Whether Arena practice owns the Training menu's row setter (0x1bbacc0) this frame. The setter has one hook,
 /// doubles::training_row_set_hook (two hooks on one function crash at boot); it hands the call here.
@@ -453,10 +453,14 @@ unsafe fn period(fast:bool){
 }
 /// The practice is over on this console: normal speed, whatever was set.
 pub unsafe fn speed_end(){
+ crate::training::doubles::arena_kb_end();
  period(false);let t=p(base()+0x52c3610);let s=SPEED_SLOT.swap(0xff,Ordering::Relaxed) as usize;
  if t!=0&&s<16{put(t+0x20+s*2,0);put(t+0x21+s*2,1);put(t+0x40,1);}
 }
 pub fn combo_on()->bool{VALUE[9].load(Ordering::Relaxed)!=0}
+/// Knockback Mode (TAIGA-1-US-215): Doubles (the default) or Singles, agreed. As this console shows it: its own pending edit first.
+pub fn kb_doubles()->bool{let d=DRAFT[12].load(Ordering::Relaxed);(if d!=u32::MAX{d}else{VALUE[12].load(Ordering::Relaxed)})!=0}
+fn kb_doubles_agreed()->bool{VALUE[12].load(Ordering::Relaxed)!=0}
 unsafe fn apply_speed(){
  let want=VALUE[8].load(Ordering::Relaxed);let t=p(base()+0x52c3610);if t==0||SPEED.load(Ordering::Relaxed)==want{return;}
  let s=SPEED_SLOT.swap(0xff,Ordering::Relaxed) as usize;
@@ -493,6 +497,8 @@ unsafe fn combo(boma:&mut BattleObjectModuleAccessor,entry:usize){
 }
 unsafe fn globals(){
  apply_speed();
+ // Knockback Mode (TAIGA-1-US-215): offline Team Training's values for 4 or 2 fighters, every frame from P1's callback.
+ crate::training::doubles::arena_kb_apply(kb_doubles_agreed());
  let mgr=*(training_mod_sync::read(&crate::common::FIGHTER_MANAGER_ADDR) as *const usize);if mgr==0{return;}
  let stale=VALUE[7].load(Ordering::Relaxed) as u8;let glow=VALUE[5].load(Ordering::Relaxed) as u8;
  if b(mgr+0xcf)!=stale{put(mgr+0xcf,stale);}
@@ -549,7 +555,7 @@ pub unsafe fn draw_training(){
   0=>Some(match cpu_count(){1=>"No. of CPUs (shared): CPU 1 is in. L/R: switch to CPU 2.",3=>"No. of CPUs (shared): CPU 2 is in. L/R: switch to CPU 1.",
    _=>"No. of CPUs (shared). With 1, L/R picks which CPU stays."}),
   1=>Some("Set each player's damage percent (shared). L/R: choose the player (P1, P2 humans; P3, P4 CPUs)."),
-  3=>Some("Trajectory Guide: offline only. Training's launch-path recorder doesn't run in Arena."),
+  3=>Some(if kb_doubles(){"Knockback Mode (shared): Doubles. Damage and knockback as in a 4-player match."}else{"Knockback Mode (shared): Singles. Damage and knockback as in a 1-on-1 (1.2x damage)."}),
   5=>Some("Items: not available online yet."),
   7=>Some("Speed (shared): slows both consoles together. 1 Frame is offline only."),
   13=>Some("Quit Training for both players and return to the Arena."),
@@ -557,8 +563,8 @@ pub unsafe fn draw_training(){
  // Text references have their pane handle at +8; numeric references above
  // already name that handle. Do not mistake the reference vtable for a pane.
  if let Some(help)=help{label(menu,0x350,help);}
- // Row 3 (Trajectory Guide): offline only. Rows 7-11 show their shared values.
- for offset in [0x498,0x4a8]{label(menu,offset+8,"Offline only");}
+ // Row 3 is Knockback Mode online (TAIGA-1-US-215), as in offline Team Training: its value text (the game's On/Off).
+ {let (now,old)=if kb_doubles(){("Doubles","Singles")}else{("Singles","Doubles")};label(menu,0x498+8,now);label(menu,0x4a8+8,old);}
  // The right-hand panel (status_R_numbers): Total Damage (num_00 + its decimal), Combo (num_01), Damage (num_02 + its
  // decimal), as Training writes them (FUN_71013e8d80); "--" until the first hit.
  if SHOWN[0].load(Ordering::Relaxed)==0{
