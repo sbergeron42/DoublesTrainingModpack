@@ -30,7 +30,7 @@ pub fn navigation(){NAV.store(20,Ordering::Relaxed);NAV_LAST.store(u32::MAX,Orde
 pub fn shared_view(v:u16){NAV.store(0,Ordering::Relaxed);VIEW.store(v as u32,Ordering::Relaxed);}
 // Shared rows by slot (ROWS): CPU damage, fixed damage, CPU behavior, P1 damage, No. of CPUs, Invincibility display,
 // CPU Shuffling, Stale Moves (TAIGA-1-US-182). Start values: arena_wire::NATIVE_DEFAULTS.
-const SLOTS:usize=12;
+const SLOTS:usize=13;
 static DRAFT:[AtomicU32;SLOTS]=[EMPTY;SLOTS];
 const ZERO:AtomicU32=AtomicU32::new(0);
 static VALUE:[AtomicU32;SLOTS]=[ZERO;SLOTS];
@@ -54,7 +54,31 @@ static DAMAGE_REV:[AtomicU32;4]=[EMPTY;4];
 static BEHAVIOR:[AtomicU32;4]=[EMPTY;4];
 static FIXED:[AtomicU32;4]=[EMPTY;4];
 static STATUS:[AtomicU32;4]=[EMPTY;4];
-const ROWS:[u8;SLOTS]=[1,2,4,12,0,9,10,11,7,8,14,15];
+const ROWS:[u8;SLOTS]=[1,2,4,12,0,9,10,11,7,8,14,15,5];
+/// CPU Behavior per CPU (TAIGA-1-US-214), as offline Team Training's: the main page's row 4 edits one CPU at a time, L/R
+/// picks which (when both are in play). CPU 1 (entry 2) is shared row 4, CPU 2 (entry 3) shared row 5 (a wire number only:
+/// the menu's row 5, Items, has no value). Which CPU this console's row shows is local.
+const BEHAVIOR_SLOT:[usize;2]=[2,12];
+const BEHAVIOR_ROW:[u8;2]=[4,5];
+static BEHAVIOR_EDIT:AtomicU32=AtomicU32::new(2);
+/// Each CPU's AI level (rank) as the match set it up from the fighter select's CPU level, read from its entry (+0x37)
+/// before this mod first writes it; u32::MAX until read. "CPU (Lv. n)" plays at this level and shows its Lv.
+static SELECT_RANK:[AtomicU32;4]=[EMPTY;4];
+/// The select's CPU levels as AI ranks (doubles::css_level_to_ai_rank): Lv. 1-9.
+const RANKS:[u32;9]=[0,15,21,31,42,48,60,75,100];
+/// A CPU's select level (1-9) from its rank: the highest level whose rank it reaches; 0 = not read yet.
+pub fn select_level(entry:usize)->u32{
+ if entry>=4{return 0;}let r=SELECT_RANK[entry].load(Ordering::Relaxed);if r==u32::MAX{return 0;}
+ RANKS.iter().rposition(|k|r>=*k).map_or(1,|i|i as u32+1)
+}
+pub fn behavior_entry()->u32{BEHAVIOR_EDIT.load(Ordering::Relaxed)}
+/// Both CPUs in play (neither parked by No. of CPUs): only then does L/R switch the CPU Behavior row.
+pub fn both_cpus()->bool{!parked(2)&&!parked(3)}
+/// The CPU Behavior row's label setter: fn(menu, value, label holder = menu + 1256); for "CPU (Lv. n)" it shows menu
+/// +0xB50, plus one (doubles::OFFSET_CPU_BEHAVIOR_LABEL, same in 13.0.4 and 13.0.5).
+const OFFSET_BEHAVIOR_LABEL:usize=0x1bbbf80;
+/// Edited CPU, its level and value last labelled: the label is redrawn when any changes.
+static BEHAVIOR_LABEL:AtomicU32=AtomicU32::new(u32::MAX);
 /// Player Damage % (TAIGA-1-US-194), as offline Team Training's: the main page's damage row edits one player at a
 /// time, L/R picks who (P1-P4 = entries 0-3). Each entry's value is its own shared row: P1 12 (also Other Settings'
 /// P1 Damage %), P2 14, CPU 1 (P3) 1, CPU 2 (P4) 15. Which player this console's row shows is local.
@@ -74,6 +98,7 @@ unsafe fn putw(a:usize,v:u32){core::ptr::write_volatile(a as *mut u32,v)}
 static CLOSED_VIEW:AtomicU32=AtomicU32::new(0);
 pub fn closed_view()->u16{CLOSED_VIEW.load(Ordering::Relaxed) as u16}
 pub fn begin(){forget_stock_panes();LABELLED.store(u64::MAX,Ordering::Relaxed);CLOSED_VIEW.store(0,Ordering::Relaxed);EDIT.store(0,Ordering::Relaxed);for d in &DAMAGE_NOW{d.store(0,Ordering::Relaxed);}
+ BEHAVIOR_EDIT.store(2,Ordering::Relaxed);BEHAVIOR_LABEL.store(u32::MAX,Ordering::Relaxed);for r in &SELECT_RANK{r.store(u32::MAX,Ordering::Relaxed);}
  *training_mod_sync::lock_write(&INPUT)=super::arena_wire::MenuButtons::new();
  INPUT_CONTROLLER.store(0,Ordering::Relaxed);INPUT_MASK.store(0,Ordering::Relaxed);
  INPUT_FRAME.store(0,Ordering::Relaxed);INPUT_LAST.store(u32::MAX,Ordering::Relaxed);
@@ -152,16 +177,25 @@ pub unsafe fn input(c:&mut crate::common::input::Controller){
   }else if down.a(){if index==0{super::arena_menu::submit_view(5);shared_view(5);}else{super::arena_menu::item_submit(cat,index,true);}consumed=true;}
  }else if view<64{
   let page=(view>>5)&1;let row=view&31;
+  // L/R as offline reads them (TAIGA-1-US-214): the mapped bits or the physical buttons. With L or R mapped to another
+  // action (the user's controller: L jumps) the mapped bit never comes, so the damage row stayed on P1.
+  let (sl,sr)=(down.l()||down.real_digital_l(),down.r()||down.real_digital_r());
   if down.dpad_up()||down.dpad_down()||repeat&5!=0{
    let rows:&[u16]=if page==0{&[0,1,2,3,4,5,6,13]}else{&[7,8,9,10,11,12,13]};
    let i=rows.iter().position(|r|*r==row).unwrap_or(0);let next=rows[(i+if down.dpad_down()||repeat&4!=0{1}else{rows.len()-1})%rows.len()]|(page<<5);
    super::arena_menu::submit_view(next);shared_view(next);consumed=true;
-  }else if page==0&&row==1&&(down.l()||down.r()){
+  }else if page==0&&row==1&&(sl||sr){
    // Player Damage % (TAIGA-1-US-194): L/R picks the player this console's row edits; a parked CPU is skipped.
    let mut e=EDIT.load(Ordering::Relaxed);
-   for _ in 0..4{e=(e+if down.r(){1}else{3})%4;if !parked(e as usize){break;}}
+   if sl!=sr{for _ in 0..4{e=(e+if sr{1}else{3})%4;if !parked(e as usize){break;}}}
    EDIT.store(e,Ordering::Relaxed);LABELLED.store(u64::MAX,Ordering::Relaxed);consumed=true;
-  }else if page==0&&row==0&&(down.l()||down.r())&&down.l()!=down.r(){
+   crate::arena_probe::record(176,e,[1,sr as u64,0,0,0,0,0,0]);
+  }else if page==0&&row==4&&(sl||sr){
+   // CPU Behavior (TAIGA-1-US-214): L/R picks the CPU this console's row edits, when both are in play.
+   if sl!=sr&&both_cpus(){let e=5-BEHAVIOR_EDIT.load(Ordering::Relaxed);BEHAVIOR_EDIT.store(e,Ordering::Relaxed);LABELLED.store(u64::MAX,Ordering::Relaxed);
+    crate::arena_probe::record(176,e,[4,sr as u64,0,0,0,0,0,0]);}
+   consumed=true;
+  }else if page==0&&row==0&&(sl||sr)&&sl!=sr{
    // One CPU: L/R picks which one stays, a shared edit like Left/Right (TAIGA-1-US-196).
    let now=cpu_count();if now==1||now==3{let next=4-now;SOLO.store(next,Ordering::Relaxed);DRAFT[4].store(next,Ordering::Relaxed);
     crate::arena_probe::record(87,0,[0,next as u64,1,0,0,0,0,0]);}consumed=true;
@@ -179,9 +213,10 @@ pub unsafe fn input(c:&mut crate::common::input::Controller){
  // Keep native processing from seeing held navigation/confirmation on frames
  // between our edges as well. Left/right value edits on main pages stay native.
  let side=view<64&&(view>>5)&1==0&&(view&31==5||view&31==6);
- let damage_row=view<64&&(view>>5)&1==0&&view&31==1;
+ let damage_row=view<64&&(view>>5)&1==0&&(view&31==1||view&31==4);
  let solo=view<64&&(view>>5)&1==0&&view&31==0;
- let owned=if view==64{15|32|64|256|512}else{5|32|64|if side{2|8}else{0}|if damage_row||solo{256|512}else{0}};
+ // L and R (mapped 256|512, physical 1<<28|1<<29) are ours on the rows they switch.
+ let owned=if view==64{15|32|64|256|512}else{5|32|64|if side{2|8}else{0}|if damage_row||solo{256|512|3<<28}else{0}}};
  let _=consumed;
  // Mapping can run more than once per frame. Leave the source intact so each
  // invocation sees the same held buttons; mask only during the native UI call.
@@ -239,7 +274,9 @@ pub unsafe fn arena_native_set(holder:usize,row:*const u32,value:*const u32,orig
  // The game's own step runs past 2 (it clamps in the setter); 3 is this row's one-CPU-with-CPU-2 value, set only by L/R
  // (TAIGA-1-US-196), so a step to it is dropped.
  if r==0&&v>2{return;}
- let target=if r==1{DAMAGE_ROW[EDIT.load(Ordering::Relaxed) as usize&3]}else{r as u8};
+ // Row 5 (Items) has no value; its number is CPU 2's behavior on the wire (TAIGA-1-US-214).
+ if r==5{return;}
+ let target=match r{1=>DAMAGE_ROW[EDIT.load(Ordering::Relaxed) as usize&3],4=>BEHAVIOR_ROW[(BEHAVIOR_EDIT.load(Ordering::Relaxed) as usize).clamp(2,3)-2],_=>r as u8};
  if r<=12&&native_valid(target,v)&&super::arena_menu::paused()&&!super::arena_menu::is_open()&&!super::arena_menu::exiting(){
   // Native UI also calls this setter each frame to refresh its current row.
   // Only a change from the displayed value represents a new local intent.
@@ -345,9 +382,20 @@ unsafe fn arena_native_update(component:usize){
   if draft!=u32::MAX {super::arena_menu::native_submit(ROWS[i],draft as u16);}
   let preview=DRAFT[i].load(Ordering::Relaxed);let shown=if preview==u32::MAX{values[i] as u32}else{preview};
   if i==4&&(shown==1||shown==3){SOLO.store(shown,Ordering::Relaxed);}
-  // Rows 14/15 have no menu field; row 1 shows the edited player (below).
-  match ROWS[i]{1|14|15=>{},r=>display_value(menu,r,if r==0&&shown==3{1}else{shown})}
+  // Rows 14/15 have no menu field; row 1 shows the edited player, row 4 the edited CPU (below; row 5 is CPU 2's).
+  match ROWS[i]{1|14|15|4|5=>{},r=>display_value(menu,r,if r==0&&shown==3{1}else{shown})}
  }
+ // CPU Behavior (TAIGA-1-US-214): the edited CPU's value, and "CPU (Lv. n)" its select level. A parked CPU's row isn't shown.
+ let c=BEHAVIOR_EDIT.load(Ordering::Relaxed) as usize;let c=if c==2&&parked(2){3}else if c==3&&parked(3){2}else{c.clamp(2,3)};
+ if c as u32!=BEHAVIOR_EDIT.swap(c as u32,Ordering::Relaxed){LABELLED.store(u64::MAX,Ordering::Relaxed);}
+ {let s=BEHAVIOR_SLOT[c-2];let pv=DRAFT[s].load(Ordering::Relaxed);let shown=if pv==u32::MAX{values[s] as u32}else{pv};
+  let lv=select_level(c);if lv!=0{putw(menu+0xb50,lv-1);}
+  display_value(menu,4,shown);
+  let key=(c as u32)|lv<<4|shown<<8;
+  if BEHAVIOR_LABEL.swap(key,Ordering::Relaxed)!=key{
+   let set_label:unsafe extern "C" fn(usize,i32,usize)=core::mem::transmute(base()+OFFSET_BEHAVIOR_LABEL);set_label(menu,shown as i32,menu+1256);
+   crate::arena_probe::record(177,c as u32,[shown as u64,lv as u64,SELECT_RANK[c].load(Ordering::Relaxed) as u64,0,0,0,0,0]);
+  }}
  // The CPU whose damage was showing left play: show the other CPU's instead.
  let e=EDIT.load(Ordering::Relaxed);if (e==2||e==3)&&parked(e as usize){EDIT.store(5-e,Ordering::Relaxed);LABELLED.store(u64::MAX,Ordering::Relaxed);}
  {let s=DAMAGE_SLOT[EDIT.load(Ordering::Relaxed) as usize&3];let pv=DRAFT[s].load(Ordering::Relaxed);
@@ -399,16 +447,23 @@ pub unsafe fn tick(boma:&mut BattleObjectModuleAccessor,entry:usize){
  if STATUS[entry].swap(status,Ordering::Relaxed)!=status&&(status==*FIGHTER_STATUS_KIND_REBIRTH as u32||status==*FIGHTER_STATUS_KIND_ENTRY as u32){BEHAVIOR[entry].store(u32::MAX,Ordering::Relaxed);FIXED[entry].store(u32::MAX,Ordering::Relaxed);DAMAGE_REV[entry].store(u32::MAX,Ordering::Relaxed);SHUFFLE[entry].store(u32::MAX,Ordering::Relaxed);}
  if entry>=2 {
   let fixed=VALUE[1].load(Ordering::Relaxed);if FIXED[entry].swap(fixed,Ordering::Relaxed)!=fixed{DamageModule::set_damage_lock(boma,fixed!=0);crate::arena_probe::record(89,entry as u32,[2,fixed as u64,0,0,0,0,0,0]);}
-  let behavior=VALUE[2].load(Ordering::Relaxed);
+  // Each CPU its own behavior (TAIGA-1-US-214): CPU 1 row 4, CPU 2 row 5.
+  let behavior=VALUE[BEHAVIOR_SLOT[entry-2]].load(Ordering::Relaxed);
   if BEHAVIOR[entry].load(Ordering::Relaxed)!=behavior{
    let mgr=*(training_mod_sync::read(&crate::common::FIGHTER_MANAGER_ADDR) as *mut *mut smash::app::FighterManager);
    let fighter=FighterManager::get_fighter_entry(mgr,smash::app::FighterEntryID(entry as i32)) as usize;
    if fighter!=0&&p(fighter+0x4178)!=0 {
+    // The select's level, as the match set this CPU up: its entry's level before this mod first writes it. Both consoles
+    // set the match up from the same player list, so both read the same rank.
+    if SELECT_RANK[entry].load(Ordering::Relaxed)==u32::MAX{let r=b(fighter+0x37) as u32;SELECT_RANK[entry].store(r,Ordering::Relaxed);
+     BEHAVIOR_LABEL.store(u32::MAX,Ordering::Relaxed);crate::arena_probe::record(177,entry as u32,[u64::MAX,select_level(entry) as u64,r as u64,1,0,0,0,0]);}
     let ai=p(fighter+0x4178);let mode=[0,1,0,2,5,3,25,26][behavior as usize];
     let set_mode:unsafe extern "C" fn(usize,u32)=core::mem::transmute(base()+0x6b82b0);
     let set_level:unsafe extern "C" fn(usize,u32)=core::mem::transmute(base()+0x6b8400);
-    set_mode(ai,mode);put(fighter+0x35,mode as u8);let level=if behavior==2{1}else{100};set_level(ai,level);put(fighter+0x37,level as u8);
-    BEHAVIOR[entry].store(behavior,Ordering::Relaxed);crate::arena_probe::record(89,entry as u32,[4,behavior as u64,mode as u64,level as u64,0,0,0,0]);
+    // "CPU (Lv. n)" plays at the select's level (Build 8 gave it rank 1, below Lv. 1: the user's VTM6).
+    let rank=SELECT_RANK[entry].load(Ordering::Relaxed);let rank=if rank<=100{rank}else{RANKS[2]};
+    set_mode(ai,mode);put(fighter+0x35,mode as u8);let level=if behavior==2{rank}else{100};set_level(ai,level);put(fighter+0x37,level as u8);
+    BEHAVIOR[entry].store(behavior,Ordering::Relaxed);crate::arena_probe::record(89,entry as u32,[4,behavior as u64,mode as u64,level as u64,rank as u64,0,0,0]);
    }
   }
   // CPU Shuffling (row 10): the byte the CPU's AI reads as cp_slide_type, as Training's applier writes it
@@ -549,6 +604,8 @@ pub unsafe fn draw_training(){
   0=>Some(match cpu_count(){1=>"No. of CPUs (shared): CPU 1 is in. L/R: switch to CPU 2.",3=>"No. of CPUs (shared): CPU 2 is in. L/R: switch to CPU 1.",
    _=>"No. of CPUs (shared). With 1, L/R picks which CPU stays."}),
   1=>Some("Set each player's damage percent (shared). L/R: choose the player (P1, P2 humans; P3, P4 CPUs)."),
+  4=>Some(if both_cpus(){"Set each CPU's behavior (shared). L/R: choose the CPU (P3, P4). CPU (Lv.) is its fighter select level."}
+   else{"Set the CPU's behavior (shared). CPU (Lv.) is its fighter select level."}),
   3=>Some("Trajectory Guide: offline only. Training's launch-path recorder doesn't run in Arena."),
   5=>Some("Items: not available online yet."),
   7=>Some("Speed (shared): slows both consoles together. 1 Frame is offline only."),

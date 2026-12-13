@@ -201,6 +201,10 @@ pub unsafe fn draw_native(root:&Pane){
  if let Some(row)=find(root,"set_main_01"){if let Some(t)=find(row,"set_txt_title"){
   const T:[&str;4]=["Player Damage % (P1)","Player Damage % (P2)","Player Damage % (P3)","Player Damage % (P4)"];
   t.as_textbox().set_text_string(T[super::arena_native_menu::edit_entry() as usize&3]);}}
+ // CPU Behavior (TAIGA-1-US-214): with both CPUs in play the row edits one at a time and its title says which, as offline.
+ if let Some(row)=find(root,"set_main_04"){if let Some(t)=find(row,"set_txt_title"){
+  let text=if super::arena_native_menu::both_cpus(){if super::arena_native_menu::behavior_entry()==3{"CPU Behavior (P4)"}else{"CPU Behavior (P3)"}}else{"CPU Behavior"};
+  t.as_textbox().set_text_string(text);}}
  // Combo (TAIGA-1-US-195): Do Not Display hides the right-hand numbers, as offline.
  if let Some(p)=find(root,"status_R_numbers"){p.set_visible(super::arena_native_menu::combo_on());}
  // Speed badge (top right), as offline shows it when the speed isn't x1.
