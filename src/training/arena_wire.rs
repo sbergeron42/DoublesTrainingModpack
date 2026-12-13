@@ -21,7 +21,10 @@ pub const VERSION:u32=3;
 // 24: Playtest Build 8 (TAIGA-1-US-211): #88 to #94 merged on Build 7, one past every merged branch.
 // 30: TAIGA-1-US-217 (#101): with No. of CPUs 1 the shared TUI edits the CPU in play (its tab only), so a build of 24
 // would edit the other CPU's profile from the same presses. 25-29 are other stories' (29 TAIGA-1-US-213).
-pub const SCHEMA:u16=30;
+// 31: TAIGA-1-US-216 (#100), on #101's branch: Arena CPUs run the offline ledge logic (Ledge Options, Ledge Delay, the
+// ledge overrides) and shield logic (Infinite, Constant, OOS Offset, Reaction Time), drawing on the synchronized RNG, so a
+// build of 30 would act differently on the same agreed frames.
+pub const SCHEMA:u16=31;
 // Native UI input is consumed after sampling. Do not use the game's just_down
 // on the next frame: clearing its current buttons can synthesize another edge.
 pub struct MenuButtons { held:u32, ticks:u32 }

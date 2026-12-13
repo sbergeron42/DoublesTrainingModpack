@@ -24,9 +24,9 @@ static LEDGE_CASE: [RwLock<LedgeOption>; NUM_ENTRIES] = [
     RwLock::new(LedgeOption::empty()), RwLock::new(LedgeOption::empty()),
 ];
 
-// Arena profiles expose the trigger and one follow-up action. Rotate the
-// four supported getups per CPU in catch order without consuming fighter RNG.
-const ARENA_GETUPS: [LedgeOption; 4] = [LedgeOption::NEUTRAL, LedgeOption::ROLL, LedgeOption::JUMP, LedgeOption::ATTACK];
+// Arena practice runs the offline ledge logic (TAIGA-1-US-217 follow-up, #100): Ledge Options, Ledge Delay and the four
+// ledge overrides from each CPU's profile. Its random picks come from the session's synchronized RNG
+// (arena_menu::ensure_rng, on the agreed command path), so both consoles pick the same. Catches counted for the log.
 static ARENA_CATCHES: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
 pub fn begin_arena() {
@@ -125,18 +125,15 @@ pub unsafe fn force_option(module_accessor: &mut app::BattleObjectModuleAccessor
         return;
     }
     // Need to roll ledge delay so we know if getup needs to be buffered
-    if arena {
+    let fresh = arena && read(&LEDGE_CASE[eidx()]) == LedgeOption::empty();
+    roll_ledge_delay();
+    roll_ledge_case();
+    if fresh {
         let entry = eidx();
-        let mut case = lock_write(&LEDGE_CASE[entry]);
-        if *case == LedgeOption::empty() {
-            let catch = ARENA_CATCHES[entry - 2].fetch_add(1, Ordering::Relaxed);
-            *case = ARENA_GETUPS[catch as usize % ARENA_GETUPS.len()];
-            LEDGE_DELAY[entry].store(0, Ordering::Relaxed);
-            crate::arena_probe::record(120, entry as u32, [catch as u64, case.into_status().unwrap_or(0) as u64, 0, 0, 0, 0, 0, 0]);
-        }
-    } else {
-        roll_ledge_delay();
-        roll_ledge_case();
+        let catch = ARENA_CATCHES[entry - 2].fetch_add(1, Ordering::Relaxed);
+        let case = read(&LEDGE_CASE[entry]);
+        crate::arena_probe::record(120, entry as u32, [catch as u64, case.into_status().unwrap_or(0) as u64,
+            LEDGE_DELAY[entry].load(Ordering::Relaxed) as u64, crate::arena_probe::sim() as u64, 0, 0, 0, 0]);
     }
 
     // This flag is false when needing to buffer, and true when getting up
@@ -202,8 +199,7 @@ pub unsafe fn force_option(module_accessor: &mut app::BattleObjectModuleAccessor
         StatusModule::change_status_request_from_script(module_accessor, status, true);
     }
 
-    let follow_up = if arena { Some(current_profile().mash_state) } else { get_ledge_option() };
-    if let Some(ledge_option) = follow_up.filter(|action| *action != Action::empty()) {
+    if let Some(ledge_option) = get_ledge_option().filter(|action| *action != Action::empty()) {
         mash::external_buffer_menu_mash(ledge_option);
     }
 }
@@ -212,7 +208,7 @@ pub unsafe fn is_enable_transition_term(
     _module_accessor: *mut app::BattleObjectModuleAccessor,
     term: i32,
 ) -> Option<bool> {
-    if !is_operation_cpu(&mut *_module_accessor) {
+    if !is_operation_cpu(&mut *_module_accessor) && !arena_cpu(&mut *_module_accessor) {
         return None;
     }
 
@@ -257,17 +253,19 @@ pub fn get_command_flag_cat(module_accessor: &mut app::BattleObjectModuleAccesso
     }
 }
 
-fn arena_cpu(module_accessor:&mut app::BattleObjectModuleAccessor)->bool {
+pub fn arena_cpu(module_accessor:&mut app::BattleObjectModuleAccessor)->bool {
     if !crate::arena_probe::arena_active() || crate::arena_probe::training_active() { return false; }
     let entry=unsafe{WorkModule::get_int(module_accessor,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID)};
     (2..4).contains(&entry)
 }
 
+/// Once per agreed sim frame per Arena CPU (arena_menu::commands): what get_command_flag_cat does offline.
 pub unsafe fn arena_tick(module_accessor:&mut app::BattleObjectModuleAccessor) {
-    if arena_cpu(module_accessor) && current_profile().mash_triggers.contains(&MashTrigger::LEDGE) {
-        force_option(module_accessor);
-    } else if arena_cpu(module_accessor) {
+    if !arena_cpu(module_accessor) { return; }
+    if current_profile_with(|p| p.ledge_state) == LedgeOption::empty() {
         reset_ledge_case();
         reset_ledge_delay();
+        return;
     }
+    force_option(module_accessor);
 }
