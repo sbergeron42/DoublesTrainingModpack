@@ -148,7 +148,10 @@ unsafe fn item_catalogue(ctx:&mut InlineCtx){
 // Input produces commands only; native item creation runs from agreed input.
 pub unsafe fn input(c:&mut crate::common::input::Controller){
  let frame=INPUT_FRAME.load(Ordering::Relaxed);if INPUT_LAST.swap(frame,Ordering::Relaxed)==frame{return;}
- let raw=u32::from_le_bytes(c.current_buttons.into_bytes());
+ // The left stick moves the cursor as the D-pad does (TAIGA-1-US-213): its directions (bits 20-23) fold onto the D-pad's
+ // (bits 0-3, same order). Before this only the D-pad was shared: a stick move went to this console's game alone, the
+ // shared view stayed put and pulled the page back, so Other Settings never stayed open.
+ let raw=u32::from_le_bytes(c.current_buttons.into_bytes());let raw=raw|((raw>>20)&15);
  let (edges,repeat)=training_mod_sync::lock_write(&INPUT).sample(raw);
  let down=crate::common::input::ButtonBitfield::from_bytes(edges.to_le_bytes());
  let view=super::arena_menu::display_view();let menu=MENU.load(Ordering::Relaxed);if menu==0{return;}
@@ -196,7 +199,8 @@ pub unsafe fn input(c:&mut crate::common::input::Controller){
  let side=view<64&&(view>>5)&1==0&&(view&31==5||view&31==6);
  let damage_row=view<64&&(view>>5)&1==0&&view&31==1;
  let solo=view<64&&(view>>5)&1==0&&view&31==0;
- let owned=if view==64{15|32|64|256|512}else{5|32|64|if side{2|8}else{0}|if damage_row||solo{256|512}else{0}};
+ let dirs=if view==64{15}else{5|if side{2|8}else{0}};
+ let owned=dirs|(dirs<<20)|32|64|if view==64||damage_row||solo{256|512}else{0};
  let _=consumed;
  // Mapping can run more than once per frame. Leave the source intact so each
  // invocation sees the same held buttons; mask only during the native UI call.

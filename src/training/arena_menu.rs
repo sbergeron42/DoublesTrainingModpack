@@ -250,7 +250,7 @@ pub fn begin(){
  OPEN.store(false,Ordering::Relaxed);REQUESTED.store(false,Ordering::Relaxed);OPEN_HELD.store(false,Ordering::Relaxed);OUTSIDE.store(0,Ordering::Relaxed);
  LOCAL.store(-1,Ordering::Relaxed);
  *lock_write(&OUTBOX)=arena_wire::Outbox::default();VIEW_DRAFT.store(u32::MAX,Ordering::Relaxed);
- *lock_write(&SENDER)=Sender::new();*lock_write(&DECODERS)=[Decoder::new();2];*lock_write(&SESSION)=Session::new();
+ *lock_write(&SENDER)=Sender::started();*lock_write(&DECODERS)=[Decoder::new();2];*lock_write(&SESSION)=Session::started();
  for cells in &QUEUE {for c in cells {c.store(0,Ordering::Relaxed);}}
  LAST_COMMIT.store(u32::MAX,Ordering::Relaxed);LAST_CLOCK.store(0,Ordering::Relaxed);
  START_SENT.store(false,Ordering::Relaxed);

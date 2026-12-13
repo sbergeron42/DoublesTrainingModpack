@@ -220,7 +220,7 @@ unsafe fn run() {
                         }
                         continue;
                     }
-                    if let Some((heard, pick, my_index, their_own, their_held)) = parse(data) {
+                    if let Some((heard, pick, my_index, their_own, their_held)) = parse(data, crate::training::arena_wire::SCHEMA) {
                         match peers.iter_mut().find(|p| p.id == id) {
                             Some(p) => {
                                 if now.saturating_sub(p.last_rx) > FRESH_MS || (heard && !p.peer_heard) { p.since = now; }
@@ -244,7 +244,7 @@ unsafe fn run() {
                 if in_mesh {
                     let hearing = peers.iter().any(|p| p.id == id && now.saturating_sub(p.last_rx) <= FRESH_MS);
                     let held_digest = HELD_ROWS.lock().map_or(0, |h| h.as_ref().map_or(0, |h| h.0));
-                    let packet = packet(hearing, own, index, own_digest, held_digest);
+                    let packet = packet(hearing, own, index, own_digest, held_digest, crate::training::arena_wire::SCHEMA);
                     (api.send)(station, channel, packet.as_ptr(), packet.len());
                     if let Some(bytes) = &start_bytes {
                         (api.send)(station, channel, bytes.as_ptr(), bytes.len());
