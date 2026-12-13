@@ -12,7 +12,9 @@ pub const MAGIC: [u8; 4] = *b"DTMH";
 /// 7: TAIGA-1-US-199: practice only when both players picked the same team color, and the CPUs share one team (a 6 would
 /// start practice on different colors while a 7 plays a normal match).
 /// 8: Playtest Build 8 (TAIGA-1-US-211): #88 to #94 merged on Build 7, one past every merged branch.
-pub const PROTOCOL: u8 = 8;
+/// 9: TAIGA-1-US-214: the pick costume bytes also carry the CPU's select level (bits 3-6); an 8 would read Lv. 3 as a
+/// costume.
+pub const PROTOCOL: u8 = 9;
 /// The start-rows packet (TAIGA-1-US-198).
 pub const START_MAGIC: [u8; 4] = *b"DTMS";
 /// A mesh index not known (yet).

@@ -155,5 +155,7 @@ pub fn cpu_picks()->[u8;4]{super::arena_menu::cpu_picks()}
 pub fn set_cpu_pick(cpu:usize,fighter:u8,costume:u8){super::arena_menu::set_cpu_pick(cpu,fighter,costume)}
 /// This match's agreed CPU picks into the menu before the session starts (TAIGA-1-US-184).
 pub fn adopt_cpu_picks(pick:[u8;4]){super::arena_menu::adopt_cpu_picks(pick)}
+pub fn set_cpu_level(cpu:usize,level:u8){super::arena_menu::set_cpu_level(cpu,level)}
+pub fn pick_level(byte:u8)->u8{super::arena_menu::pick_level(byte)}
 /// Save the menu to the settings file.
 pub fn save_menu(){crate::common::menu::arena_save()}

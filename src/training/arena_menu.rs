@@ -6,7 +6,7 @@
 //! (`SHOWN`, TAIGA-1-US-181): every other row is taken out of the session's TUI (`hidden`), never greyed. At the end each
 //! console keeps the session's values of the CPU settings Arena runs (`GAMEPLAY`) and gets its own values of everything
 //! else back.
-use core::sync::atomic::{AtomicBool,AtomicI32,AtomicU32,AtomicU64,Ordering};
+use core::sync::atomic::{AtomicBool,AtomicI32,AtomicU32,AtomicU64,AtomicU8,Ordering};
 use smash::app::{BattleObjectModuleAccessor,lua_bind::*};
 use smash::lib::lua_const::*;
 use crate::common::input::{SomeControllerStruct,MappedInputs,Buttons,ButtonBitfield,ControllerStyle};
@@ -74,8 +74,16 @@ pub fn cpu_picks()->[u8;4]{
  let m=read(&MENU);
  let (f1,c1)=training_mod_consts::arena_cpu_pick(m.arena_cpu1_fighter_a,m.arena_cpu1_fighter_b,m.arena_cpu1_fighter_c,m.arena_cpu1_fighter_d,m.arena_cpu1_costume);
  let (f2,c2)=training_mod_consts::arena_cpu_pick(m.arena_cpu2_fighter_a,m.arena_cpu2_fighter_b,m.arena_cpu2_fighter_c,m.arena_cpu2_fighter_d,m.arena_cpu2_costume);
- [f1,c1,f2,c2]
+ [f1,c1&7|cpu_level(0)<<3,f2,c2&7|cpu_level(1)<<3]
 }
+/// Each CPU's level on the Arena select's CPU panel (TAIGA-1-US-214): 1-9, 0 = none chosen yet. This console's own CPU
+/// from its own panel (`set_cpu_level`), the other from the agreed picks; kept until the game closes. It rides in the
+/// picks' costume bytes (bits 3-6; the costume is bits 0-2), so it reaches the other console with the CPU's fighter.
+static CPU_LEVEL:[AtomicU8;2]=[AtomicU8::new(0),AtomicU8::new(0)];
+pub fn cpu_level(cpu:usize)->u8{CPU_LEVEL[cpu&1].load(Ordering::Relaxed)}
+pub fn set_cpu_level(cpu:usize,level:u8){if (1..=9).contains(&level){CPU_LEVEL[cpu&1].store(level,Ordering::Relaxed);}}
+/// A pick's costume byte as level (1-9, or 3 when none was chosen: the select's default) and costume.
+pub fn pick_level(byte:u8)->u8{let l=byte>>3;if (1..=9).contains(&l){l}else{3}}
 
 /// One CPU's four rows (cpu 0 = CPU 1, 1 = CPU 2) in this console's own menu: fighter number (0 = Same as P1) and costume
 /// 0..7 (TAIGA-1-US-184). Refreshes the TUI app from MENU; not saved to the file here.
@@ -93,7 +101,8 @@ pub fn set_cpu_pick(cpu:usize,fighter:u8,costume:u8){
 /// consoles then start the shared session from the same rows, so the host's session start can't overwrite the guest's
 /// own CPU with the host's copy of it (TAIGA-1-US-184).
 pub fn adopt_cpu_picks(pick:[u8;4]){
- {let mut m=lock_write(&MENU);put_cpu_rows(&mut m,0,pick[0],pick[1]);put_cpu_rows(&mut m,1,pick[2],pick[3]);}
+ {let mut m=lock_write(&MENU);put_cpu_rows(&mut m,0,pick[0],pick[1]&7);put_cpu_rows(&mut m,1,pick[2],pick[3]&7);}
+ set_cpu_level(0,pick[1]>>3);set_cpu_level(1,pick[3]>>3);
  crate::common::menu::arena_restore_app();
 }
 
