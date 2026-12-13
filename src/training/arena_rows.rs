@@ -2,7 +2,7 @@
 //! offline's; this module holds what only Arena needs: clearing their state when a session begins, and the probe ops a
 //! hardware run compares between the two consoles.
 //! - op 222, from the command path (`arena_menu::commands`), when a CPU's row signature changes: status (row statuses
-//!   only), the frame's command flag while grabbing, fast fall reserved, dodge staling off.
+//!   only), Throw Options' command (category 2) while grabbing, fast fall reserved, dodge staling off.
 //! - op 223, from the CPU hooks (`arena_menu::arena_enter`), when an override changes: which hook, the value.
 use core::sync::atomic::{AtomicU64, Ordering};
 use smash::app::{lua_bind::*, BattleObjectModuleAccessor};

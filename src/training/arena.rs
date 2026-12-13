@@ -61,6 +61,7 @@ pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,category:i32,flag:i32)-
     if !active()||!is_fighter(b){return flag;}
     if category==FIGHTER_PAD_COMMAND_CATEGORY1 {display_tick(b);return flag | super::arena_menu::commands(b,category);}
     if category!=FIGHTER_PAD_COMMAND_CATEGORY2 {return flag;}
+    let flag=flag | super::arena_menu::cat2_flags(b);
     let entry=WorkModule::get_int(b,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
     if (0..2).contains(&entry)&&super::arena_menu::symbol(b).count_ones()>=2{
         return flag & !(*FIGHTER_PAD_CMD_CAT2_FLAG_APPEAL_HI|*FIGHTER_PAD_CMD_CAT2_FLAG_APPEAL_LW|

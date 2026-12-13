@@ -43,6 +43,9 @@ static LAST_CLOCK:AtomicU32=AtomicU32::new(0);
 static LAST_CPU:[AtomicU32;2]=[MAX;2];
 static LAST_GUARD_AUDIT:[AtomicU32;2]=[MAX;2];
 static FLAGS:[AtomicI32;2]=[AtomicI32::new(0),AtomicI32::new(0)];
+/// Throw Options' command (TAIGA-1-US-223): a category 2 flag, chosen on the category 1 path with the other rows and
+/// handed out on the CPU's category 2 call (`cat2_flags`), as offline ORs it into every category.
+static THROW:[AtomicI32;2]=[AtomicI32::new(0),AtomicI32::new(0)];
 static DIRTY:[AtomicBool;2]=[AtomicBool::new(true),AtomicBool::new(true)];
 static MISSING_PLAYER:[AtomicBool;2]=[AtomicBool::new(false),AtomicBool::new(false)];
 static START_SENT:AtomicBool=AtomicBool::new(false);
@@ -279,7 +282,7 @@ pub fn begin(){
   ids.sort();ids.dedup();*lock_write(&HIDDEN_IDS)=ids;}
  crate::common::menu::arena_hide_rows(hidden);
  sync_display(&lock_read(&QUICK_MENU_APP));
- for i in 0..2 {LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);MISSING_PLAYER[i].store(false,Ordering::Relaxed);}
+ for i in 0..2 {LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);THROW[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);MISSING_PLAYER[i].store(false,Ordering::Relaxed);}
  let hash=settings_hash(&lock_read(&QUICK_MENU_APP));
  record(122,0,[n as u64,hash as u64,0,0,0,0,0,0]);
  // TAIGA-1-US-198: both consoles start the session from the CPU 1 owner's start rows the handshake brought, here,
@@ -527,7 +530,7 @@ pub unsafe fn tick(_b:&mut BattleObjectModuleAccessor,entry:i32,sim:u32){
  let previous=LAST_CLOCK.swap(sim,Ordering::Relaxed);
  if previous!=0&&sim>previous.saturating_add(1){record(73,entry as u32,[previous as u64,sim as u64,0,0,0,0,0,0]);}
  if previous>sim {
-  for i in 0..2 {LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);}
+  for i in 0..2 {LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);THROW[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);}
   record(70,0,[previous as u64,sim as u64,read(&SESSION).signature() as u64,0,0,0,0,0]);
  }
 }
@@ -590,6 +593,12 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
  }
  super::arena_native_menu::item_audit(sim);
 }
+/// A CPU's category 2 command flags this sim frame: Throw Options' throw (`THROW`, set by `commands`).
+pub unsafe fn cat2_flags(b:&mut BattleObjectModuleAccessor)->i32 {
+ let entry=WorkModule::get_int(b,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+ if !(2..4).contains(&entry){return 0;}
+ THROW[entry as usize-2].load(Ordering::Relaxed)
+}
 pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
  if cat!=FIGHTER_PAD_COMMAND_CATEGORY1{return 0;}
  let entry=WorkModule::get_int(b,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);if !(2..4).contains(&entry){return 0;}
@@ -597,7 +606,7 @@ pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
  super::directional_influence::arena_reset(b,entry);
  let i=entry as usize-2;let sim=crate::arena_probe::sim();if LAST_CPU[i].swap(sim,Ordering::Relaxed)==sim{return FLAGS[i].load(Ordering::Relaxed);}
  // No. of CPUs 1: CPU 2 is parked (arena_native_menu), no commands (TAIGA-1-US-182).
- if super::arena_native_menu::parked(entry as usize){FLAGS[i].store(0,Ordering::Relaxed);return 0;}
+ if super::arena_native_menu::parked(entry as usize){FLAGS[i].store(0,Ordering::Relaxed);THROW[i].store(0,Ordering::Relaxed);return 0;}
  // Arena can destroy P1 before its end-battle callback while CPUs still query
  // commands. The local Training mash path assumes P1 exists for distance tests.
  // Yield to native AI during that gap (also safe during temporary despawn),
@@ -606,7 +615,7 @@ pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
  #[cfg(feature="arena_transition_fixture")]
  let player=super::arena::regression_player(player,sim);
  if player.map_or(true,|p|p.is_null()){
-  FLAGS[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);
+  FLAGS[i].store(0,Ordering::Relaxed);THROW[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);
   if !MISSING_PLAYER[i].swap(true,Ordering::Relaxed){record(69,entry as u32,[1,player.is_some() as u64,0,0,0,0,0,0]);}
   return 0;
  }
@@ -620,13 +629,13 @@ pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
  let mut flag=super::mash::get_command_flag_cat(b,cat);
  // TAIGA-1-US-223: offline's other command-path rows, in offline's order (`dtm_handle_get_command_flag_cat`,
  // `once_per_frame_per_fighter`), once per agreed simulation frame per CPU, after the shared seed and this CPU's profile.
- flag|=super::throw::get_command_flag_throw_direction(b);
+ let throw=super::throw::get_command_flag_throw_direction(b);THROW[i].store(throw,Ordering::Relaxed);
  WorkModule::set_flag(b,!training_mod_consts::current_profile_with(|p|p.stale_dodges).as_bool(),*FIGHTER_INSTANCE_WORK_ID_FLAG_DISABLE_ESCAPE_PENALTY);
  super::tech::hide_tech();
  super::tech::get_command_flag_cat(b);
  super::clatter::handle_clatter(b);
  super::fast_fall::get_command_flag_cat(b);
- super::arena_rows::audit(b,entry,sim,flag);
+ super::arena_rows::audit(b,entry,sim,throw);
  FLAGS[i].store(flag,Ordering::Relaxed);
  // The dedicated DTM handlers consume the same synchronized CPU profile.
  // Keep their state updates on the Arena command path, after entry/profile
