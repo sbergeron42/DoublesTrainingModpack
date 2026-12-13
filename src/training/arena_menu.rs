@@ -562,7 +562,9 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
      record(63,src as u32,[0,mask as u64,changed as u64,closed as u64,is_open() as u64,sim as u64,p.seq as u64,hash as u64]);
     },
     Applied::View{value}=>{
-     if value==256{open_shared();record(60,src as u32,[1,0,0,0,0,0,0,0]);}else if LOCAL.load(Ordering::Relaxed)!=src as i32{apply_view(value);}
+     if value==256{open_shared();let (cpu,active,profile)={let app=lock_read(&QUICK_MENU_APP);(app.edit_cpu,app.cpu_is_active,app.edit_profile())};
+      // Which CPU tab the TUI opened on and which are offered (TAIGA-1-US-217).
+      record(60,src as u32,[1,cpu as u64,active.iter().enumerate().map(|(i,&a)|(a as u64)<<i).sum(),profile as u64,0,0,0,0]);}else if LOCAL.load(Ordering::Relaxed)!=src as i32{apply_view(value);}
      record(92,src as u32,[value as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0,0,0]);
     },
     Applied::Native{old,new}=>{super::arena_native_menu::agreed(p.cpu,new);record(88,src as u32,[p.cpu as u64,old as u64,new as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0]);},
@@ -624,7 +626,7 @@ pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
    record(119,entry as u32,[sim as u64,status as u64,previous as u64,0,0,0,0,0]);
   }
  }
- if sim%10==0 {record(64,entry as u32,[0,flag as u32 as u64,StatusModule::status_kind(b) as u64,0,read(&SESSION).signature() as u64,MotionModule::motion_kind(b),0,0]);}flag
+ if sim%10==0 {record(64,entry as u32,[0,flag as u32 as u64,StatusModule::status_kind(b) as u64,0,read(&SESSION).signature() as u64,MotionModule::motion_kind(b),super::frame_counter::ingame_frames() as u64,0]);}flag
 }
 pub unsafe fn aerial_kind(b:&mut BattleObjectModuleAccessor,original:i32)->i32 {
  if !super::arena::active(){return original;}
