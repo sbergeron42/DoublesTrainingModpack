@@ -32,6 +32,11 @@ use crate::common::text_box::SmashTextBox;
 use crate::arena_probe::record;
 
 const OFFSET_STATE_TOGGLE: usize = 0x1A1DBF0;
+/// The panel's fighter setter (13.0.5 main+0x1A029B0: panel, ui_chara hash40, shown hash40, costume): writes +0x200,
+/// +0x208 and +0x210 and redraws the panel's render, name and costume. The toggle calls it only when +0x200 is empty.
+const OFFSET_SET_CHARA: usize = 0x1A029B0;
+/// hash40 values in the select carry this tag in the top byte.
+const HASH_TAG: u64 = 0xc1 << 56;
 const HASH: u64 = 0xff_ffff_ffff;
 /// Online's select mode (scene+0x16C) and Smash's, whose layout positions the panels.
 const MODE_ONLINE: u32 = 0x13;
@@ -192,21 +197,29 @@ pub unsafe fn update(scene: usize) {
 unsafe fn show(scene: usize, vec: usize, p1: usize) {
     type StateToggleFn = unsafe extern "C" fn(*mut u8, *mut u8, u32);
     let toggle: StateToggleFn = core::mem::transmute(text() + OFFSET_STATE_TOGGLE);
-    // The saved pick onto the panel before it becomes a CPU, as offline Training's select restore does: the toggle draws
-    // the panel from +0x200/+0x210, so the CPU panel opens on the remembered fighter instead of None (TAIGA-1-US-212).
+    // The saved pick onto the panel before it becomes a CPU (TAIGA-1-US-212): the toggle places the CPU token from
+    // +0x200/+0x210, so it opens on the remembered fighter instead of None. The toggle loads the panel's render only for
+    // an empty +0x200, so the game's fighter setter runs right after it (13.0.5 hardware, 583d896: token on the fighter,
+    // panel grey and nameless without it).
     let picks = super::arena::cpu_picks();
     let own = OWN.load(Ordering::Relaxed) as usize & 1;
     let (fighter, costume) = (picks[own * 2], picks[own * 2 + 1] & 7);
     let names = &training_mod_consts::ARENA_CPU_FIGHTERS;
-    let restored = if fighter >= 1 && (fighter as usize) <= names.len() {
-        let ui = smash::hash40(&format!("ui_chara_{}", names[fighter as usize - 1])) & HASH;
-        core::ptr::write_volatile((p1 + 0x200) as *mut u64, (r64(p1 + 0x200) & !HASH) | ui);
+    let ui = if fighter >= 1 && (fighter as usize) <= names.len() {
+        let ui = HASH_TAG | (smash::hash40(&format!("ui_chara_{}", names[fighter as usize - 1])) & HASH);
+        core::ptr::write_volatile((p1 + 0x200) as *mut u64, ui);
         core::ptr::write_volatile((p1 + 0x210) as *mut u8, costume);
-        true
-    } else { false };
+        ui
+    } else { 0 };
+    let restored = ui != 0;
     OWN_TOGGLE.store(true, Ordering::Relaxed);
     toggle(scene as *mut u8, (vec + 0x10) as *mut u8, 1);
     OWN_TOGGLE.store(false, Ordering::Relaxed);
+    if restored && r32(p1 + 0x1F8) == 1 {
+        type SetCharaFn = unsafe extern "C" fn(*mut u8, u64, u64, i32);
+        let set_chara: SetCharaFn = core::mem::transmute(text() + OFFSET_SET_CHARA);
+        set_chara(p1 as *mut u8, ui, ui, costume as i32);
+    }
     CPU_PANEL.store(p1, Ordering::Relaxed);
     SEEN.store(0, Ordering::Relaxed);
     TAKEN.store(r64(p1 + 0x200) & HASH, Ordering::Relaxed);
