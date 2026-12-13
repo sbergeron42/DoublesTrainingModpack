@@ -216,7 +216,7 @@ pub unsafe fn input(c:&mut crate::common::input::Controller){
  let damage_row=view<64&&(view>>5)&1==0&&(view&31==1||view&31==4);
  let solo=view<64&&(view>>5)&1==0&&view&31==0;
  // L and R (mapped 256|512, physical 1<<28|1<<29) are ours on the rows they switch.
- let owned=if view==64{15|32|64|256|512}else{5|32|64|if side{2|8}else{0}|if damage_row||solo{256|512|3<<28}else{0}}};
+ let owned=if view==64{15|32|64|256|512}else{5|32|64|if side{2|8}else{0}|if damage_row||solo{256|512|3<<28}else{0}};
  let _=consumed;
  // Mapping can run more than once per frame. Leave the source intact so each
  // invocation sees the same held buttons; mask only during the native UI call.
