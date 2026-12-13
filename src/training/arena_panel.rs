@@ -57,9 +57,6 @@ static TEAM_SELECT: AtomicBool = AtomicBool::new(false);
 /// X as last read, for its press.
 static X_HELD: AtomicBool = AtomicBool::new(true);
 static OWN_TOGGLE: AtomicBool = AtomicBool::new(false);
-/// The second panel's type before the mod first made it a CPU (panel+0x1F8: 2/3 are the empty kinds), for `hide` to put
-/// back: the layout alone leaves it the joinable kind, which draws a Joy-Con icon and "Add Members" (TAIGA-1-US-212).
-static EMPTY_TYPE: AtomicU32 = AtomicU32::new(u32::MAX);
 /// The CPU panel's fighter and costume (hash | costume << 40): as last seen, how long it has held, and as last taken.
 static SEEN: AtomicU64 = AtomicU64::new(0);
 static HELD: AtomicU32 = AtomicU32::new(0);
@@ -146,17 +143,16 @@ pub unsafe fn update(scene: usize) {
         }
         GUARDED.store(p1, Ordering::Relaxed);
         let empty = r32(p1 + 0x1F8);
-        EMPTY_TYPE.store(if empty == 2 || empty == 3 { empty } else { u32::MAX }, Ordering::Relaxed);
         if TEAM_SELECT.load(Ordering::Relaxed) { show(scene, vec, p1); STEP.store(1, Ordering::Relaxed); }
         else { STEP.store(2, Ordering::Relaxed); }
-        record(164, 0, [TEAM_SELECT.load(Ordering::Relaxed) as u64, empty as u64, r32(scene + 0x160) as u64, 0, 0, 0, 0, 0]);
+        record(164, 0, [TEAM_SELECT.load(Ordering::Relaxed) as u64, empty as u64, r32(scene + 0x160) as u64, r32(scene + 0x180) as u64, 0, 0, 0, 0]);
         return;
     }
     if pressed {
         let on = !TEAM_SELECT.load(Ordering::Relaxed);
         TEAM_SELECT.store(on, Ordering::Relaxed);
         if on { show(scene, vec, p1); STEP.store(1, Ordering::Relaxed); }
-        else { hide(scene, vec, p1); STEP.store(2, Ordering::Relaxed); }
+        else { hide(scene, p1); STEP.store(2, Ordering::Relaxed); }
         record(164, 1, [on as u64, r32(scene + 0x160) as u64, r32(p1 + 0x1F8) as u64, r8(p1 + 0x1C0) as u64, 0, 0, 0, 0]);
         return;
     }
@@ -233,35 +229,33 @@ unsafe fn show(scene: usize, vec: usize, p1: usize) {
 /// Hides the CPU panel (Team Training select off): the layout shows one panel again, in Smash's layout mode, which tears
 /// the CPU panel's hand and token down as offline Training's Team-to-Solo does. The panel stays guarded.
 ///
-/// TAIGA-1-US-212: first the panel goes back to the empty type it had before `show` (the game's CPU -> None toggle, as
-/// offline Training's Quit restore does for player 4): the layout alone left it type 3, the joinable kind, which drew a
-/// Joy-Con icon and online's "Add Members" tab after Team Training was turned off. Checked again after the layout.
-/// Logs op 165 (slot: empty type; v0 type before, v1 after the toggle, v2 after the layout, v3 final).
-unsafe fn hide(scene: usize, vec: usize, p1: usize) {
+/// TAIGA-1-US-212: the layout runs with the select's max player count (scene+0x180) at 1. In Smash's layout mode, one
+/// panel shown and a max of 2 (the two slots `setup` asked for) makes the layout play "controller_entry_on" (a Joy-Con
+/// "press to join" icon) and "headcount_on" (online's add-member tab): that was the ghost left after Team Training was
+/// turned off. With a max under 2 it plays "controller_entry_off" and "headcount_off", the select's state before the
+/// first show (online's mode skips both). The count goes back to 2 right after.
+/// Logs op 165 (slot: max players before; v0 panel type before, v1 after, v2 panels shown, v3 max after).
+unsafe fn hide(scene: usize, p1: usize) {
     CPU_PANEL.store(0, Ordering::Relaxed);
     STATUS.store(0, Ordering::Relaxed);
-    type StateToggleFn = unsafe extern "C" fn(*mut u8, *mut u8, u32);
-    let toggle: StateToggleFn = core::mem::transmute(text() + OFFSET_STATE_TOGGLE);
-    let empty = EMPTY_TYPE.load(Ordering::Relaxed);
     let before = r32(p1 + 0x1F8);
-    OWN_TOGGLE.store(true, Ordering::Relaxed);
-    if empty != u32::MAX && before != empty { toggle(scene as *mut u8, (vec + 0x10) as *mut u8, empty); }
-    let toggled = r32(p1 + 0x1F8);
+    let max = r32(scene + 0x180);
     let orig = super::doubles::panel_layout_original();
     if orig != 0 {
         type LayoutFn = unsafe extern "C" fn(*mut u8, u32, u32);
         let layout: LayoutFn = core::mem::transmute(orig);
         let old = r32(scene + 0x160);
+        OWN_TOGGLE.store(true, Ordering::Relaxed);
         core::ptr::write_volatile((scene + 0x160) as *mut u32, 1);
+        core::ptr::write_volatile((scene + 0x180) as *mut u32, 1);
         core::ptr::write_volatile((scene + 0x16C) as *mut u32, MODE_SMASH);
         layout(scene as *mut u8, old, 1);
         core::ptr::write_volatile((scene + 0x16C) as *mut u32, MODE_ONLINE);
+        core::ptr::write_volatile((scene + 0x180) as *mut u32, max);
+        OWN_TOGGLE.store(false, Ordering::Relaxed);
     }
-    let laid = r32(p1 + 0x1F8);
-    if empty != u32::MAX && laid != empty { toggle(scene as *mut u8, (vec + 0x10) as *mut u8, empty); }
-    OWN_TOGGLE.store(false, Ordering::Relaxed);
     core::ptr::write_volatile((p1 + 0x1C0) as *mut u8, 0);
-    record(165, empty, [before as u64, toggled as u64, laid as u64, r32(p1 + 0x1F8) as u64, r32(scene + 0x160) as u64, 0, 0, 0]);
+    record(165, max, [before as u64, r32(p1 + 0x1F8) as u64, r32(scene + 0x160) as u64, r32(scene + 0x180) as u64, 0, 0, 0, 0]);
 }
 
 /// The select's panel toggle (state_toggle) and human join (make_panel_human): refused on the second panel, except the
