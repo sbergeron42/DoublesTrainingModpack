@@ -41,6 +41,8 @@ static QUEUE:[[AtomicU64;8];2]=[[EMPTY;8],[EMPTY;8]];
 static LAST_COMMIT:AtomicU32=AtomicU32::new(u32::MAX);
 static LAST_CLOCK:AtomicU32=AtomicU32::new(0);
 static LAST_CPU:[AtomicU32;2]=[MAX;2];
+/// The sim frame the in-game frame counter last advanced on, from whichever CPU's command path runs first (TAIGA-1-US-217).
+static LAST_TICK:AtomicU32=AtomicU32::new(u32::MAX);
 static LAST_GUARD_AUDIT:[AtomicU32;2]=[MAX;2];
 static FLAGS:[AtomicI32;2]=[AtomicI32::new(0),AtomicI32::new(0)];
 static DIRTY:[AtomicBool;2]=[AtomicBool::new(true),AtomicBool::new(true)];
@@ -270,6 +272,7 @@ pub fn begin(){
  crate::common::menu::arena_hide_rows(hidden);
  sync_display(&lock_read(&QUICK_MENU_APP));
  for i in 0..2 {LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);MISSING_PLAYER[i].store(false,Ordering::Relaxed);}
+ LAST_TICK.store(u32::MAX,Ordering::Relaxed);
  let hash=settings_hash(&lock_read(&QUICK_MENU_APP));
  record(122,0,[n as u64,hash as u64,0,0,0,0,0,0]);
  // TAIGA-1-US-198: both consoles start the session from the CPU 1 owner's start rows the handshake brought, here,
@@ -351,7 +354,18 @@ fn all_submenus<'a>(app:&'a mut training_mod_tui::App<'static>)->Vec<(bool,&'a m
  out
 }
 /// Apply one Menu command to the TUI (both consoles, same frame). Returns whether a setting changed.
+/// The TUI's CPU tabs: the CPUs in play by the agreed No. of CPUs (TAIGA-1-US-217). With one CPU only that CPU's tab is
+/// offered and the edited CPU moves to it, so the settings go to the CPU in play, not the parked one. Slot 1 is CPU 1
+/// (entry 2), slot 2 CPU 2 (entry 3). Agreed values only, so both consoles edit the same profile.
+fn active_cpus(app:&mut training_mod_tui::App<'static>){
+ let parks=super::arena_native_menu::parks(native_values()[4] as u32);
+ app.cpu_is_active=[false,parks!=2,parks!=3];
+ app.snap_to_active_cpu();
+}
 fn apply_menu(app:&mut training_mod_tui::App<'static>,mask:u16)->bool{
+ // No. of CPUs may have changed since the TUI opened: the tabs hold the CPU in play's profile before any press.
+ active_cpus(app);
+ {let want=app.edit_profile();if app.loaded_profile!=Some(want){crate::common::menu::load_profile_into_tabs(app,want);app.loaded_profile=Some(want);}}
  let before:std::collections::HashMap<(bool,&'static str),SubMenu<'static>>=all_submenus(app).into_iter().map(|(p,s)|((p,s.id),s.clone())).collect();
  for bit in 0..13 {
   let action=1u16<<bit;if mask&action==0{continue;}
@@ -385,7 +399,7 @@ fn open_shared(){
  if OPEN.swap(true,Ordering::Relaxed){return;}
  REQUESTED.store(false,Ordering::Relaxed);
  let mut app=lock_write(&QUICK_MENU_APP);
- app.cpu_profile_assign=ARENA_ASSIGN;app.cpu_is_active=[false,true,true];
+ app.cpu_profile_assign=ARENA_ASSIGN;active_cpus(&mut app);
  app.open();
  let profile=app.edit_profile();crate::common::menu::load_profile_into_tabs(&mut app,profile);app.loaded_profile=Some(profile);
  drop(app);
@@ -504,6 +518,7 @@ pub unsafe fn tick(_b:&mut BattleObjectModuleAccessor,entry:i32,sim:u32){
  if previous!=0&&sim>previous.saturating_add(1){record(73,entry as u32,[previous as u64,sim as u64,0,0,0,0,0,0]);}
  if previous>sim {
   for i in 0..2 {LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);}
+  LAST_TICK.store(u32::MAX,Ordering::Relaxed);
   record(70,0,[previous as u64,sim as u64,read(&SESSION).signature() as u64,0,0,0,0,0]);
  }
 }
@@ -569,7 +584,13 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
 pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
  if cat!=FIGHTER_PAD_COMMAND_CATEGORY1{return 0;}
  let entry=WorkModule::get_int(b,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);if !(2..4).contains(&entry){return 0;}
- let i=entry as usize-2;let sim=crate::arena_probe::sim();if LAST_CPU[i].swap(sim,Ordering::Relaxed)==sim{return FLAGS[i].load(Ordering::Relaxed);}
+ let i=entry as usize-2;let sim=crate::arena_probe::sim();
+ // One in-game frame per agreed simulation frame, before either CPU's logic (TAIGA-1-US-181). Offline the frame is marked
+ // due from P1's input mapping, which Arena doesn't run, so without this the CPUs' delays (Aerial Delay, Reaction Time,
+ // Ledge Delay, ...) never count down. On the first CPU's call each sim frame, whichever CPU that is: with No. of CPUs 1
+ // and CPU 2 in, CPU 1 is parked and returns below, and ticking only from CPU 1 stopped every delay (TAIGA-1-US-217).
+ if LAST_TICK.swap(sim,Ordering::Relaxed)!=sim {super::frame_counter::start_frame();super::frame_counter::tick_ingame();}
+ if LAST_CPU[i].swap(sim,Ordering::Relaxed)==sim{return FLAGS[i].load(Ordering::Relaxed);}
  // No. of CPUs 1: CPU 2 is parked (arena_native_menu), no commands (TAIGA-1-US-182).
  if super::arena_native_menu::parked(entry as usize){FLAGS[i].store(0,Ordering::Relaxed);return 0;}
  // Arena can destroy P1 before its end-battle callback while CPUs still query
@@ -586,10 +607,6 @@ pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
  }
  if MISSING_PLAYER[i].swap(false,Ordering::Relaxed){record(69,entry as u32,[0,0,0,0,0,0,0,0]);}
  ensure_rng(entry);
- // One in-game frame per agreed simulation frame, before either CPU's logic (TAIGA-1-US-181). This path runs once per
- // sim frame per CPU (LAST_CPU); offline the frame is marked due from P1's input mapping, which Arena doesn't run, so the
- // tick did nothing and the CPUs' delays (Aerial Delay, Reaction Time, Ledge Delay, ...) never counted down.
- if i==0 {super::frame_counter::start_frame();super::frame_counter::tick_ingame();}
  super::set_current_entry_id(b);refresh_current_profile(entry);if DIRTY[i].swap(false,Ordering::Relaxed){super::mash::full_reset();}
  let flag=super::mash::get_command_flag_cat(b,cat);FLAGS[i].store(flag,Ordering::Relaxed);
  // The dedicated DTM handlers consume the same synchronized CPU profile.

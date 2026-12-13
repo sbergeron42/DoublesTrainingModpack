@@ -337,9 +337,11 @@ pub fn spawn_menu(owner: i32) {
         let num_entries = crate::common::entry_count();
         for i in 0..training_mod_tui::MAX_CPU_SLOTS {
             let entry_id = i as i32 + 1;
-            // Entry exists AND is not human-controlled
-            app.cpu_is_active[i] =
-                entry_id < num_entries && !crate::training::doubles::is_human_entry(entry_id);
+            // Entry exists AND is not human-controlled, and not parked because one CPU was chosen to stay alone
+            // (TAIGA-1-US-217): the settings go to the CPU in play.
+            app.cpu_is_active[i] = entry_id < num_entries
+                && !crate::training::doubles::is_human_entry(entry_id)
+                && !crate::training::doubles::solo_parked(entry_id);
         }
     }
     app.open();
