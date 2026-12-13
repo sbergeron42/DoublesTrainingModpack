@@ -174,15 +174,6 @@ pub unsafe fn arena_tick(module_accessor:&mut app::BattleObjectModuleAccessor) {
             crate::arena_probe::record(124, entry as u32, [sim as u64, now.to_bits() as u64, max.to_bits() as u64,
                 StatusModule::status_kind(module_accessor) as u64, 0, 0, 0, 0]);
         }
-        let sim = crate::arena_probe::sim();
-        if (2..4).contains(&entry) && sim % 30 == 0
-            && ARENA_SHIELD_SAMPLED[(entry - 2) as usize].swap(sim, Ordering::Relaxed) != sim
-        {
-            crate::arena_probe::record(125, entry as u32, [sim as u64, button as u64, hold as u64,
-                mash::request_shield(module_accessor) as u64, current_profile_with(|p| [Shield::INFINITE, Shield::HOLD, Shield::CONSTANT].iter().position(|x| *x == p.shield_state).map_or(0, |i| i + 1)) as u64,
-                was_airborne(module_accessor) as u64, shield_is_suspended() as u64,
-                StatusModule::status_kind(module_accessor) as u64]);
-        }
     }
 }
 
@@ -529,6 +520,15 @@ unsafe fn should_return_none_in_check_button(
             crate::arena_probe::record(114, entry as u32, [button as u64, hold as u64,
                 (current_profile().shield_state == Shield::HOLD) as u64,
                 StatusModule::status_kind(module_accessor) as u64, 0, 0, 0, 0]);
+        }
+        let sim = crate::arena_probe::sim();
+        if (2..4).contains(&entry) && sim % 30 == 0
+            && ARENA_SHIELD_SAMPLED[(entry - 2) as usize].swap(sim, Ordering::Relaxed) != sim
+        {
+            crate::arena_probe::record(125, entry as u32, [sim as u64, button as u64, hold as u64,
+                mash::request_shield(module_accessor) as u64, current_profile_with(|p| [Shield::INFINITE, Shield::HOLD, Shield::CONSTANT].iter().position(|x| *x == p.shield_state).map_or(0, |i| i + 1)) as u64,
+                was_airborne(module_accessor) as u64, shield_is_suspended() as u64,
+                StatusModule::status_kind(module_accessor) as u64]);
         }
     }
     if !hold {
