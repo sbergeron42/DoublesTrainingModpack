@@ -280,11 +280,23 @@ pub fn arena_hide_rows(hidden: fn(&str) -> bool) {
     hide_rows_in(&mut lock_write(&QUICK_MENU_APP), hidden);
 }
 
+/// An option Arena practice hides: Playback Slot 1-5 (TAIGA-1-US-223).
+pub fn is_playback_option(title: &str) -> bool {
+    title.starts_with("Playback Slot")
+}
+
 /// `arena_hide_rows` on a given TUI (TAIGA-1-US-198: also the private one the start rows are computed against).
 pub fn hide_rows_in(app: &mut training_mod_tui::App<'static>, hidden: fn(&str) -> bool) {
     fn filter<'a>(tab: &mut training_mod_tui::Tab<'a>, hidden: fn(&str) -> bool) {
-        let kept: Vec<_> = tab.submenus.as_vec().into_iter().filter(|s| !hidden(s.id)).collect();
-        if kept.len() != tab.submenus.len() {
+        let mut kept: Vec<_> = tab.submenus.as_vec().into_iter().filter(|s| !hidden(s.id)).collect();
+        // Playback Slot 1-5 (Mash Toggles, Followup Toggles, the overrides, Ledge Options) are offline only: input
+        // playback on one console would desync the match (TAIGA-1-US-223). They're the last options, so hiding them
+        // moves no other option's index; they serialize as 0.
+        let mut cut = 0;
+        for s in kept.iter_mut() {
+            cut += s.hide_tail(is_playback_option);
+        }
+        if kept.len() != tab.submenus.len() || cut > 0 {
             let (rows, cols) = (tab.submenus.rows, tab.submenus.cols);
             tab.submenus = training_mod_tui::StatefulTable::with_items(rows, cols, kept);
         }

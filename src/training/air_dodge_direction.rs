@@ -18,6 +18,13 @@ static AIRDODGE_STICK_DIRECTION: [RwLock<Direction>; NUM_ENTRIES] = [
     RwLock::new(Direction::empty()), RwLock::new(Direction::empty()),
 ];
 
+/// Arena practice (TAIGA-1-US-223): a new session starts every CPU with no direction picked.
+pub fn arena_begin() {
+    for d in &AIRDODGE_STICK_DIRECTION {
+        assign(d, Direction::empty());
+    }
+}
+
 pub unsafe fn mod_get_stick_x(
     module_accessor: &mut app::BattleObjectModuleAccessor,
 ) -> Option<f32> {

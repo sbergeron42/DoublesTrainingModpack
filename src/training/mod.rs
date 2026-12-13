@@ -55,6 +55,7 @@ pub(crate) mod dlc_owned;
 pub(crate) mod arena_pause;
 pub(crate) mod arena_session;
 mod arena_wire;
+mod arena_rows;
 pub(crate) mod arena_menu;
 mod arena_ui;
 mod reset;
@@ -239,6 +240,12 @@ fn once_per_frame_per_fighter(module_accessor: &mut BattleObjectModuleAccessor, 
 pub unsafe fn dtm_get_stick_x_no_clamp(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
     let ori = original!()(module_accessor);
     if !is_training_mode() {
+        // Arena practice (TAIGA-1-US-223): P3 and P4's shield tilt.
+        if let Some(entry) = arena_menu::arena_enter(module_accessor) {
+            let v = shield_tilt::mod_get_stick_x(module_accessor);
+            arena_rows::override_value(entry, 2, v.map(|v| v.to_bits() as u64));
+            return v.unwrap_or(ori);
+        }
         return ori;
     }
 
@@ -254,6 +261,12 @@ pub unsafe fn dtm_get_stick_x_no_clamp(module_accessor: &mut BattleObjectModuleA
 pub unsafe fn dtm_get_stick_y_no_clamp(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
     let ori = original!()(module_accessor);
     if !is_training_mode() {
+        // Arena practice (TAIGA-1-US-223): P3 and P4's shield tilt.
+        if let Some(entry) = arena_menu::arena_enter(module_accessor) {
+            let v = shield_tilt::mod_get_stick_y(module_accessor);
+            arena_rows::override_value(entry, 3, v.map(|v| v.to_bits() as u64));
+            return v.unwrap_or(ori);
+        }
         return ori;
     }
 
@@ -269,6 +282,12 @@ pub unsafe fn dtm_get_stick_y_no_clamp(module_accessor: &mut BattleObjectModuleA
 pub unsafe fn dtm_get_stick_x(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
     let ori = original!()(module_accessor);
     if !is_training_mode() {
+        // Arena practice (TAIGA-1-US-223): P3 and P4's air dodge direction.
+        if let Some(entry) = arena_menu::arena_enter(module_accessor) {
+            let v = air_dodge_direction::mod_get_stick_x(module_accessor);
+            arena_rows::override_value(entry, 0, v.map(|v| v.to_bits() as u64));
+            return v.unwrap_or(ori);
+        }
         return ori;
     }
 
@@ -283,13 +302,20 @@ pub unsafe fn dtm_get_stick_x(module_accessor: &mut BattleObjectModuleAccessor) 
 #[skyline::hook(replace = ControlModule::get_stick_dir)]
 pub unsafe fn dtm_get_stick_dir(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
     let ori = original!()(module_accessor);
-    if !is_training_mode() {
+    // Arena practice (TAIGA-1-US-223): P3 and P4's attack angle.
+    let arena = if is_training_mode() { None } else { arena_menu::arena_enter(module_accessor) };
+    if !is_training_mode() && arena.is_none() {
         return ori;
     }
 
     let situation_kind = StatusModule::situation_kind(module_accessor);
     if situation_kind == *SITUATION_KIND_CLIFF {
         return ori;
+    }
+    if let Some(entry) = arena {
+        let v = attack_angle::mod_get_stick_dir(module_accessor);
+        arena_rows::override_value(entry, 4, v.map(|v| v.to_bits() as u64));
+        return v.unwrap_or(ori);
     }
 
     if input_record::is_playback_for_fighter(module_accessor) {
@@ -309,6 +335,13 @@ pub unsafe fn dtm_get_stick_dir(module_accessor: &mut BattleObjectModuleAccessor
 pub unsafe fn dtm_get_stick_y(module_accessor: &mut BattleObjectModuleAccessor) -> f32 {
     let ori = original!()(module_accessor);
     if !is_training_mode() {
+        // Arena practice (TAIGA-1-US-223): P3 and P4's air dodge direction, then crouch.
+        if let Some(entry) = arena_menu::arena_enter(module_accessor) {
+            let v = air_dodge_direction::mod_get_stick_y(module_accessor)
+                .or_else(|| crouch::mod_get_stick_y(module_accessor));
+            arena_rows::override_value(entry, 1, v.map(|v| v.to_bits() as u64));
+            return v.unwrap_or(ori);
+        }
         return ori;
     }
 
@@ -329,7 +362,16 @@ pub unsafe fn dtm_handle_check_button_on(
 
     set_current_entry_id(module_accessor);
     let shield = shield::check_button_on(module_accessor, button);
-    if !is_training_mode() { return shield.unwrap_or(ori); }
+    if !is_training_mode() {
+        if shield.is_some() { return shield.unwrap_or(ori); }
+        // Arena practice (TAIGA-1-US-223): P3 and P4's full hop (hold jump through jump squat).
+        if let Some(entry) = arena_menu::arena_enter(module_accessor) {
+            let v = full_hop::check_button_on(module_accessor, button);
+            if v.is_some() { arena_rows::override_value(entry, 5, Some(StatusModule::status_kind(module_accessor) as u32 as u64)); }
+            return v.unwrap_or(ori);
+        }
+        return ori;
+    }
     shield.unwrap_or_else(|| full_hop::check_button_on(module_accessor, button).unwrap_or(ori))
 }
 
@@ -345,7 +387,16 @@ pub unsafe fn dtm_handle_check_button_off(
 
     set_current_entry_id(module_accessor);
     let shield = shield::check_button_off(module_accessor, button);
-    if !is_training_mode() { return shield.unwrap_or(ori); }
+    if !is_training_mode() {
+        if shield.is_some() { return shield.unwrap_or(ori); }
+        // Arena practice (TAIGA-1-US-223): P3 and P4's full hop (hold jump through jump squat).
+        if let Some(entry) = arena_menu::arena_enter(module_accessor) {
+            let v = full_hop::check_button_off(module_accessor, button);
+            if v.is_some() { arena_rows::override_value(entry, 5, Some(StatusModule::status_kind(module_accessor) as u32 as u64)); }
+            return v.unwrap_or(ori);
+        }
+        return ori;
+    }
     shield.unwrap_or_else(|| full_hop::check_button_off(module_accessor, button).unwrap_or(ori))
 }
 
@@ -365,6 +416,11 @@ pub unsafe fn dtm_handle_change_motion(
         #[cfg(feature = "partner_test")]
         let motion_kind = partner::test_script::pinned_wait(module_accessor, motion_kind).unwrap_or(motion_kind);
         tech::change_motion(module_accessor, motion_kind).unwrap_or(motion_kind)
+    } else if let Some(entry) = arena_menu::arena_enter(module_accessor) {
+        // Arena practice (TAIGA-1-US-223): P3 and P4's tech and mistech roll direction.
+        let changed = tech::change_motion(module_accessor, motion_kind);
+        if let Some(m) = changed { arena_rows::override_value(entry, 6, Some(m)); }
+        changed.unwrap_or(motion_kind)
     } else {
         motion_kind
     };

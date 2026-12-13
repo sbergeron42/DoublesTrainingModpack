@@ -43,6 +43,17 @@ static PUMMEL_DELAY_COUNTERS: LazyLock<[usize; NUM_ENTRIES]> = LazyLock::new(|| 
 
 // Rolling Throw Delays and Pummel Delays separately
 
+/// Arena practice (TAIGA-1-US-223): a new session starts every CPU with no throw, throw delay or pummel delay picked.
+pub fn arena_begin() {
+    for ei in 0..NUM_ENTRIES {
+        THROW_DELAY[ei].store(NOT_SET, Ordering::Relaxed);
+        PUMMEL_DELAY[ei].store(NOT_SET, Ordering::Relaxed);
+        assign(&THROW_CASE[ei], ThrowOption::empty());
+        frame_counter::full_reset(THROW_DELAY_COUNTERS[ei]);
+        frame_counter::full_reset(PUMMEL_DELAY_COUNTERS[ei]);
+    }
+}
+
 pub fn reset_throw_delay() {
     let ei = eidx();
     if THROW_DELAY[ei].load(Ordering::Relaxed) != NOT_SET {

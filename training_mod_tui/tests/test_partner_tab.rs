@@ -4,6 +4,7 @@ use training_mod_tui::*;
 
 fn row(id: &'static str, titles: &[&'static str], on: &[usize], multiple: bool) -> SubMenu<'static> {
     SubMenu {
+        hidden_tail: 0,
         id,
         title: match id {
             PARTNER_ROW => "Partner",

@@ -5,6 +5,7 @@ use training_mod_tui::*;
 
 fn submenu(id: &'static str, titles: &[&'static str], on: usize) -> SubMenu<'static> {
     SubMenu {
+        hidden_tail: 0,
         id,
         title: id,
         help_text: "",

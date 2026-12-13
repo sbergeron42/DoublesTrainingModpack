@@ -49,10 +49,19 @@ unsafe fn do_clatter_input(module_accessor: &mut BattleObjectModuleAccessor) {
     );
 }
 
+/// Arena practice (TAIGA-1-US-223): a new session starts every CPU's mash count and step afresh.
+pub fn arena_begin() {
+    for ei in 0..NUM_ENTRIES {
+        COUNTER[ei].store(0, Ordering::Relaxed);
+        CLATTER_STEP[ei].store(0x41000000, Ordering::Relaxed);
+    }
+}
+
 pub unsafe fn handle_clatter(module_accessor: &mut BattleObjectModuleAccessor) {
     // TODO: handle swallowed and cargo carry statuses.
     // Look at set_dec_time/set_dec_time_recovery functions
-    if !is_training_mode() || !is_operation_cpu(module_accessor) {
+    // Arena practice runs it from the command path for P3 and P4 (TAIGA-1-US-223).
+    if !(is_training_mode() || crate::training::arena::active()) || !is_operation_cpu(module_accessor) {
         return;
     }
     if !is_in_clatter(module_accessor) {
@@ -88,6 +97,9 @@ pub unsafe fn dtm_hook_start_clatter(
     // the status (e.g. freeze is 4 frames / input)
     if is_training_mode() && is_operation_cpu(module_accessor) {
         crate::training::set_current_entry_id(module_accessor);
+        CLATTER_STEP[eidx()].store(manual_recovery_rate.to_bits(), Ordering::Relaxed);
+    } else if crate::training::arena_menu::arena_enter(module_accessor).is_some() {
+        // Arena practice (TAIGA-1-US-223): P3 and P4, as offline.
         CLATTER_STEP[eidx()].store(manual_recovery_rate.to_bits(), Ordering::Relaxed);
     }
     original!()(

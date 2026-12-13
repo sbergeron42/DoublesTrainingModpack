@@ -502,6 +502,14 @@ pub fn refresh_current_profile(entry_id: i32) {
     }
 }
 
+/// Put a given profile in an entry's cache: Arena practice gives the human entries (P1, P2) the default profile, so a
+/// save state load reads no CPU setting for them, and the same on both consoles (TAIGA-1-US-223).
+pub fn set_profile_cache(entry_id: i32, profile: CpuProfile) {
+    if entry_id >= 0 && (entry_id as usize) < 4 {
+        assign(&PROFILE_CACHE[entry_id as usize], profile);
+    }
+}
+
 /// Get the profile for the current CPU being processed this frame.
 /// Reads from per-entry cache (one small RwLock) instead of recomputing
 /// from MENU + PROFILES (two large RwLocks) on every call.
@@ -1425,6 +1433,7 @@ Repeat Last: it keeps returning with the last hit. Auto: Auto's choices. Loop: b
         false,
     ));
     partner_tab_submenus.push(SubMenu {
+        hidden_tail: 0,
         title: "Return Moves",
         id: training_mod_tui::RETURN_MOVES_GROUP,
         help_text: "Return Moves (Return): What the partner hits with, hit by hit, and how it jumps and fast falls for each: Hit 1 to
@@ -1451,6 +1460,7 @@ Hit 5 are its returns in one exchange. Hit 1 alone is the old Return Move. A mis
          "Reps: How reps run: Style (Save State or Live), Auto Reset, Start Position and Strings. Set once, rarely changed.\nA: open. B there: back."),
     ] {
         partner_tab_submenus.push(SubMenu {
+            hidden_tail: 0,
             title,
             id,
             help_text: help,

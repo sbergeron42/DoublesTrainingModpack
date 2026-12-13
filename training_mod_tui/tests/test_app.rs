@@ -2,6 +2,7 @@ use training_mod_tui::*;
 
 fn make_submenu<'a>(id: &'a str) -> SubMenu<'a> {
     SubMenu {
+        hidden_tail: 0,
         title: id,
         id,
         help_text: "Help",
