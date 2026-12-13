@@ -23,6 +23,9 @@ static OPEN:AtomicBool=AtomicBool::new(false);
 static REQUESTED:AtomicBool=AtomicBool::new(false);
 /// Mapping indexes past P2 seen this session (TAIGA-1-US-213 log).
 static OUTSIDE:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
+/// The shared session's start (op 67, builder 2) is logged once, on the first frame commands may go out: sessions start
+/// greeted at begin (no in-match hello), so without this the first op 67 would only come with the first command.
+static READY_LOGGED:AtomicBool=AtomicBool::new(false);
 /// Frames + has been held, per local player. As offline (button_config): a tap under HOLD_FRAMES toggles the vanilla
 /// Training menu, holding HOLD_FRAMES opens the TUI.
 static PLUS_FRAMES:[AtomicU32;2]=[AtomicU32::new(0),AtomicU32::new(0)];
@@ -247,7 +250,7 @@ pub fn begin(){
  *lock_write(&TUI_INPUT)=arena_wire::EpochMenuButtons::new();
  LAST_EPOCH.store(u32::MAX,Ordering::Relaxed);LAST_HELD.store(0,Ordering::Relaxed);Y_CHORDED.store(true,Ordering::Relaxed);
  super::arena_ui::begin();
- OPEN.store(false,Ordering::Relaxed);REQUESTED.store(false,Ordering::Relaxed);OPEN_HELD.store(false,Ordering::Relaxed);OUTSIDE.store(0,Ordering::Relaxed);
+ OPEN.store(false,Ordering::Relaxed);REQUESTED.store(false,Ordering::Relaxed);OPEN_HELD.store(false,Ordering::Relaxed);OUTSIDE.store(0,Ordering::Relaxed);READY_LOGGED.store(false,Ordering::Relaxed);
  LOCAL.store(-1,Ordering::Relaxed);
  *lock_write(&OUTBOX)=arena_wire::Outbox::default();VIEW_DRAFT.store(u32::MAX,Ordering::Relaxed);
  *lock_write(&SENDER)=Sender::started();*lock_write(&DECODERS)=[Decoder::new();2];*lock_write(&SESSION)=Session::started();
@@ -543,6 +546,9 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
  }
  // Apply every due batch once, source 0 then source 1, before CPU commands.
  if LAST_COMMIT.swap(sim,Ordering::Relaxed)==sim{return;}
+ if sim>=crate::arena_probe::practice_start_sim()&&!READY_LOGGED.swap(true,Ordering::Relaxed){
+  let state=lock_read(&SESSION);record(67,2,[state.signature() as u64,0,0,0,0,state.next[0] as u64,state.next[1] as u64,state.ready() as u64]);
+ }
  for src in 0..2 {
   if let Some(p)=arena_wire::take_due(&QUEUE[src][sim as usize%8],sim){
    let (result,state)={let mut state=lock_write(&SESSION);let result=state.apply(src,p);(result,*state)};
