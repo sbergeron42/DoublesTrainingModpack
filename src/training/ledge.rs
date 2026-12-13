@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use smash::app::{self, lua_bind::*};
 use smash::lib::lua_const::*;
@@ -28,6 +28,10 @@ static LEDGE_CASE: [RwLock<LedgeOption>; NUM_ENTRIES] = [
 // ledge overrides from each CPU's profile. Its random picks come from the session's synchronized RNG
 // (arena_menu::ensure_rng, on the agreed command path), so both consoles pick the same. Catches counted for the log.
 static ARENA_CATCHES: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+// Set while force_option asks the game whether a getup is possible yet, so is_enable_transition_term answers that
+// question with the game's own value instead of the Arena block below.
+static ARENA_OWN_QUERY: AtomicBool = AtomicBool::new(false);
+const ARENA_CLIFF_TERMS: [i32; 6] = [0x1E000046, 0x1E000047, 0x1E000048, 0x1E000049, 0x1E00004B, 0x1E00004C];
 
 pub fn begin_arena() {
     for (i, catches) in ARENA_CATCHES.iter().enumerate() {
@@ -163,10 +167,13 @@ pub unsafe fn force_option(module_accessor: &mut app::BattleObjectModuleAccessor
         should_buffer = false;
     }
 
-    if !WorkModule::is_enable_transition_term(
+    ARENA_OWN_QUERY.store(true, Ordering::Relaxed);
+    let can_act = WorkModule::is_enable_transition_term(
         module_accessor,
         *FIGHTER_STATUS_TRANSITION_TERM_ID_CONT_CLIFF_ATTACK,
-    ) {
+    );
+    ARENA_OWN_QUERY.store(false, Ordering::Relaxed);
+    if !can_act {
         // Not able to take any action yet
         // We buffer playback on frame 18 because we don't change status this frame from inputting on next frame; do we need to do one earlier for lasso?
         if should_buffer_playback
@@ -217,6 +224,13 @@ pub unsafe fn is_enable_transition_term(
         || current_profile_with(|p| p.ledge_state) == LedgeOption::empty()
     {
         return None;
+    }
+
+    // Arena practice CPUs keep the game's own AI running (offline Training CPUs make no inputs), and on the ledge it
+    // picks its own getup before force_option applies the profile's at frame 19: a CPU with only Roll and Jump did a
+    // getup attack (#100, TAIGA-1-US-216). With Ledge Options set, only force_option gets the CPU off the ledge.
+    if arena_cpu(&mut *_module_accessor) && !ARENA_OWN_QUERY.load(Ordering::Relaxed) && ARENA_CLIFF_TERMS.contains(&term) {
+        return Some(false);
     }
 
     // Disallow the default cliff-climb if we are waiting or we didn't get up during a recording
