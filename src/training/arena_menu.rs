@@ -579,7 +579,7 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
     Applied::Exit{first}=>{close_shared();if first{super::arena_session::request_exit();}record(79,src as u32,[first as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0,0,0]);},
     // The vanilla menu no longer pauses the game (offline it doesn't): input stops instead, in mapping (TAIGA-1-US-173).
     // Offline Training's pause sound as the vanilla menu opens and closes, on both consoles (TAIGA-1-US-213).
-    Applied::Pause{old,new}=>{if old!=new{super::arena_native_menu::play_system_se(super::arena_native_menu::SE_PAUSE);}record(75,src as u32,[old as u64,new as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0,0]);},
+    Applied::Pause{old,new}=>{if old!=new{use super::arena_native_menu as n;n::play_system_se(if new{n::SE_MENU_OPEN}else{n::SE_MENU_CLOSE});}record(75,src as u32,[old as u64,new as u64,sim as u64,p.seq as u64,state.signature() as u64,0,0,0]);},
     _=>record(66,src as u32,[match result{Applied::Hello=>1,Applied::Duplicate=>2,_=>3},p.word() as u64,state.ready() as u64,p.seq as u64,0,0,0,0]),
    }
    if result!=Applied::Rejected&&LOCAL.load(Ordering::Relaxed)==src as i32 {
