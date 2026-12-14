@@ -30,6 +30,8 @@ pub const VERSION:u32=3;
 // 31: TAIGA-1-US-216 (#100), on #101's branch: Arena CPUs run the offline ledge logic (Ledge Options, Ledge Delay, the
 // ledge overrides) and shield logic (Infinite, Constant, OOS Offset, Reaction Time), drawing on the synchronized RNG, so a
 // build of 30 would act differently on the same agreed frames.
+// 29: TAIGA-1-US-213 (Agent Delta's block 29-31 for the Build 8 feedback): no in-match Hello. Sessions start greeted
+// (`Session::started`, `Sender::started`); the handshake hello carries this SCHEMA instead (protocol 9).
 pub const SCHEMA:u16=33; // BUILD9-TODO: final number
 // Native UI input is consumed after sampling. Do not use the game's just_down
 // on the next frame: clearing its current buttons can synthesize another edge.
@@ -212,6 +214,12 @@ pub struct Session {pub item:[u16;2],pub item_serial:u32,pub states:u32,pub view
 impl Session {
  /// The order of commands from both sources; the shared menu and its settings are applied by the caller (arena_menu).
  pub const fn new()->Self {Self{item:[0,0],item_serial:0,states:0,view:0,native:NATIVE_DEFAULTS,exiting:false,paused:false,hello:[false;2],next:[0;2],last:[None;2]}}
+ /// A session both consoles start greeted (TAIGA-1-US-213). Before, each console sent a Hello in its fighter input and
+ /// nothing shared worked until both had arrived; a console whose player hadn't touched the controller sent nothing,
+ /// so neither console's menus opened (the user's Build 8 hand test: about 100 s, until + was pressed on Switch 1).
+ /// The handshake before the match already agreed that both run this build (protocol and SCHEMA), and both sessions
+ /// start on the same agreed frame, so each source's first command is seq 1.
+ pub const fn started()->Self {let mut s=Self::new();s.hello=[true,true];s.next=[1,1];s}
  pub fn ready(&self)->bool{self.hello[0]&&self.hello[1]}
  pub fn apply(&mut self,src:usize,p:Packet)->Applied {
   if src>=2||Packet::from_word(p.word())!=Some(p){return Applied::Rejected;}
@@ -251,6 +259,8 @@ impl Session {
 pub struct Sender {pub pending:Option<Packet>,pub tick:u32,pub attempts:u32,pub failed:bool,next:u8,waited:u32}
 impl Sender {
  pub const fn new()->Self {Self{pending:Some(Packet::hello()),tick:0,attempts:1,failed:false,next:1,waited:0}}
+ /// A sender with nothing in flight, whose first command is seq 1 (`Session::started`, TAIGA-1-US-213).
+ pub const fn started()->Self {Self{pending:None,tick:0,attempts:0,failed:false,next:1,waited:0}}
  pub fn submit(&mut self,cpu:u8,field:Field,index:u16,on:bool)->bool {
   let p=Packet{cpu,field,index,on,seq:self.next};
   if self.pending.is_some()||field==Field::Hello||Packet::from_word(p.word())!=Some(p){return false;}
@@ -290,7 +300,9 @@ impl Outbox {
   // Every press and spawn counts; a setting or a focus change already wanted is not sent again.
   if field!=Field::ItemSpawn&&field!=Field::Menu&&field!=Field::SaveState&&self.desired(tx,cpu,field,index,on)==Some((cpu,field,index,on)){return true;}
   // Focus changes coalesce while settings/actions retain their order.
-  if field==Field::View{self.items.retain(|v|v.1!=Field::View);}
+  // A queued open of the shared TUI (View 256) stays: dropping it left the opener's request waiting forever, both menus
+  // shut for that player (TAIGA-1-US-213).
+  if field==Field::View{self.items.retain(|v|v.1!=Field::View||v.2==256);}
   self.items.push_back((cpu,field,index,on));true
  }
  pub fn dispatch(&mut self,tx:&mut Sender){if tx.pending.is_none(){if let Some(&(c,f,i,on))=self.items.front(){if tx.submit(c,f,i,on){self.items.pop_front();}}}}
@@ -441,7 +453,7 @@ impl Outbox {
   q.push(&tx,b.cpu,b.field,b.index,b.on);assert_eq!(q.desired(&tx,a.cpu,a.field,a.index,a.on),Some(k(b)));
   assert!(q.push(&tx,b.cpu,b.field,b.index,b.on));q.push(&tx,0,Field::Control,0,false);assert!(q.busy(&tx));
   let mut seen=Vec::new();for t in 0..600{q.dispatch(&mut tx);if let Some(p)=rx.push(tx.advance(),t){assert_ne!(session.apply(0,p),Applied::Rejected);seen.push((p.field,p.cpu,p.index));tx.acknowledge(p);}}
-  assert_eq!(seen,vec![(Field::Control,0,0),(Field::View,0,0),(Field::Row,a.cpu,a.index),(Field::RowHigh,b.cpu,b.index),(Field::Control,0,0)]);
+  assert_eq!(seen,vec![(Field::Control,0,0),(Field::View,0,256),(Field::View,0,0),(Field::Row,a.cpu,a.index),(Field::RowHigh,b.cpu,b.index),(Field::Control,0,0)]);
   assert_eq!(session.view,0);assert!(!session.paused);assert!(!q.busy(&tx));
  }
  #[test]fn carrier_preserves_every_byte_and_neutralizes_only_reserved_frames(){
@@ -452,6 +464,15 @@ impl Outbox {
   let mut tx=Sender::new();let mut rx=Decoder::new();let mut s=Session::new();let mut count=0;
   for frame in 0..500 {let word=tx.output();tx.observe(word);if let Some(p)=rx.push(word,frame){let applied=s.apply(0,p);if applied==Applied::Hello{count+=1;}if frame>=180{assert_eq!(applied,Applied::Duplicate);tx.acknowledge(p);}}}
   assert_eq!(count,1);assert_eq!(tx.attempts,2);assert!(tx.pending.is_none());
+ }
+ #[test]fn started_sessions_apply_the_first_command_without_hellos(){
+  // TAIGA-1-US-213: no Hello from either console; source 1 stays silent the whole time.
+  let mut tx=Sender::started();let mut q=Outbox::default();let mut rx=Decoder::new();let mut a=Session::started();let mut b=Session::started();
+  assert!(a.ready()&&!tx.transmitting());q.push(&tx,0,Field::View,256,true);let mut applied=Vec::new();
+  for t in 0..300 {q.dispatch(&mut tx);if let Some(p)=rx.push(tx.advance(),t){let r=a.apply(0,p);assert_eq!(b.apply(0,p),r);applied.push(r);tx.acknowledge(p);}}
+  assert_eq!(applied,vec![Applied::View{value:256}]);assert!(!tx.transmitting());assert_eq!(a.signature(),b.signature());
+  // A Hello from an older build is never applied as a command.
+  assert_eq!(a.apply(1,Packet::hello()),Applied::Rejected);
  }
  #[test]fn view_values(){
   assert!(view_valid(256)&&view_valid(0)&&view_valid(13)&&view_valid(32|7));assert!(!view_valid(257)&&!view_valid(256|32)&&!view_valid(7));

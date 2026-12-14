@@ -67,6 +67,22 @@ pub fn edit_entry()->u32{EDIT.load(Ordering::Relaxed)}
 fn base()->usize{unsafe{getRegionAddress(Region::Text) as usize}}
 unsafe fn p(a:usize)->usize{core::ptr::read_volatile(a as *const usize)}
 unsafe fn w(a:usize)->u32{core::ptr::read_volatile(a as *const u32)}
+/// Offline Training's menu sounds (TAIGA-1-US-213), measured on Switch 1 (13.0.5) by logging every 0x24076d0 call: the
+/// menu opening plays SE_MENU_OPEN (called from 0x155912c), and closing it, with + or with B, plays SE_MENU_CLOSE (from
+/// 0x1560280). Hash40s; their names aren't known.
+pub const SE_MENU_OPEN:u64=0x19_2cf2_25ce;pub const SE_MENU_CLOSE:u64=0x1a_5421_f012;
+/// Play one of the game's system sounds as its own callers do: 0x24076d0 builds a sound handle and starts the sound, then
+/// the handle is released (its vtable 0x4f73d50, and the shared count at +0x38 when the handle is the current one).
+pub unsafe fn play_system_se(hash:u64){
+ let mut h=[0u64;12];let a=h.as_mut_ptr() as usize;
+ let play:unsafe extern "C" fn(usize,u64)=core::mem::transmute(base()+0x24076d0);play(a,hash);
+ core::ptr::write_volatile((a+8) as *mut usize,base()+0x4f73d50);
+ let shared=p(a+0x10);
+ if shared!=0&&core::ptr::read_volatile((base()+0x6dd53a8) as *const u8)==1&&w(a+0x18)==w(base()+0x6dd53ac){
+  (*((shared+0x38) as *const AtomicU32)).fetch_sub(1,Ordering::AcqRel);
+ }
+ crate::arena_probe::record(213,0,[hash,0,0,0,0,0,0,0]);
+}
 unsafe fn b(a:usize)->u8{core::ptr::read_volatile(a as *const u8)}
 unsafe fn put(a:usize,v:u8){core::ptr::write_volatile(a as *mut u8,v)}
 unsafe fn putw(a:usize,v:u32){core::ptr::write_volatile(a as *mut u32,v)}
@@ -133,7 +149,10 @@ unsafe fn item_catalogue(ctx:&mut InlineCtx){
 // Input produces commands only; native item creation runs from agreed input.
 pub unsafe fn input(c:&mut crate::common::input::Controller){
  let frame=INPUT_FRAME.load(Ordering::Relaxed);if INPUT_LAST.swap(frame,Ordering::Relaxed)==frame{return;}
- let raw=u32::from_le_bytes(c.current_buttons.into_bytes());
+ // The left stick moves the cursor as the D-pad does (TAIGA-1-US-213): its directions (bits 20-23) fold onto the D-pad's
+ // (bits 0-3, same order). Before this only the D-pad was shared: a stick move went to this console's game alone, the
+ // shared view stayed put and pulled the page back, so Other Settings never stayed open.
+ let raw=u32::from_le_bytes(c.current_buttons.into_bytes());let raw=raw|((raw>>20)&15);
  let (edges,repeat)=training_mod_sync::lock_write(&INPUT).sample(raw);
  let down=crate::common::input::ButtonBitfield::from_bytes(edges.to_le_bytes());
  let view=super::arena_menu::display_view();let menu=MENU.load(Ordering::Relaxed);if menu==0{return;}
@@ -181,7 +200,8 @@ pub unsafe fn input(c:&mut crate::common::input::Controller){
  let side=view<64&&(view>>5)&1==0&&(view&31==5||view&31==6);
  let damage_row=view<64&&(view>>5)&1==0&&view&31==1;
  let solo=view<64&&(view>>5)&1==0&&view&31==0;
- let owned=if view==64{15|32|64|256|512}else{5|32|64|if side{2|8}else{0}|if damage_row||solo{256|512}else{0}};
+ let dirs=if view==64{15}else{5|if side{2|8}else{0}};
+ let owned=dirs|(dirs<<20)|32|64|if view==64||damage_row||solo{256|512}else{0};
  let _=consumed;
  // Mapping can run more than once per frame. Leave the source intact so each
  // invocation sees the same held buttons; mask only during the native UI call.

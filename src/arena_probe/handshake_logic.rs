@@ -12,7 +12,10 @@ pub const MAGIC: [u8; 4] = *b"DTMH";
 /// 7: TAIGA-1-US-199: practice only when both players picked the same team color, and the CPUs share one team (a 6 would
 /// start practice on different colors while a 7 plays a normal match).
 /// 8: Playtest Build 8 (TAIGA-1-US-211): #88 to #94 merged on Build 7, one past every merged branch.
-pub const PROTOCOL: u8 = 8;
+/// 9: TAIGA-1-US-213: the hello also carries the menu catalogue's SCHEMA (arena_wire), which the in-match hello used to
+/// carry: the in-match hello is gone, so a console whose player hasn't touched the controller no longer keeps both
+/// consoles' menus shut. A peer on another SCHEMA isn't agreed, and the match is a normal one.
+pub const PROTOCOL: u8 = 9;
 /// The start-rows packet (TAIGA-1-US-198).
 pub const START_MAGIC: [u8; 4] = *b"DTMS";
 /// A mesh index not known (yet).
@@ -70,11 +73,12 @@ pub fn agreed_pick(own: [u8; 4], own_since: u64, peers: &[Peer], agreed: bool, n
 }
 
 /// A hello: magic, protocol, whether we hear the station, our four pick bytes, the station's mesh index as we see it,
-/// the digest of our own start rows and the digest of the start rows we hold from the station (TAIGA-1-US-198).
-pub fn packet(hearing: bool, pick: [u8; 4], your_index: u8, own_digest: u32, held_digest: u32) -> [u8; 19] {
-    let (o, h) = (own_digest.to_le_bytes(), held_digest.to_le_bytes());
+/// the digest of our own start rows and the digest of the start rows we hold from the station (TAIGA-1-US-198), and the
+/// menu catalogue's SCHEMA (TAIGA-1-US-213).
+pub fn packet(hearing: bool, pick: [u8; 4], your_index: u8, own_digest: u32, held_digest: u32, schema: u16) -> [u8; 21] {
+    let (o, h, c) = (own_digest.to_le_bytes(), held_digest.to_le_bytes(), schema.to_le_bytes());
     [MAGIC[0], MAGIC[1], MAGIC[2], MAGIC[3], PROTOCOL, hearing as u8, pick[0], pick[1], pick[2], pick[3], your_index,
-        o[0], o[1], o[2], o[3], h[0], h[1], h[2], h[3]]
+        o[0], o[1], o[2], o[3], h[0], h[1], h[2], h[3], c[0], c[1]]
 }
 
 /// One start row: the session catalogue's row number, the toggle (or slider byte) and the value, as `send_start`
@@ -152,9 +156,9 @@ pub fn evaluate(peers: &[Peer], stations: &[(i64, bool, bool)], now: u64) -> (bo
 }
 
 /// A hello's fields: heard, the sender's picks, our mesh index as the sender sees it, the sender's own start-rows
-/// digest, and the digest of the start rows it holds from us.
-pub fn parse(packet: &[u8]) -> Option<(bool, [u8; 4], u8, u32, u32)> {
-    if packet.len() < 19 || packet[..4] != MAGIC || packet[4] != PROTOCOL {
+/// digest, and the digest of the start rows it holds from us. None also when its SCHEMA isn't ours (TAIGA-1-US-213).
+pub fn parse(packet: &[u8], schema: u16) -> Option<(bool, [u8; 4], u8, u32, u32)> {
+    if packet.len() < 21 || packet[..4] != MAGIC || packet[4] != PROTOCOL || packet[19..21] != schema.to_le_bytes() {
         return None;
     }
     let u = |i: usize| u32::from_le_bytes([packet[i], packet[i + 1], packet[i + 2], packet[i + 3]]);
@@ -181,13 +185,16 @@ mod tests {
     }
     #[test]
     fn parses_only_our_packets() {
-        assert_eq!(parse(&packet(true, [3, 1, 70, 7], 1, 9, 8)), Some((true, [3, 1, 70, 7], 1, 9, 8)));
-        assert_eq!(parse(&packet(false, [0; 4], NO_INDEX, 0, 0)), Some((false, [0; 4], NO_INDEX, 0, 0)));
-        assert_eq!(parse(b"DTMH\x02\x01\0\0\0\0"), None, "protocol 2 (#81) never pairs");
-        assert_eq!(parse(b"DTMH\x05\x01\0\0\0\0\0"), None, "protocol 5 (#87) never pairs");
-        assert_eq!(parse(&packet(true, [0; 4], 1, 9, 8)[..18]), None, "too short for the digests");
-        assert_eq!(parse(b"XXXX\x06\x01\0\0\0\0\0\0\0\0\0\0\0\0\0"), None);
-        assert_eq!(parse(b"DTM"), None);
+        assert_eq!(parse(&packet(true, [3, 1, 70, 7], 1, 9, 8, 29), 29), Some((true, [3, 1, 70, 7], 1, 9, 8)));
+        assert_eq!(parse(&packet(false, [0; 4], NO_INDEX, 0, 0, 29), 29), Some((false, [0; 4], NO_INDEX, 0, 0)));
+        assert_eq!(parse(&packet(true, [0; 4], 1, 9, 8, 26), 29), None, "another SCHEMA never pairs");
+        assert_eq!(parse(b"DTMH\x02\x01\0\0\0\0", 29), None, "protocol 2 (#81) never pairs");
+        assert_eq!(parse(b"DTMH\x05\x01\0\0\0\0\0", 29), None, "protocol 5 (#87) never pairs");
+        assert_eq!(parse(&packet(true, [0; 4], 1, 9, 8, 29)[..20], 29), None, "too short for the SCHEMA");
+        let mut eight = packet(true, [0; 4], 1, 9, 8, 29); eight[4] = 8;
+        assert_eq!(parse(&eight[..19], 29), None, "protocol 8 (Build 8) never pairs");
+        assert_eq!(parse(b"XXXX\x06\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 29), None);
+        assert_eq!(parse(b"DTM", 29), None);
     }
     fn peer(pick: [u8; 4], pick_since: u64, last_rx: u64, index: u8, my_index: u8) -> [Peer; 1] {
         [Peer { id: 7, last_rx, peer_heard: true, since: 0, pick, pick_since, index, my_index, ..Default::default() }]
@@ -251,7 +258,7 @@ mod tests {
         assert_eq!(parse_start(&bad), None, "digest mismatch");
         assert_eq!(parse_start(&p[..p.len() - 1]), None, "cut short");
         assert_eq!(start_packet(&rows, 22), None, "too big for the channel");
-        assert_eq!(parse_start(&packet(true, [0; 4], 1, 0, 0)), None, "a hello isn't a start packet");
+        assert_eq!(parse_start(&packet(true, [0; 4], 1, 0, 0, 29)), None, "a hello isn't a start packet");
     }
     #[test]
     fn start_rows_from_the_cpu1_owner_once_echoed() {

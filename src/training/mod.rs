@@ -54,7 +54,7 @@ pub(crate) mod arena_panel;
 pub(crate) mod dlc_owned;
 pub(crate) mod arena_pause;
 pub(crate) mod arena_session;
-mod arena_wire;
+pub(crate) mod arena_wire;
 mod arena_rows;
 pub(crate) mod arena_menu;
 mod arena_ui;
