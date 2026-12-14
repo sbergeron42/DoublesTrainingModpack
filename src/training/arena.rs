@@ -22,6 +22,12 @@ static RESET_MASK:AtomicU32=AtomicU32::new(0);
 static CLOCK:AtomicU32=AtomicU32::new(0);
 static LAYOUTS:AtomicU32=AtomicU32::new(0);
 static DISPLAY_LAST:[AtomicU32;4]=[MAX;4];
+// Where each fighter stood at the match's start (TAIGA-1-US-218): x and y bits, and its facing. L+R+A puts it back
+// there. Taken from the game's own placement on the frames before practice input opens, so it's the same on both
+// consoles (the simulation runs in lockstep) and nothing is sent. u64::MAX = not seen yet this phase.
+const UNSEEN:AtomicU64=AtomicU64::new(u64::MAX);
+static START_POS:[AtomicU64;4]=[UNSEEN;4];
+static START_LR:[AtomicU32;4]=[ZERO;4];
 pub(super) fn active()->bool {RUNNING.load(Ordering::Relaxed)&&crate::arena_probe::arena_active()}
 pub fn begin_match(){
     super::shield::begin_arena();
@@ -37,6 +43,7 @@ pub fn begin_match(){
     for a in &DISPLAY_LAST {a.store(u32::MAX,Ordering::Relaxed);}
     for a in &QUEUE {a.store(0,Ordering::Relaxed);}
     COMMITTED.store(u32::MAX,Ordering::Relaxed);RESET_MASK.store(0,Ordering::Relaxed);CLOCK.store(0,Ordering::Relaxed);
+    for a in &START_POS {a.store(u64::MAX,Ordering::Relaxed);}
     RUNNING.store(true,Ordering::Relaxed);
 }
 pub fn finish_match(){super::arena_pause::finish();super::arena_menu::finish();RUNNING.store(false,Ordering::Relaxed);}
@@ -97,9 +104,11 @@ pub unsafe fn practice_tick(b:&mut BattleObjectModuleAccessor){
         for a in &HELD {a.store(0,Ordering::Relaxed);}
         for a in &LAST {a.store(u32::MAX,Ordering::Relaxed);}
         COMMITTED.store(u32::MAX,Ordering::Relaxed);RESET_MASK.store(0,Ordering::Relaxed);
+        for a in &START_POS {a.store(u64::MAX,Ordering::Relaxed);}
         crate::arena_probe::record(57,entry as u32,[sim as u64,0,0,0,0,0,0,0]);
     }
     if LAST[entry as usize].swap(sim,Ordering::Relaxed)==sim{return;}
+    note_start(b,entry as usize,sim);
     super::arena_menu::tick(b,entry,sim);
     super::arena_native_menu::tick(b,entry as usize);
     // Save states (TAIGA-1-US-181): both consoles, every fighter, the same frames. Here, with L+R+A's reset, and not in
@@ -133,12 +142,50 @@ pub unsafe fn practice_tick(b:&mut BattleObjectModuleAccessor){
     if super::arena_native_menu::parked(entry as usize){return;}
     let before=DamageModule::damage(b,0);super::arena_native_menu::reset_damage(b,entry as usize);
     KineticModule::clear_speed_all(b);
-    let pos=smash::phx::Vector3f{x:-30.0+20.0*entry as f32,y:12.0,z:0.0};
-    PostureModule::set_pos(b,&pos);PostureModule::set_lr(b,if entry<2 {1.0}else{-1.0});
-    StatusModule::change_status_request(b,*FIGHTER_STATUS_KIND_FALL,false);
+    let pos=match start_spot(entry as usize){
+        // The match's start spot and facing, standing (TAIGA-1-US-218). Forced as a save-state load is online: a
+        // fighter in hitstun or a grab refuses a request.
+        Some((x,y,lr))=>{
+            let pos=smash::phx::Vector3f{x,y,z:0.0};
+            PostureModule::set_pos(b,&pos);PostureModule::set_lr(b,lr);
+            GroundModule::attach_ground(b,false);
+            StatusModule::set_situation_kind(b,smash::app::SituationKind(*SITUATION_KIND_GROUND),false);
+            StatusModule::change_status_force(b,*FIGHTER_STATUS_KIND_WAIT,false);
+            pos
+        }
+        // Not seen at the start (it joined later): the old spread over the middle, dropped in.
+        None=>{
+            let pos=smash::phx::Vector3f{x:-30.0+20.0*entry as f32,y:12.0,z:0.0};
+            PostureModule::set_pos(b,&pos);PostureModule::set_lr(b,if entry<2 {1.0}else{-1.0});
+            StatusModule::change_status_request(b,*FIGHTER_STATUS_KIND_FALL,false);
+            pos
+        }
+    };
     crate::arena_probe::record(54,entry as u32,[crate::arena_probe::practice_round() as u64,sim as u64,mask as u64,
         before.to_bits() as u64,pos.x.to_bits() as u64,pos.y.to_bits() as u64,
         StatusModule::status_kind(b) as u64,DamageModule::damage(b,0).to_bits() as u64]);
+    // Op 180 (TAIGA-1-US-218): where L+R+A put it, and its facing; v4 = 1 at the match's start spot, 0 the fallback.
+    crate::arena_probe::record(180,entry as u32,[sim as u64,pos.x.to_bits() as u64,pos.y.to_bits() as u64,
+        PostureModule::lr(b).to_bits() as u64,start_spot(entry as usize).is_some() as u64,0,0,0]);
+}
+/// Keeps a fighter's spot while the game still has it where the match started it: grounded, on the frames before
+/// practice input opens (TAIGA-1-US-218). The last such frame wins. Op 179: [sim, x, y, lr] when it changes.
+unsafe fn note_start(b:&mut BattleObjectModuleAccessor,entry:usize,sim:u32){
+    if sim>crate::arena_probe::practice_start_sim(){return;}
+    if StatusModule::situation_kind(b)!=*SITUATION_KIND_GROUND{return;}
+    let (x,y,lr)=(PostureModule::pos_x(b),PostureModule::pos_y(b),PostureModule::lr(b));
+    let bits=((x.to_bits() as u64)<<32)|y.to_bits() as u64;
+    START_LR[entry].store(lr.to_bits(),Ordering::Relaxed);
+    if START_POS[entry].swap(bits,Ordering::Relaxed)!=bits{
+        crate::arena_probe::record(179,entry as u32,[sim as u64,x.to_bits() as u64,y.to_bits() as u64,lr.to_bits() as u64,0,0,0,0]);
+    }
+}
+/// The match's start spot for L+R+A: (x, y, facing), or None if this fighter wasn't seen grounded before practice input.
+fn start_spot(entry:usize)->Option<(f32,f32,f32)>{
+    let bits=START_POS[entry].load(Ordering::Relaxed);
+    if bits==u64::MAX{return None;}
+    let lr=f32::from_bits(START_LR[entry].load(Ordering::Relaxed));
+    Some((f32::from_bits((bits>>32) as u32),f32::from_bits(bits as u32),if lr<0.0{-1.0}else{1.0}))
 }
 pub unsafe fn observe_inputs(idx:i32,s:&mut SomeControllerStruct){
     if !(0..8).contains(&idx)||!crate::arena_probe::arena_active(){return;}
