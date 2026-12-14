@@ -17,7 +17,9 @@ pub const MAGIC: [u8; 4] = *b"DTMH";
 /// consoles' menus shut. A peer on another SCHEMA isn't agreed, and the match is a normal one.
 /// 9 (also): TAIGA-1-US-214: the pick costume bytes also carry the CPU's select level (bits 3-6); an 8 would read Lv. 3 as a
 /// costume.
-pub const PROTOCOL: u8 = 9;
+/// 10: Playtest Build 9 (TAIGA-1-US-225): both 9s merged (#97's SCHEMA in the hello, #98's CPU level in the pick bytes),
+/// one past every merged branch, so Build 9 never pairs with a story build or Build 8.
+pub const PROTOCOL: u8 = 10;
 /// The start-rows packet (TAIGA-1-US-198).
 pub const START_MAGIC: [u8; 4] = *b"DTMS";
 /// A mesh index not known (yet).

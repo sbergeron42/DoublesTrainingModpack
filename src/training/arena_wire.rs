@@ -35,7 +35,9 @@ pub const VERSION:u32=3;
 // 27: TAIGA-1-US-214 (#98): CPU Behavior per CPU: CPU 2's (entry 3) is its own shared row, wire row 5 (the greyed Items
 // row has no value, so the number was free), CPU 1's stays row 4 (NATIVE_DEFAULTS 12 -> 13). On Build 8's 24; 26 and 28
 // are Bravo's too (26 unused).
-pub const SCHEMA:u16=33; // BUILD9-TODO: final number
+// 34: Playtest Build 9 (TAIGA-1-US-225): #83/#99/#103, #96, #97, #98, #100/#101 and #102 merged on Build 8, one past every
+// merged branch (33). Knockback Mode keeps native slot 12, CPU 2 behavior (wire row 5) is slot 13 (NATIVE_DEFAULTS 14).
+pub const SCHEMA:u16=34;
 // Native UI input is consumed after sampling. Do not use the game's just_down
 // on the next frame: clearing its current buttons can synthesize another edge.
 pub struct MenuButtons { held:u32, ticks:u32 }
