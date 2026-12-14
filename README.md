@@ -76,11 +76,8 @@ Ability to set unique behavior for each CPU and in an easy way. Up to 8 profiles
 
 ## Online Doubles Practice
 
-- Two players, each on their own Switch, practice together in a **Battle Arena** (Team Battle) with up to 2 CPUs.
-- **Both players pick the same team color** to start Training; different colors play a normal match.
-- `X` on the fighter select shows the CPU panel. The vanilla menu, the mod menu, save states and `L` + `R` + `A` reset work
-  for both players; settings are shared.
-- **Both players need the same build of this mod**, plus pia-manager 2.0.0 (Online Deluxe / ssbusync 2.0.0).
+Two players, each on their own Switch, practice together in a Battle Arena with up to 2 CPUs. See
+**[Online](#online)** for what you need and how to start it.
 
 ## Everything else from Ultimate Training Modpack
 
@@ -98,6 +95,183 @@ Everything from the Ultimate Training Modpack is included. Refer to their
 - **Misc:** hitbox visualization, frame advantage, input delay, stage hazards on/off, HUD toggle.
 - **Menu use:** when several options are picked, one is chosen at random. `X` saves the current settings as your
   defaults.
+
+<a name="online"/>
+
+# Online
+
+Two players, each on their own Switch, practice doubles together in a **Battle Arena**, against up to 2 CPUs. Each
+player brings one CPU, and the Training tools work for both players.
+
+## Prerequisites
+
+Both players need all of this. Each console checks the other at the start of every match. If anything is missing or
+different, the match is a normal online Arena match: no CPUs and no Training tools.
+
+- **Smash Ultimate 13.0.5**, with [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere/releases) and
+  [Skyline](https://github.com/skyline-dev/skyline/releases).
+- **This mod, v2.0.0, on both consoles.** Copy the `sd` folder of
+  [DoublesTrainingMod-v2.0.0.zip](https://github.com/sbergeron42/DoublesTrainingModpack/releases/latest) to the root of
+  the SD card. Remove `libtraining_modpack.nro` (the regular Training Modpack) from the plugins folder if it's there:
+  Smash crashes at boot with both.
+- **Two helper plugins** in `atmosphere/contents/01006A800016E000/romfs/skyline/plugins/`, which the zip doesn't
+  include. They're the same two that the Ultimate Training Modpack's own zip ships:
+  - `libnro_hook.nro`: [nro-hook-plugin v0.4.0](https://github.com/ultimate-research/nro-hook-plugin/releases/tag/v0.4.0)
+  - `libparam_hook.nro`: [params-hook-plugin](https://github.com/ultimate-research/params-hook-plugin/releases)
+    (tested with v13.0.4)
+- **ssbu-pia-manager 2.0.0** (`libssbu_pia_manager.nro`) in the same folder:
+  [ssbu-pia-interface v2.0.0](https://github.com/project-ultelier/ssbu-pia-interface/releases/tag/v2.0.0). The two
+  consoles talk to each other through it.
+- **Optional:** [Online Deluxe 2.0.0](https://github.com/saad-script/ssbu-online-deluxe/releases/tag/v2.0.0) works
+  alongside the mod, but it isn't needed. If you use it, it needs
+  [ssbusync 2.0.0](https://github.com/project-ultelier/smash-ultelier/releases/tag/v2.0.0): with an older ssbusync it
+  crashes at boot.
+- **Online play:** Nintendo Switch Online. The Arena below is Friends-only, so add each other as friends.
+
+## Steps
+
+### 1. The host creates a Battle Arena
+
+<p align="center"><img src="./photos/doubles/online/01-create-arena.jpg" width="640"></p>
+<p align="center"><i>Online → Battle Arenas → <b>Create Arena</b>.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/02-arena-settings.jpg" width="640"></p>
+<p align="center"><i>Set <b>Format</b> to <b>Team Battle</b> (anything else plays a normal match). Friends visibility is
+a good idea; the rules, stock and time don't matter. Then + (Next).</i></p>
+
+<p align="center"><img src="./photos/doubles/online/03-create-confirm.jpg" width="640"></p>
+<p align="center"><i>Name and password are up to you. If you set a password, tell your partner. Then
+<b>Create Arena</b>.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/04-room-id.jpg" width="640"></p>
+<p align="center"><i>You're in the Arena. Its ID is at the top right: send it to your partner.</i></p>
+
+### 2. The other player joins
+
+<p align="center"><img src="./photos/doubles/online/05-join-arena.jpg" width="640"></p>
+<p align="center"><i>Online → Battle Arenas → <b>Join Arena</b>.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/06-enter-id.jpg" width="640"></p>
+<p align="center"><i><b>Enter Arena ID</b> (or find it under Friends' Arenas).</i></p>
+
+<p align="center"><img src="./photos/doubles/online/07-type-id.jpg" width="640"></p>
+<p align="center"><i>Type the host's Arena ID, then OK.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/08-search-result.jpg" width="640"></p>
+<p align="center"><i>Pick the host's Arena (Team Battle).</i></p>
+
+<p align="center"><img src="./photos/doubles/online/09-join-confirm.jpg" width="640"></p>
+<p align="center"><i><b>Join</b>, and type the password if there is one.</i></p>
+
+Only the two of you: a third player in the Arena turns it back into a normal match.
+
+### 3. Pick your fighter, your CPU and its level
+
+Each player does this on their own console, before going into the ring. Each console picks one CPU: the host's is
+P3, the other player's is P4.
+
+<p align="center"><img src="./photos/doubles/online/10-fighter-portrait.jpg" width="640"></p>
+<p align="center"><i>In the Arena, point at your fighter's portrait (bottom right) and press A.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/11-fighter-select.jpg" width="640"></p>
+<p align="center"><i>The Arena's fighter select, as in vanilla.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/12-cpu-panel.jpg" width="640"></p>
+<p align="center"><i>Press <code>X</code>. The title changes to <b>Team Training</b>, and a grey CPU panel shows next to
+yours, with a CPU token on the "CPU" tile. <code>X</code> again hides it.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/13-own-fighter.jpg" width="640"></p>
+<p align="center"><i>Pick your own fighter with your token, as usual (A).</i></p>
+
+<p align="center"><img src="./photos/doubles/online/14-cpu-token.jpg" width="640"></p>
+<p align="center"><i>Point the hand at the CPU token and press A to pick it up.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/15-cpu-carry.jpg" width="640"></p>
+<p align="center"><i>Carry it to a fighter: the CPU panel shows the fighter under it. R while carrying changes the
+costume.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/16-cpu-placed.jpg" width="640"></p>
+<p align="center"><i>A drops it: that's your CPU. Pokémon Trainer and the Miis can't be CPUs (the title says "Not for
+CPUs"), and Random keeps the previous pick.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/17-level-box.jpg" width="640"></p>
+<p align="center"><i>For the level, point at <b>CPU Lv.</b> on the CPU panel and press A.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/18-level-list.jpg" width="640"></p>
+<p align="center"><i>Up / Down picks 1 to 9 (Lv. 7 here), A sets it.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/19-cpu-done.jpg" width="640"></p>
+<p align="center"><i>Your CPU and its level. Set the level after the fighter: hiding and showing the panel again
+(<code>X</code>, <code>X</code>) puts it back to Lv. 3.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/20-back-in-lobby.jpg" width="640"></p>
+<p align="center"><i>+ (Ready to Fight) takes you back to the Arena. The CPU pick is saved for next time. If you skip
+the CPU panel, your CPU plays your own fighter at Lv. 3.</i></p>
+
+A player who owns a DLC fighter can pick it as their CPU. The other console doesn't need to own it.
+
+### 4. Both walk into the ring
+
+<p align="center"><img src="./photos/doubles/online/21-walk-in-ring.jpg" width="640"></p>
+<p align="center"><i>Each player picks up their token and drops it in the ring (A).</i></p>
+
+<p align="center"><img src="./photos/doubles/online/22-ring-ready.jpg" width="640"></p>
+<p align="center"><i>With both in the ring, press + (Smash!).</i></p>
+
+### 5. Both pick the same team color
+
+<p align="center"><img src="./photos/doubles/online/23-ready-panel.jpg" width="640"></p>
+<p align="center"><i>The ready panel: here P1 is red and P2 blue. A different color is a normal Team Battle match.
+The timer is short (about 15 seconds): if it runs out, the match doesn't start, so press + in the ring again.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/24-same-color.jpg" width="640"></p>
+<p align="center"><i><code>X</code> changes your own color. Press it until both flags are the same color, then both press
+A.</i></p>
+
+### 6. The match starts as Training
+
+<p align="center"><img src="./photos/doubles/online/25-match-start.jpg" width="640"></p>
+<p align="center"><i>You two, plus the two CPUs: the host's CPU (Falco, P3) and the other player's (here Pit, P4).</i></p>
+
+<p align="center"><img src="./photos/doubles/online/26-training.jpg" width="640"></p>
+<p align="center"><i>No entrances or countdown: both players can move right away, and the Training HUD shows.</i></p>
+
+### 7. In Training
+
+Everything below works from either console and happens on both. Settings are shared.
+
+<p align="center"><img src="./photos/doubles/online/27-vanilla-menu.jpg" width="640"></p>
+<p align="center"><i>Tap + for the vanilla Training menu, on both screens. <b>No. of CPUs</b>: 1 or 2. With 1,
+<code>L</code> / <code>R</code> picks which CPU stays. <b>Player Damage %</b>: <code>L</code> / <code>R</code> picks the
+player (P1 to P4). B closes it.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/28-cpu-behavior.jpg" width="640"></p>
+<p align="center"><i><b>CPU Behavior</b> is per CPU. <b>CPU (Lv. 7)</b> plays at the level from step 3.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/29-cpu-behavior-p4.jpg" width="640"></p>
+<p align="center"><i>With both CPUs in, <code>L</code> / <code>R</code> switches between P3 and P4.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/30-mod-menu.jpg" width="640"></p>
+<p align="center"><i>Hold + for the mod menu. It opens on both consoles, either player can change settings, and the
+fighters wait while it's open. B closes it. Online it shows only the settings that work online (no Partner tab and no
+input recording).</i></p>
+
+<p align="center"><img src="./photos/doubles/online/31-save-state.jpg" width="640"></p>
+<p align="center"><i>Save states: <code>ZL</code> + D-pad Down saves, <code>ZL</code> + D-pad Up loads. Either player
+can do it. Online the slots last for the session only, and a load never counts as a KO.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/32-reset.jpg" width="640"></p>
+<p align="center"><i><code>L</code> + <code>R</code> + <code>A</code> puts everyone back where the match started them, at
+0%.</i></p>
+
+### 8. Leave
+
+<p align="center"><img src="./photos/doubles/online/33-quit-training.jpg" width="640"></p>
+<p align="center"><i>Tap +, then <b>Quit Training</b> at the top left. It takes both players back to the Arena.</i></p>
+
+<p align="center"><img src="./photos/doubles/online/34-back-in-ring.jpg" width="640"></p>
+<p align="center"><i>You're both still in the ring: + starts another session. To change fighters or CPUs, leave the
+ring first (step 3).</i></p>
 
 <a name="compatibility"/>
 
