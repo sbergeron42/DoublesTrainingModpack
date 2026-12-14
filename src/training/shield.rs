@@ -37,6 +37,19 @@ static WAS_IN_SHIELDSTUN: [AtomicBool; NUM_ENTRIES] = [
     AtomicBool::new(false), AtomicBool::new(false),
     AtomicBool::new(false), AtomicBool::new(false),
 ];
+static ARENA_SHIELD_CHECKED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+// Every 30th agreed sim frame, the guard-button decision per Arena CPU (op 125), for Mash Shield + Always (#100).
+static ARENA_SHIELD_SAMPLED: [AtomicU32; 2] = [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)];
+// Targeted hardware audit: capture the exact frame the native out-of-shield
+// continuation observes the GuardDamage -> GuardOff transition. This avoids
+// relying on the CPU probe's 10-frame fighter samples for short shieldstun.
+static ARENA_SHIELDSTUN_LOGGED: [AtomicU32; 2] = [
+    AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX),
+];
+
+pub fn begin_arena() {
+    for checked in &ARENA_SHIELD_CHECKED { checked.store(false, Ordering::Relaxed); }
+}
 
 // For how many frames should the shield hold be overwritten
 static SUSPEND_SHIELD: [AtomicBool; NUM_ENTRIES] = [
@@ -113,7 +126,7 @@ pub fn allow_oos() -> bool {
 }
 
 pub fn get_command_flag_cat(module_accessor: &mut app::BattleObjectModuleAccessor) {
-    if !is_operation_cpu(module_accessor) {
+    if !is_operation_cpu(module_accessor) && !arena_cpu(module_accessor) {
         return;
     }
 
@@ -136,7 +149,35 @@ pub fn get_command_flag_cat(module_accessor: &mut app::BattleObjectModuleAccesso
     }
 }
 
-/// Called from handle_get_param_float ONLY for param_type == hash40("common").
+pub fn arena_cpu(module_accessor:&mut app::BattleObjectModuleAccessor)->bool {
+    if !crate::arena_probe::arena_active() || crate::arena_probe::training_active() { return false; }
+    let entry=unsafe{WorkModule::get_int(module_accessor,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID)};
+    (2..4).contains(&entry)
+}
+
+/// Once per agreed sim frame per Arena CPU (arena_menu::commands): the offline per-frame shield bookkeeping (OOS Offset,
+/// Reaction Time, the decay flag), and Infinite (#100, TAIGA-1-US-216). Offline Infinite sets the game's shield damage
+/// multiplier to 0, which is global and would also cover the players' shields online; here the CPU's own shield is
+/// refilled to its maximum every frame instead, so it never shrinks or breaks from decay or hits.
+pub unsafe fn arena_tick(module_accessor:&mut app::BattleObjectModuleAccessor) {
+    if !arena_cpu(module_accessor) { return; }
+    get_command_flag_cat(module_accessor);
+    if current_profile_with(|p| p.shield_state) == Shield::INFINITE {
+        let max = WorkModule::get_float(module_accessor, *FIGHTER_INSTANCE_WORK_ID_FLOAT_GUARD_SHIELD_MAX);
+        let now = WorkModule::get_float(module_accessor, *FIGHTER_INSTANCE_WORK_ID_FLOAT_GUARD_SHIELD);
+        if max > 0.0 && now < max {
+            WorkModule::set_float(module_accessor, max, *FIGHTER_INSTANCE_WORK_ID_FLOAT_GUARD_SHIELD);
+        }
+        let entry = WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+        let sim = crate::arena_probe::sim();
+        if sim % 30 == 0 {
+            crate::arena_probe::record(124, entry as u32, [sim as u64, now.to_bits() as u64, max.to_bits() as u64,
+                StatusModule::status_kind(module_accessor) as u64, 0, 0, 0, 0]);
+        }
+    }
+}
+
+/// Called from dtm_handle_get_param_float ONLY for param_type == hash40("common").
 /// The caller already gates on is_training_mode() and param_type, so this
 /// only needs to check the shield-specific conditions.
 pub unsafe fn get_param_float(
@@ -144,7 +185,9 @@ pub unsafe fn get_param_float(
     param_type: u64,
     param_hash: u64,
 ) -> Option<f32> {
-    if !is_operation_cpu(module_accessor) || input_record::is_playback() {
+    // Arena practice CPUs too (#100, TAIGA-1-US-216): Infinite and Constant stop shield decay per CPU, as offline.
+    let cpu = if arena_cpu(module_accessor) { true } else { is_operation_cpu(module_accessor) };
+    if !cpu || input_record::is_playback_for_fighter(module_accessor) {
         return None;
     }
 
@@ -208,8 +251,8 @@ pub unsafe fn param_installer() {
 
 pub unsafe fn should_hold_shield(module_accessor: &mut app::BattleObjectModuleAccessor) -> bool {
     let shield_state = current_profile_with(|p| p.shield_state);
-    !input_record::is_playback()
-        && !input_record::is_standby()
+    !input_record::is_playback_for_fighter(module_accessor)
+        && !input_record::is_standby_for_fighter(module_accessor)
         && !save_states::is_loading()
         && !was_airborne(module_accessor)
         && (mash::request_shield(module_accessor)
@@ -217,10 +260,10 @@ pub unsafe fn should_hold_shield(module_accessor: &mut app::BattleObjectModuleAc
 }
 
 #[skyline::hook(replace = smash::lua2cpp::L2CFighterCommon_sub_guard_cont)]
-pub unsafe fn handle_sub_guard_cont(fighter: &mut L2CFighterCommon) -> L2CValue {
+pub unsafe fn dtm_handle_sub_guard_cont(fighter: &mut L2CFighterCommon) -> L2CValue {
     let ori = original!()(fighter);
 
-    if !is_training_mode() {
+    if !is_training_mode() && !arena_cpu(sv_system::battle_object_module_accessor(fighter.lua_state_agent)) {
         return ori;
     }
 
@@ -231,11 +274,26 @@ pub unsafe fn handle_sub_guard_cont(fighter: &mut L2CFighterCommon) -> L2CValue 
 unsafe fn mod_handle_sub_guard_cont(fighter: &mut L2CFighterCommon) {
     let module_accessor = sv_system::battle_object_module_accessor(fighter.lua_state_agent);
     crate::training::set_current_entry_id(module_accessor);
-    if !is_operation_cpu(module_accessor) {
+    if !is_operation_cpu(module_accessor) && !arena_cpu(module_accessor) {
         return;
     }
 
-    if !was_in_shieldstun(module_accessor) {
+    let shieldstun = was_in_shieldstun(module_accessor);
+    if arena_cpu(module_accessor) && shieldstun {
+        let entry = WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+        let sim = crate::arena_probe::sim();
+        if (2..4).contains(&entry)
+            && ARENA_SHIELDSTUN_LOGGED[(entry - 2) as usize].swap(sim, Ordering::Relaxed) != sim
+        {
+            crate::arena_probe::record(118, entry as u32, [
+                sim as u64,
+                StatusModule::status_kind(module_accessor) as u64,
+                StatusModule::prev_status_kind(module_accessor, 0) as u64,
+                0, 0, 0, 0, 0,
+            ]);
+        }
+    }
+    if !shieldstun {
         return;
     }
 
@@ -446,7 +504,8 @@ unsafe fn should_return_none_in_check_button(
     module_accessor: &mut app::BattleObjectModuleAccessor,
     button: i32,
 ) -> bool {
-    if !is_operation_cpu(module_accessor) {
+    let arena = arena_cpu(module_accessor);
+    if !is_operation_cpu(module_accessor) && !arena {
         return true;
     }
 
@@ -454,7 +513,25 @@ unsafe fn should_return_none_in_check_button(
         return true;
     }
 
-    if !should_hold_shield(module_accessor) {
+    let hold = should_hold_shield(module_accessor);
+    if arena {
+        let entry = WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+        if (2..4).contains(&entry) && !ARENA_SHIELD_CHECKED[(entry - 2) as usize].swap(true, Ordering::Relaxed) {
+            crate::arena_probe::record(114, entry as u32, [button as u64, hold as u64,
+                (current_profile().shield_state == Shield::HOLD) as u64,
+                StatusModule::status_kind(module_accessor) as u64, 0, 0, 0, 0]);
+        }
+        let sim = crate::arena_probe::sim();
+        if (2..4).contains(&entry) && sim % 30 == 0
+            && ARENA_SHIELD_SAMPLED[(entry - 2) as usize].swap(sim, Ordering::Relaxed) != sim
+        {
+            crate::arena_probe::record(125, entry as u32, [sim as u64, button as u64, hold as u64,
+                mash::request_shield(module_accessor) as u64, current_profile_with(|p| [Shield::INFINITE, Shield::HOLD, Shield::CONSTANT].iter().position(|x| *x == p.shield_state).map_or(0, |i| i + 1)) as u64,
+                was_airborne(module_accessor) as u64, shield_is_suspended() as u64,
+                StatusModule::status_kind(module_accessor) as u64]);
+        }
+    }
+    if !hold {
         return true;
     }
 

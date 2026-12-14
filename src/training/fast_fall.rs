@@ -34,6 +34,15 @@ fn should_fast_fall() -> bool {
     FAST_FALL[eidx()].load(Ordering::Relaxed)
 }
 
+/// Arena practice (TAIGA-1-US-223): a new session starts every CPU with no fast fall picked.
+pub fn arena_begin() {
+    for ei in 0..NUM_ENTRIES {
+        FAST_FALL[ei].store(false, Ordering::Relaxed);
+        DELAY[ei].store(0, Ordering::Relaxed);
+        frame_counter::full_reset(FRAME_COUNTER_INDICES[ei]);
+    }
+}
+
 pub fn roll_fast_fall() {
     FAST_FALL[eidx()].store(current_profile_with(|p| p.fast_fall).get_random().into_bool(), Ordering::Relaxed);
 }
@@ -99,7 +108,7 @@ fn is_correct_status(module_accessor: &mut app::BattleObjectModuleAccessor) -> b
 
     unsafe {
         status = StatusModule::status_kind(module_accessor);
-        if input_record::is_playback() {
+        if input_record::is_playback_for_fighter(module_accessor) {
             return false;
         }
     }

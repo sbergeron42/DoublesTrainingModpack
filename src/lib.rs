@@ -13,15 +13,14 @@ use training_mod_consts::{OnOff, LEGACY_TRAINING_MODPACK_ROOT};
 use training_mod_sync::*;
 
 use crate::common::button_config::DEFAULT_OPEN_MENU_CONFIG;
-use crate::common::events::events_loop;
 use crate::common::*;
 use crate::consts::TRAINING_MODPACK_ROOT;
 use crate::events;
-use crate::events::{Event, EVENT_QUEUE};
 use crate::logging::*;
 use crate::training::ui::notifications::notification;
 
 pub mod common;
+pub mod arena_probe;
 mod hazard_manager;
 mod hitbox_visualizer;
 mod training;
@@ -34,11 +33,21 @@ fn nro_main(nro: &NroInfo<'_>) {
     }
 
     if nro.name == "common" {
+        // jugeeya's plugin hooks the same three functions (TAIGA-1-US-30, coexist.rs).
+        coexist::common_before_ours(&[
+            ("L2CFighterCommon_sub_guard_cont", smash::lua2cpp::L2CFighterCommon_sub_guard_cont as usize),
+            (
+                "L2CFighterCommon_FighterStatusDamage__correctDamageVectorCommon",
+                smash::lua2cpp::L2CFighterCommon_FighterStatusDamage__correctDamageVectorCommon as usize,
+            ),
+            ("L2CFighterBase_change_status", smash::lua2cpp::L2CFighterBase_change_status as usize),
+        ]);
         skyline::install_hooks!(
-            training::shield::handle_sub_guard_cont,
-            training::directional_influence::handle_correct_damage_vector_common,
-            training::tech::handle_change_status,
+            training::shield::dtm_handle_sub_guard_cont,
+            training::directional_influence::dtm_handle_correct_damage_vector_common,
+            training::tech::dtm_handle_change_status,
         );
+        coexist::common_after_ours();
     }
 }
 
@@ -71,16 +80,22 @@ pub fn main() {
     init_logger().expect("Could not initialize logger");
 
     info!("Initialized.");
+    info!("{}", crate::common::build_stamp::DTM_BUILD_STAMP);
+    // jugeeya's Training Modpack on the same SD card: check the shared sites before any of our hooks go in.
+    coexist::begin();
 
-    let mut event_queue = lock_write(&EVENT_QUEUE);
-    (*event_queue).push(Event::smash_open());
-    drop(event_queue);
     notification("Training Modpack".to_string(), "Welcome!".to_string(), 60);
 
     hitbox_visualizer::hitbox_visualization();
     hazard_manager::hazard_manager();
+    arena_probe::main();
     training::training_mods();
+    if common::nav::enabled() {
+        common::nav::install();
+    }
     nro::add_hook(nro_main).expect("Did not find nro_hook plugin!");
+    // All of our hooks are in: give the shared sites back to the game's clean code for jugeeya's plugin.
+    coexist::after_our_hooks();
 
     fs::create_dir_all(TRAINING_MODPACK_ROOT)
         .expect("Could not create Training Modpack root folder!");
@@ -155,5 +170,4 @@ pub fn main() {
         120,
     );
 
-    std::thread::spawn(events_loop);
 }

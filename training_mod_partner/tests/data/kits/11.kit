@@ -1,0 +1,262 @@
+# Captain's kit for the practice partner's planner, worked out from the game's files with no capture pass (SSBU Reversing Agent
+# .lab/partner/hurtfiles/gen_kit.py): jumps from fighter_param.prc, aerial boxes from each aerial's script and animation.
+#
+# full_hop, short_hop, double_jump: height above takeoff on each airborne frame, from 1. The double jump is pressed during a
+#   full hop; it shows on airborne frame `shows`, in status `status`.
+# box <aerial>: one hitbox on one attack frame (`f`, the attack's first frame is 1): its id, offset from the fighter
+#   (`x` forward along its facing, `y` up), a capsule's other end from there (`to`), radius, damage, angle, knockback growth,
+#   fixed and base knockback, send mode (the game's ATTACK_LR_CHECK_*), the situations it hits (`sit`: 0x1 ground, 0x2 air)
+#   and the fighter's status on that frame (`status`: an aerial's own is 54).
+# move: its movement values from its params (training_mod_partner::kit::Movement): jump squat, the double jump's speed
+#   across, air drift (accel at full stick, max, brake), ground brake, how much ground speed a jump keeps, dash and run speed,
+#   and how fast a run speeds up to a faster run.
+fighter captain kind=11
+full_hop 6.9678 12.7105 17.228 20.5205 22.4679 24.2952 26.0026 27.5899 29.0573 30.4046 31.632 32.7394 33.7267 34.5941 35.3414 35.9688 36.4761 36.8635 37.1308 37.2782 37.3056 37.2129 37.0003 36.6676 36.215 35.6423 34.9497 34.1371 33.2044 32.1518 30.9791 29.6865 28.2738 26.7412 25.0886 23.3159 21.4509 19.5859 17.7209 15.8559 13.9909 12.1259 10.2609 8.3959 6.5309 4.6659 2.8009 0.9359
+short_hop 2.0173 3.9146 5.6919 7.3492 8.8865 10.3038 11.6011 12.7784 13.8358 14.7731 15.5904 16.2877 16.865 17.3223 17.6596 17.8769 17.9742 17.9515 17.8088 17.5461 17.1634 16.6607 16.038 15.2953 14.4326 13.45 12.3473 11.1246 9.7819 8.3192 6.7365 5.0338 3.2111 1.3461
+double_jump shows=18 status=12 6.9678 12.7105 17.228 20.5205 22.4679 24.2952 26.0026 27.5899 29.0573 30.4046 31.632 32.7394 33.7267 34.5941 35.3414 35.9688 36.4761 36.8635 39.7959 42.6083 45.3007 47.8731 50.3254 52.6578 54.8702 56.9626 58.935 60.7874 62.5198 64.1322 65.6246 66.997 68.2493 69.3817 70.3941 71.2865 72.0589 72.7113 73.2437 73.6561 73.9485 74.1209 74.1733 74.1056 73.918 73.6104 73.1828 72.6352 71.9676 71.18 70.2724 69.2448 68.0972 66.8295 65.4419 63.9343 62.3067 60.5591 58.6941 56.8291 54.9641 53.0991 51.2341 49.3691 47.5041 45.6391 43.7741 41.9091 40.0441 38.1791 36.3141 34.4491 32.5841 30.7191 28.8541 26.9891 25.1241 23.2591 21.3941 19.5291 17.6641 15.7991 13.9341 12.0691 10.2041 8.3391 6.4741 4.6091 2.7441 0.8791
+move jump_squat=3 double_speed=0.9 double_accel=0.075 drift_accel=0.075 drift_max=1.218 drift_brake=0.0075 ground_brake=0.105 jump_keeps=0.75 dash_speed=1.98 run_speed=2.552 run_accel=0.176 walk_accel_mul=0.158 walk_accel_add=0.105 dive=2.984 aerial_rise=0,2.328,3.104,3.104,3.103,3.101,3.098,3.093,3.085,3.075,3.061,3.038,3.004,2.958,2.901,2.833,2.755,2.667,2.569,2.463,2.347,2.224,2.092,1.953,1.808,1.655,1.497,1.324,1.134,0.936,0.737,0.547,0.372,0.222,0.104,0.027,0 double_root_back=0,1.6154,2.3507,2.3228,2.2433,2.1181,1.943,1.7261,1.4926,1.2673,1.0754,0.9419,0.8918,0.8943,0.9005,0.9085,0.9166,0.9228,0.9252,0.9195,0.9048,0.8846,0.8626,0.8424,0.8276,0.8219,0.8645,0.9746,1.125,1.289,1.4394,1.5495,1.5921,1.5858,1.5676,1.5388,1.5007,1.4545,1.4015,1.343,1.2802,1.2144,1.1469,1.079,1.0118,0.9466,0.8794,0.8063,0.7286,0.6476,0.5643,0.4794,0.3939,0.3088,0.2251,0.1443,0.0682,0 depth_turns=1 dash_run=15 turn_dash_run=17 turn_dash_lag=2 dash_len=34 turn_dash_len=37 turn_len=11 walk=0.2381,0.3379,0.4244,0.512,0.5787,0.6364,0.6865,0.7299,0.7484,0.7802,0.8078,0.8316,0.8523,0.8703,0.8858,0.8993,0.911,0.9211,0.9299,0.9375,0.9441,0.9498,0.9548
+box nair f=7 id=0 x=5.392 y=7.602 to=0,0 z=-0.46,-0.46 r=6 dmg=4 ang=74 kbg=25 fkb=0 bkb=50 send=forward sit=0x2 status=54
+box nair f=7 id=1 x=5.392 y=7.602 to=0,0 z=-0.46,-0.46 r=6 dmg=4 ang=68 kbg=75 fkb=0 bkb=65 send=forward sit=0x1 status=54
+box nair f=7 id=2 x=11.346 y=8.387 to=0,0 z=-0.865,-0.865 r=4.8 dmg=4 ang=80 kbg=25 fkb=0 bkb=50 send=forward sit=0x2 status=54
+box nair f=7 id=3 x=11.346 y=8.387 to=0,0 z=-0.865,-0.865 r=4.8 dmg=4 ang=74 kbg=75 fkb=0 bkb=65 send=forward sit=0x1 status=54
+box nair f=7 id=4 x=1.118 y=7.264 to=0,0 z=-0.645,-0.645 r=3.5 dmg=4 ang=68 kbg=25 fkb=0 bkb=50 send=forward sit=0x3 status=54
+box nair f=8 id=0 x=5.367 y=7.443 to=0,0 z=0.66,0.66 r=6 dmg=4 ang=74 kbg=25 fkb=0 bkb=50 send=forward sit=0x2 status=54
+box nair f=8 id=1 x=5.367 y=7.443 to=0,0 z=0.66,0.66 r=6 dmg=4 ang=68 kbg=75 fkb=0 bkb=65 send=forward sit=0x1 status=54
+box nair f=8 id=2 x=11.308 y=8.311 to=0,0 z=0.903,0.903 r=4.8 dmg=4 ang=80 kbg=25 fkb=0 bkb=50 send=forward sit=0x2 status=54
+box nair f=8 id=3 x=11.308 y=8.311 to=0,0 z=0.903,0.903 r=4.8 dmg=4 ang=74 kbg=75 fkb=0 bkb=65 send=forward sit=0x1 status=54
+box nair f=8 id=4 x=1.159 y=7.268 to=0,0 z=-0.588,-0.588 r=3.5 dmg=4 ang=68 kbg=25 fkb=0 bkb=50 send=forward sit=0x3 status=54
+box nair f=13 id=0 x=11.183 y=11.844 to=0,0 z=0.917,0.917 r=5.2 dmg=6 ang=361 kbg=120 fkb=0 bkb=45 send=forward sit=0x3 status=54
+box nair f=13 id=1 x=5.497 y=9.384 to=0,0 z=0.272,0.272 r=6 dmg=6 ang=361 kbg=120 fkb=0 bkb=45 send=forward sit=0x3 status=54
+box nair f=13 id=2 x=1.329 y=7.71 to=0,0 z=0.16,0.16 r=3.8 dmg=6 ang=361 kbg=120 fkb=0 bkb=45 send=forward sit=0x3 status=54
+box nair f=14 id=0 x=11.127 y=11.949 to=0,0 z=1.022,1.022 r=5.2 dmg=6 ang=361 kbg=120 fkb=0 bkb=45 send=forward sit=0x3 status=54
+box nair f=14 id=1 x=5.542 y=9.372 to=0,0 z=0.137,0.137 r=6 dmg=6 ang=361 kbg=120 fkb=0 bkb=45 send=forward sit=0x3 status=54
+box nair f=14 id=2 x=1.331 y=7.721 to=0,0 z=0.212,0.212 r=3.8 dmg=6 ang=361 kbg=120 fkb=0 bkb=45 send=forward sit=0x3 status=54
+box nair f=15 id=0 x=11.128 y=12.056 to=0,0 z=0.852,0.852 r=5.2 dmg=6 ang=361 kbg=120 fkb=0 bkb=45 send=forward sit=0x3 status=54
+box nair f=15 id=1 x=5.53 y=9.466 to=0,0 z=0.099,0.099 r=6 dmg=6 ang=361 kbg=120 fkb=0 bkb=45 send=forward sit=0x3 status=54
+box nair f=15 id=2 x=1.341 y=7.742 to=0,0 z=0.223,0.223 r=3.8 dmg=6 ang=361 kbg=120 fkb=0 bkb=45 send=forward sit=0x3 status=54
+box fair f=14 id=0 x=4.835 y=6.37 to=-0.105,-0.043 z=0.147,-1.973 r=3.75 dmg=22 ang=32 kbg=81 fkb=0 bkb=30 send=forward sit=0x3 status=54
+box fair f=14 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=6 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=15 id=0 x=5.775 y=7.07 to=0,0 z=0.145,0.145 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=15 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=16 id=0 x=6.785 y=7.926 to=0,0 z=0.309,0.309 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=16 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=17 id=0 x=7.938 y=7.952 to=0,0 z=0.09,0.09 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=17 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=18 id=0 x=6.604 y=7.754 to=0,0 z=0.458,0.458 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=18 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=19 id=0 x=5.219 y=7.892 to=0,0 z=0.587,0.587 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=19 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=20 id=0 x=5.354 y=7.911 to=0,0 z=0.576,0.576 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=20 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=21 id=0 x=5.566 y=7.853 to=0,0 z=0.558,0.558 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=21 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=22 id=0 x=5.745 y=7.794 to=0,0 z=0.537,0.537 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=22 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=23 id=0 x=5.904 y=7.736 to=0,0 z=0.509,0.509 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=23 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=24 id=0 x=6.053 y=7.684 to=0,0 z=0.477,0.477 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=24 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=25 id=0 x=6.187 y=7.641 to=0,0 z=0.447,0.447 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=25 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=26 id=0 x=6.309 y=7.604 to=0,0 z=0.421,0.421 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=26 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=27 id=0 x=6.419 y=7.574 to=0,0 z=0.399,0.399 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=27 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=28 id=0 x=6.516 y=7.55 to=0,0 z=0.381,0.381 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=28 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=29 id=0 x=6.601 y=7.529 to=0,0 z=0.367,0.367 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=29 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=30 id=0 x=6.675 y=7.51 to=0,0 z=0.358,0.358 r=4.7 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box fair f=30 id=1 x=0 y=6.18 to=0,0 z=0,0 r=3 dmg=3 ang=361 kbg=80 fkb=0 bkb=35 send=forward sit=0x3 status=54
+box bair f=10 id=0 x=-11.767 y=6.407 to=0,0 z=-2.175,-2.175 r=5.5 dmg=13 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=10 id=1 x=-8.312 y=7.66 to=0,0 z=-0.819,-0.819 r=4 dmg=13 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=10 id=2 x=-4.984 y=9.924 to=0,0 z=-1.699,-1.699 r=4 dmg=13 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=11 id=0 x=-11.856 y=6.447 to=0,0 z=-2.063,-2.063 r=5.5 dmg=13 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=11 id=1 x=-8.347 y=7.883 to=0,0 z=-1.195,-1.195 r=4 dmg=13 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=11 id=2 x=-4.844 y=9.997 to=0,0 z=-1.674,-1.674 r=4 dmg=13 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=12 id=0 x=-11.863 y=6.293 to=0,0 z=-2.071,-2.071 r=5.5 dmg=8 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=12 id=1 x=-8.385 y=7.656 to=0,0 z=-0.959,-0.959 r=4 dmg=8 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=12 id=2 x=-4.956 y=9.881 to=0,0 z=-1.483,-1.483 r=4 dmg=8 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=13 id=0 x=-12.023 y=6.283 to=0,0 z=-1.797,-1.797 r=5.5 dmg=8 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=13 id=1 x=-8.493 y=7.72 to=0,0 z=-1.047,-1.047 r=4 dmg=8 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=13 id=2 x=-4.988 y=9.865 to=0,0 z=-1.35,-1.35 r=4 dmg=8 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=14 id=0 x=-12.072 y=6.365 to=0,0 z=-1.672,-1.672 r=5.5 dmg=8 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=14 id=1 x=-8.515 y=7.75 to=0,0 z=-0.943,-0.943 r=4 dmg=8 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=14 id=2 x=-5.001 y=9.868 to=0,0 z=-1.312,-1.312 r=4 dmg=8 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=15 id=0 x=-12.087 y=6.365 to=0,0 z=-1.371,-1.371 r=5.5 dmg=8 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=15 id=1 x=-8.506 y=7.738 to=0,0 z=-0.733,-0.733 r=4 dmg=8 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box bair f=15 id=2 x=-5.021 y=9.862 to=0,0 z=-1.301,-1.301 r=4 dmg=8 ang=361 kbg=97 fkb=0 bkb=27 send=back sit=0x3 status=54
+box uair f=7 id=0 x=8.157 y=13.545 to=0,0 z=0.152,0.152 r=4.5 dmg=10 ang=66 kbg=96 fkb=0 bkb=20 send=pos sit=0x3 status=54
+box uair f=7 id=1 x=15.518 y=14.998 to=0,0 z=0.302,0.302 r=5 dmg=9 ang=66 kbg=96 fkb=0 bkb=20 send=pos sit=0x3 status=54
+box uair f=8 id=0 x=8.092 y=17.053 to=0,0 z=1.212,1.212 r=4.5 dmg=10 ang=66 kbg=96 fkb=0 bkb=20 send=pos sit=0x3 status=54
+box uair f=8 id=1 x=13.596 y=22.778 to=0,0 z=0.708,0.708 r=5 dmg=9 ang=66 kbg=96 fkb=0 bkb=20 send=pos sit=0x3 status=54
+box uair f=9 id=0 x=5.282 y=19.953 to=0,0 z=0.38,0.38 r=4.5 dmg=10 ang=66 kbg=96 fkb=0 bkb=20 send=pos sit=0x3 status=54
+box uair f=9 id=1 x=6.792 y=28.062 to=0,0 z=0.732,0.732 r=5 dmg=9 ang=66 kbg=96 fkb=0 bkb=20 send=pos sit=0x3 status=54
+box uair f=10 id=0 x=2.176 y=21.291 to=0,0 z=-0.171,-0.171 r=4.5 dmg=10 ang=66 kbg=96 fkb=0 bkb=20 send=pos sit=0x3 status=54
+box uair f=10 id=1 x=-1.657 y=28.781 to=0,0 z=0.389,0.389 r=5 dmg=9 ang=66 kbg=96 fkb=0 bkb=20 send=pos sit=0x3 status=54
+box uair f=11 id=0 x=-0.692 y=20.279 to=0,0 z=-0.491,-0.491 r=4.5 dmg=9 ang=30 kbg=80 fkb=0 bkb=12 send=pos sit=0x3 status=54
+box uair f=11 id=1 x=-7.722 y=24.311 to=0,0 z=0.546,0.546 r=5 dmg=8 ang=30 kbg=80 fkb=0 bkb=12 send=pos sit=0x3 status=54
+box uair f=12 id=0 x=-3.304 y=18.3 to=0,0 z=-1.314,-1.314 r=4.5 dmg=9 ang=30 kbg=80 fkb=0 bkb=12 send=pos sit=0x3 status=54
+box uair f=12 id=1 x=-11.318 y=18.481 to=0,0 z=-0.03,-0.03 r=5 dmg=8 ang=30 kbg=80 fkb=0 bkb=12 send=pos sit=0x3 status=54
+box dair f=16 id=0 x=0.824 y=-5.356 to=0,0 z=0,0 r=5.9 dmg=14 ang=270 kbg=100 fkb=0 bkb=10 send=pos sit=0x3 status=54
+box dair f=16 id=1 x=0.824 y=1.03 to=0,0 z=0,0 r=6 dmg=14 ang=361 kbg=100 fkb=0 bkb=40 send=pos sit=0x3 status=54
+box dair f=17 id=0 x=0.824 y=-5.356 to=0,0 z=0,0 r=5.9 dmg=14 ang=270 kbg=100 fkb=0 bkb=10 send=pos sit=0x3 status=54
+box dair f=17 id=1 x=0.824 y=1.03 to=0,0 z=0,0 r=6 dmg=14 ang=361 kbg=100 fkb=0 bkb=40 send=pos sit=0x3 status=54
+box dair f=18 id=0 x=0.824 y=-5.356 to=0,0 z=0,0 r=5.9 dmg=14 ang=270 kbg=100 fkb=0 bkb=10 send=pos sit=0x3 status=54
+box dair f=18 id=1 x=0.824 y=1.03 to=0,0 z=0,0 r=6 dmg=14 ang=361 kbg=100 fkb=0 bkb=40 send=pos sit=0x3 status=54
+# jostle <table>: the box for the push between fighters on each frame (back, front, low, high from its position along its
+#   facing; widened by jostle_front 1.8 ahead and jostle_back 0.6 behind): jumps and falls by motion frame from 0, aerials
+#   by game frame of the attack from 1 (gen_jostle_kit.py).
+jostle jump_f 5.457,6.278,0.000,18.395 5.587,6.243,0.000,18.610 5.762,6.207,0.000,18.803 5.964,6.173,0.000,18.966 6.162,6.143,0.000,19.100 6.335,6.118,0.000,19.210 6.465,6.099,0.000,19.299 6.546,6.086,0.000,19.373 6.584,6.080,0.000,19.436 6.597,6.080,0.000,19.496 6.607,6.086,0.000,19.562 6.626,6.096,0.000,19.630 6.642,6.113,0.000,19.713 6.648,6.136,0.000,19.701 6.635,6.155,0.000,19.582 6.597,6.166,0.000,19.339 6.522,6.166,0.000,18.993 6.393,6.155,0.000,18.570 6.196,6.136,0.000,18.141 5.874,6.116,0.000,18.070 5.368,6.096,0.000,18.003 4.900,6.053,0.000,17.913 4.447,5.961,0.000,17.816 4.023,5.813,0.000,17.728 3.608,5.633,0.000,17.663 3.121,5.395,0.000,17.596 2.600,5.118,0.000,17.527 2.600,4.827,0.000,17.454 2.675,4.523,0.000,17.373 3.052,4.243,0.000,17.291 3.358,4.332,0.000,17.210 3.625,4.632,0.000,17.107 3.906,4.863,0.000,17.036 4.141,5.056,0.000,16.972 4.298,5.241,0.000,16.930 4.361,5.437,0.000,17.041 4.324,5.714,0.000,17.131 4.191,6.233,0.000,17.210 4.029,6.567,0.000,17.257 3.901,6.698,0.000,17.269
+jostle jump_b 4.398,5.885,0.000,17.656 4.143,5.968,0.000,17.578 4.034,5.966,0.000,17.478 4.097,5.862,0.000,17.369 4.166,5.780,0.000,17.253 4.065,5.733,0.000,17.066 3.742,5.760,0.000,16.655 3.874,5.563,0.000,15.811 6.070,6.877,0.000,15.038 5.195,7.930,0.000,13.759 2.801,8.953,0.000,12.623 2.879,9.567,0.000,12.257 2.894,8.716,0.000,10.834 3.948,5.948,0.000,11.162 4.683,3.800,0.000,9.842 4.940,3.800,0.000,6.611 4.649,4.114,0.000,6.933 4.424,4.453,0.000,7.075 4.154,4.922,0.000,6.907 3.643,5.216,0.000,6.856 3.984,5.541,0.000,7.949 3.847,6.436,0.000,8.948 3.680,6.090,0.000,10.417 3.619,5.579,0.000,11.876 3.450,5.269,0.000,12.596 3.118,4.960,0.000,13.479 2.737,4.883,0.000,13.793 2.600,4.740,0.000,13.798 2.600,5.203,0.000,13.571 2.600,5.539,0.000,13.261 2.600,5.734,0.000,13.229 2.600,5.817,0.000,13.694 2.936,5.822,0.000,14.106 3.380,5.792,0.000,14.533 3.739,5.750,0.000,14.902 4.028,5.708,0.000,15.235 4.240,5.670,0.000,15.553 4.382,5.642,0.000,15.914 4.454,5.622,0.000,16.236 4.465,5.608,0.000,16.503 4.432,5.603,0.000,16.709 4.362,5.612,0.000,16.872 4.284,5.847,0.000,16.981 4.194,6.130,0.000,17.065 4.100,6.364,0.000,17.129 4.015,6.544,0.000,17.180 3.950,6.662,0.000,17.222 3.916,6.695,0.000,17.254 3.901,6.698,0.000,17.269
+jostle double_f 2.831,4.842,0.000,15.404 2.600,5.202,0.000,16.669 2.600,5.353,0.000,16.179 2.600,5.252,0.000,14.218 2.600,5.008,0.000,13.842 4.055,5.541,0.000,14.083 5.306,6.092,0.000,12.565 5.905,4.845,0.000,9.467 5.489,3.800,0.000,8.743 4.423,3.800,0.000,11.440 3.248,3.988,0.000,11.568 2.600,6.903,0.000,10.216 2.600,6.934,0.000,8.586 2.600,5.395,0.000,7.577 2.600,3.885,0.000,6.164 3.391,3.800,0.000,7.172 5.294,3.800,0.000,7.722 5.491,3.800,0.000,7.644 4.112,3.800,0.000,9.481 2.627,3.800,0.000,10.752 2.600,3.800,0.000,10.632 2.600,5.473,0.000,9.290 2.600,6.673,0.000,7.806 2.600,6.756,0.000,7.778 2.600,5.827,0.000,7.359 2.600,4.167,0.000,6.677 2.600,3.856,0.000,5.930 2.600,3.800,0.000,6.713 3.969,3.800,0.000,7.364 5.108,3.800,0.000,7.804 5.600,3.800,0.000,7.992 5.470,3.800,0.000,7.944 4.811,3.800,0.000,9.248 3.753,3.800,0.000,10.603 3.310,3.800,0.000,11.535 3.475,3.800,0.000,12.038 4.414,3.800,0.000,12.365 5.897,4.277,0.000,12.405 6.900,5.177,0.000,12.193 7.446,5.520,0.000,11.872 7.518,5.387,0.000,12.090 7.170,5.420,0.000,12.959 6.726,5.863,0.000,13.473 6.116,6.205,0.000,13.887 5.386,6.396,0.000,14.238 4.693,6.287,0.000,14.928 4.167,6.153,0.000,15.663 3.713,6.334,0.000,16.311 3.324,6.465,0.000,16.831 2.996,6.553,0.000,17.182 2.739,6.606,0.000,17.353 2.600,6.636,0.000,17.354 2.600,6.625,0.000,17.295 2.600,6.607,0.000,17.252
+jostle double_b 5.573,8.495,0.000,18.706 4.336,9.094,0.000,17.781 5.877,7.463,0.000,19.996 7.180,9.273,0.000,18.108 7.800,9.065,0.000,16.773 8.097,8.781,0.000,16.132 8.008,8.456,0.000,16.602 7.688,7.587,0.000,17.601 6.047,6.173,0.000,17.663 4.600,5.627,0.000,15.406 3.459,5.968,0.000,14.964 4.384,6.251,0.000,14.130 5.779,6.194,0.000,14.103 6.441,6.292,0.000,14.888 6.484,6.026,0.000,15.518 6.191,5.792,0.000,16.411 5.890,6.063,0.000,17.179 5.607,6.287,0.000,17.579 5.231,6.462,0.000,17.761 4.479,6.757,0.000,17.772 3.682,6.959,0.000,17.696 2.906,7.035,0.000,17.570 3.626,6.975,0.000,17.430 4.373,6.820,0.000,17.264 5.113,6.606,0.000,17.054 5.604,6.360,0.000,16.820 5.953,6.048,0.000,16.347 6.255,5.639,0.000,15.451 6.355,5.210,0.000,14.610 6.569,5.385,0.000,13.698 6.731,5.834,0.000,13.080 6.856,6.033,0.000,12.792 6.530,5.943,0.000,12.733 6.066,5.873,0.000,12.619 5.549,6.001,0.000,12.472 4.955,6.158,0.000,12.352 4.307,6.147,0.000,12.266 3.624,6.103,0.000,12.441 2.882,6.073,0.000,12.982 2.600,6.013,0.000,13.535 2.600,5.922,0.000,14.122 2.600,5.783,0.000,14.706 2.600,5.607,0.000,15.243 2.600,5.621,0.000,15.701 2.600,5.767,0.000,16.068 2.600,5.976,0.000,16.348 2.600,6.235,0.000,16.557 2.600,6.499,0.000,16.711 2.600,6.732,0.000,16.882 2.600,6.853,0.000,17.039 2.600,6.897,0.000,17.181 2.600,6.878,0.000,17.305 2.600,6.844,0.000,17.375 2.600,6.797,0.000,17.401 2.600,6.737,0.000,17.383 2.600,6.674,0.000,17.328 2.600,6.627,0.000,17.275 2.600,6.608,0.000,17.252
+jostle fall 3.901,6.698,0.000,17.269 3.906,6.607,0.000,17.272 3.949,6.560,0.000,17.332 3.970,6.607,0.000,17.449 3.975,6.725,0.000,17.573 3.965,6.829,0.000,17.618 3.965,6.871,0.000,17.594 3.942,6.840,0.000,17.409 3.901,6.698,0.000,17.269
+jostle fall_aerial 2.600,6.607,0.000,17.252 2.600,6.668,0.000,17.382 2.600,6.748,0.000,17.501 2.600,6.805,0.000,17.583 2.600,6.821,0.000,17.585 2.600,6.785,0.000,17.489 2.600,6.710,0.000,17.278 2.600,6.626,0.000,17.153 2.600,6.607,0.000,17.252
+jostle nair 2.600,5.811,0.000,16.617 4.741,4.866,0.000,16.968 5.264,5.912,0.000,16.036 3.730,4.470,0.000,13.983 2.600,3.961,0.000,12.696 3.574,3.800,0.000,12.159 4.528,8.795,0.000,12.484 4.528,8.771,0.000,12.774 4.354,8.134,0.000,13.201 3.902,7.404,0.000,13.386 3.314,7.036,0.000,12.601 2.600,8.578,0.000,10.439 2.600,8.786,0.000,10.472 2.871,8.855,0.000,10.432 2.972,8.836,0.000,10.370 2.967,8.810,0.000,10.303 2.914,8.788,0.000,10.332 2.863,8.761,0.000,10.426 2.835,8.719,0.000,10.512 2.805,8.662,0.000,10.614 2.769,8.577,0.000,10.732 2.713,8.426,0.000,10.759 2.640,8.106,0.000,10.657 2.600,7.648,0.000,10.824 2.600,6.566,0.000,11.166 2.600,4.022,0.000,11.219 2.600,4.538,0.000,11.627 2.973,4.995,0.000,11.994 3.808,5.409,0.000,12.470 4.316,5.930,0.000,13.214 5.399,6.703,0.000,13.895 5.673,6.855,0.000,14.352 4.791,6.790,0.000,14.514 4.252,6.678,0.000,14.723 3.076,6.481,0.000,14.957 3.082,6.382,0.000,15.161 4.524,6.155,0.000,15.297 4.922,5.937,0.000,15.518 4.695,5.615,0.000,15.931 4.447,5.674,0.000,16.190 4.283,5.966,0.000,16.532 4.250,5.978,0.000,16.778 4.198,5.713,0.000,16.971 4.062,5.711,0.000,17.137 3.952,5.849,0.000,17.262 3.923,6.154,0.000,17.309 3.917,6.405,0.000,17.335 3.921,6.539,0.000,17.350 3.929,6.591,0.000,17.352 3.933,6.601,0.000,17.350
+jostle fair 2.655,5.234,0.000,15.159 2.600,5.416,0.000,14.234 2.600,6.502,0.000,14.145 2.600,7.089,0.000,13.233 2.600,6.714,0.000,11.541 2.746,6.194,0.000,10.583 2.857,5.695,0.000,10.258 2.907,5.653,0.000,10.127 3.507,5.804,0.000,10.244 3.339,6.386,0.000,11.104 3.044,4.541,0.000,12.447 2.814,3.800,0.000,12.542 5.077,3.800,0.000,12.334 6.924,6.989,0.000,12.104 6.629,7.864,0.000,11.912 5.352,8.965,0.000,11.944 3.869,10.143,0.000,12.049 5.108,8.883,0.000,12.089 6.492,7.521,0.000,12.086 6.455,7.656,0.000,12.064 6.353,7.866,0.000,12.042 6.266,8.043,0.000,12.023 6.192,8.200,0.000,12.004 6.128,8.346,0.000,11.983 6.073,8.479,0.000,11.960 6.023,8.601,0.000,11.938 5.978,8.711,0.000,11.914 5.938,8.810,0.000,11.889 5.899,8.898,0.000,11.864 5.858,8.976,0.000,11.840 5.818,9.044,0.000,11.817 5.773,9.103,0.000,11.796 5.719,9.153,0.000,11.784 5.658,9.192,0.000,11.782 5.535,9.227,0.000,11.797 5.318,9.252,0.000,11.836 5.012,9.264,0.000,11.923 4.981,9.267,0.000,12.010 5.280,9.183,0.000,12.119 5.324,9.078,0.000,12.233 5.381,8.832,0.000,12.341 5.327,8.512,0.000,12.504 5.178,8.141,0.000,12.744 5.015,7.717,0.000,12.938 4.871,7.224,0.000,13.143 4.748,6.721,0.000,13.303 4.552,6.221,0.000,13.359 4.268,5.722,0.000,13.447 3.972,5.282,0.000,14.056 3.732,5.695,0.000,14.659 3.567,6.000,0.000,15.183 3.486,6.190,0.000,15.602 3.479,6.293,0.000,15.925 3.488,6.360,0.000,16.173 3.471,6.409,0.000,16.373 3.516,6.483,0.000,16.671 3.630,6.541,0.000,16.943 3.769,6.578,0.000,17.157 3.885,6.596,0.000,17.300 3.933,6.601,0.000,17.350
+jostle bair 2.600,5.768,0.000,15.476 3.413,6.222,0.000,15.887 4.432,5.485,0.000,16.207 4.654,5.467,0.000,16.773 4.915,4.990,0.000,17.146 5.062,4.141,0.000,17.311 5.018,3.800,0.000,17.508 3.806,3.800,0.000,17.381 6.666,3.800,0.000,15.090 8.713,3.800,0.000,15.011 8.738,3.800,0.000,15.263 8.779,3.800,0.000,15.060 8.883,3.800,0.000,14.994 8.905,3.800,0.000,15.020 8.897,3.800,0.000,15.096 8.885,3.800,0.000,15.185 8.869,3.800,0.000,15.264 8.876,3.800,0.000,15.334 8.936,3.800,0.000,15.390 9.051,3.800,0.000,15.433 8.975,3.800,0.000,15.461 8.374,3.800,0.000,15.475 7.096,3.800,0.000,15.185 4.625,3.800,0.000,14.577 4.520,3.800,0.000,13.735 5.605,3.800,0.000,13.497 5.745,4.268,0.000,13.615 5.012,5.123,0.000,13.956 5.343,5.913,0.000,14.319 5.275,6.708,0.000,14.565 4.750,7.472,0.000,14.731 4.744,8.174,0.000,14.944 4.598,8.753,0.000,15.227 4.068,8.751,0.000,15.596 3.750,8.171,0.000,15.932 3.605,7.823,0.000,16.228 3.534,7.633,0.000,16.421 3.527,7.556,0.000,16.561 3.557,7.453,0.000,16.705 3.620,7.303,0.000,16.854 3.703,7.100,0.000,17.004 3.788,6.891,0.000,17.143 3.862,6.734,0.000,17.254 3.914,6.635,0.000,17.325 3.933,6.601,0.000,17.350
+jostle uair 5.996,6.553,0.000,15.002 5.685,7.764,0.000,15.651 4.654,10.202,0.000,16.283 2.795,10.673,0.000,14.361 2.820,11.005,0.000,14.072 2.600,11.784,0.000,13.010 2.600,10.967,0.000,16.165 2.600,10.921,0.000,19.965 2.600,10.127,0.000,22.452 2.600,6.197,0.000,22.694 3.727,6.310,0.000,22.879 5.653,7.953,0.000,22.514 5.412,9.126,0.000,20.047 5.079,9.339,0.000,18.719 5.452,9.526,0.000,17.273 5.806,9.660,0.000,15.707 5.553,9.768,0.000,14.807 4.604,9.628,0.000,14.893 3.512,9.176,0.000,15.680 2.600,8.525,0.000,16.239 2.600,7.700,0.000,16.723 2.600,6.668,0.000,17.171 2.600,5.644,0.000,17.441 2.600,5.551,0.000,17.462 2.600,5.451,0.000,17.319 2.600,5.351,0.000,17.066 2.600,5.246,0.000,16.763 2.600,5.196,0.000,16.347 2.600,5.342,0.000,16.038 2.941,5.408,0.000,15.773 3.461,5.394,0.000,15.504 3.839,5.351,0.000,15.227 4.016,5.302,0.000,15.009 4.051,5.253,0.000,14.842 3.997,5.234,0.000,14.726 3.923,5.210,0.000,14.682 3.872,5.132,0.000,14.707 3.840,5.015,0.000,14.804 3.811,4.873,0.000,14.945 3.790,4.702,0.000,15.137 3.749,4.513,0.000,15.360 3.699,4.493,0.000,15.609 3.643,4.706,0.000,15.891 3.589,4.935,0.000,16.182 3.552,5.163,0.000,16.461 3.549,5.375,0.000,16.725 3.573,5.560,0.000,16.944 3.621,5.810,0.000,17.111 3.685,6.054,0.000,17.232 3.766,6.268,0.000,17.309 3.851,6.441,0.000,17.343 3.911,6.559,0.000,17.351 3.933,6.601,0.000,17.350
+jostle dair 2.600,5.886,0.000,16.951 2.600,7.216,0.000,18.543 2.600,6.928,0.000,18.973 2.600,6.922,0.000,19.253 2.600,6.931,0.000,19.500 2.600,6.974,0.000,19.672 2.600,7.030,0.000,19.778 2.600,7.074,0.000,19.838 2.600,7.091,0.000,19.842 2.600,7.136,0.000,19.768 2.600,7.170,0.000,19.579 2.600,7.137,0.000,19.245 2.600,6.990,0.000,18.734 3.864,6.714,0.000,19.422 7.605,5.140,0.000,14.269 5.835,3.800,0.000,8.966 5.362,3.800,0.000,10.265 5.309,3.800,0.000,10.609 5.661,3.800,0.000,11.215 7.150,4.078,0.000,12.265 7.756,5.942,0.000,14.962 5.858,6.445,0.000,17.368 4.597,6.548,0.000,18.078 3.764,6.644,0.000,18.344 3.293,6.703,0.000,18.316 3.017,6.740,0.000,18.199 2.812,6.755,0.000,18.065 2.600,6.757,0.000,17.931 2.600,6.747,0.000,17.678 2.600,6.717,0.000,17.208 2.600,8.214,0.000,14.710 2.600,7.750,0.000,12.623 2.600,6.730,0.000,11.478 2.600,6.668,0.000,10.386 2.600,6.370,0.000,9.376 2.600,5.571,0.000,8.495 2.600,4.871,0.000,8.900 2.600,4.121,0.000,10.996 3.335,3.800,0.000,11.366 3.773,6.076,0.000,10.106 2.600,5.424,0.000,11.690 4.334,3.962,0.000,13.682 4.384,5.448,0.000,13.364 3.920,6.300,0.000,14.125 3.517,6.325,0.000,14.816 3.275,6.050,0.000,15.419 3.130,5.824,0.000,15.914 3.098,5.890,0.000,16.238 3.168,5.993,0.000,16.530 3.308,6.133,0.000,16.840 3.489,6.293,0.000,17.062 3.674,6.438,0.000,17.209 3.823,6.538,0.000,17.296 3.906,6.587,0.000,17.338 3.933,6.601,0.000,17.350
+# Captain's ground attacks for the practice partner's planner (milestone 3), worked out from the game's files by SSBU
+# Reversing Agent .lab/partner/hurtfiles/cast_ground.py: boxes as a kit's, by game frame `f` and motion frame `mf`;
+# groot: the root motion along the facing and up, each motion frame from 1, of a move whose motion moves the fighter.
+fighter captain
+gbox jab f=3 mf=2 id=0 x=6.18 y=10.3 to=0,0 z=0,0 r=2 dmg=1.5 ang=361 kbg=25 fkb=0 bkb=20 send=forward sit=0x3
+gbox jab f=3 mf=2 id=1 x=12.36 y=10.3 to=0,0 z=0,0 r=2.5 dmg=1.5 ang=180 kbg=20 fkb=0 bkb=20 send=forward sit=0x3
+gbox jab f=3 mf=2 id=2 x=9.064 y=10.3 to=0,0 z=0,0 r=2.3 dmg=1.5 ang=361 kbg=25 fkb=0 bkb=20 send=forward sit=0x3
+gbox jab f=3 mf=2 id=3 x=12.36 y=10.3 to=0,0 z=0,0 r=2.5 dmg=1.5 ang=361 kbg=20 fkb=0 bkb=20 send=forward sit=0x3
+gbox dash_attack f=7 mf=6 id=0 x=12.36 y=10.3 to=0,-2.06 z=0,0 r=6.2 dmg=10 ang=65 kbg=67 fkb=0 bkb=90 send=forward sit=0x3
+gbox dash_attack f=8 mf=7 id=0 x=12.36 y=10.3 to=0,-2.06 z=0,0 r=6.2 dmg=10 ang=65 kbg=67 fkb=0 bkb=90 send=forward sit=0x3
+gbox dash_attack f=9 mf=8 id=0 x=12.36 y=10.3 to=0,-2.06 z=0,0 r=6.2 dmg=10 ang=65 kbg=67 fkb=0 bkb=90 send=forward sit=0x3
+gbox dash_attack f=10 mf=9 id=0 x=12.36 y=10.3 to=0,-4.12 z=0,0 r=4.8 dmg=6 ang=65 kbg=67 fkb=0 bkb=90 send=forward sit=0x3
+gbox dash_attack f=11 mf=10 id=0 x=12.36 y=10.3 to=0,-4.12 z=0,0 r=4.8 dmg=6 ang=65 kbg=67 fkb=0 bkb=90 send=forward sit=0x3
+gbox dash_attack f=12 mf=11 id=0 x=12.36 y=10.3 to=0,-4.12 z=0,0 r=4.8 dmg=6 ang=65 kbg=67 fkb=0 bkb=90 send=forward sit=0x3
+gbox dash_attack f=13 mf=12 id=0 x=12.36 y=10.3 to=0,-4.12 z=0,0 r=4.8 dmg=6 ang=65 kbg=67 fkb=0 bkb=90 send=forward sit=0x3
+gbox dash_attack f=14 mf=13 id=0 x=12.36 y=10.3 to=0,-4.12 z=0,0 r=4.8 dmg=6 ang=65 kbg=67 fkb=0 bkb=90 send=forward sit=0x3
+gbox dash_attack f=15 mf=14 id=0 x=12.36 y=10.3 to=0,-4.12 z=0,0 r=4.8 dmg=6 ang=65 kbg=67 fkb=0 bkb=90 send=forward sit=0x3
+gbox dash_attack f=16 mf=15 id=0 x=12.36 y=10.3 to=0,-4.12 z=0,0 r=4.8 dmg=6 ang=65 kbg=67 fkb=0 bkb=90 send=forward sit=0x3
+gbox ftilt f=7 mf=8 id=0 x=7.739 y=12.667 to=0,0 z=0.665,0.665 r=4.3 dmg=8 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt f=7 mf=8 id=1 x=3.022 y=12.43 to=0,0 z=-0.209,-0.209 r=4.3 dmg=8 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt f=7 mf=8 id=2 x=14.817 y=12.441 to=0,0 z=0.325,0.325 r=5.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt f=8 mf=9 id=0 x=7.762 y=12.782 to=0,0 z=-0.004,-0.004 r=4.3 dmg=8 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt f=8 mf=9 id=1 x=2.964 y=12.555 to=0,0 z=-0.262,-0.262 r=4.3 dmg=8 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt f=8 mf=9 id=2 x=14.745 y=12.546 to=0,0 z=-1.205,-1.205 r=5.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt f=9 mf=10 id=0 x=7.654 y=12.803 to=0,0 z=-0.627,-0.627 r=4.3 dmg=8 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt f=9 mf=10 id=1 x=2.855 y=12.599 to=0,0 z=-0.362,-0.362 r=4.3 dmg=8 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt f=9 mf=10 id=2 x=14.466 y=12.531 to=0,0 z=-2.575,-2.575 r=5.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt f=10 mf=11 id=0 x=7.443 y=12.707 to=0,0 z=-1.219,-1.219 r=4.3 dmg=8 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt f=10 mf=11 id=1 x=2.694 y=12.573 to=0,0 z=-0.48,-0.48 r=4.3 dmg=8 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt f=10 mf=11 id=2 x=14.017 y=12.326 to=0,0 z=-3.847,-3.847 r=5.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_hi f=7 mf=8 id=0 x=5.803 y=14.487 to=0,0 z=0.542,0.542 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_hi f=7 mf=8 id=1 x=1.623 y=12.279 to=0,0 z=-0.27,-0.27 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_hi f=7 mf=8 id=2 x=11.973 y=18.011 to=0,0 z=0.718,0.718 r=5.3 dmg=10 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_hi f=8 mf=9 id=0 x=5.896 y=14.616 to=0,0 z=0.044,0.044 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_hi f=8 mf=9 id=1 x=1.612 y=12.453 to=0,0 z=-0.308,-0.308 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_hi f=8 mf=9 id=2 x=12.127 y=18.007 to=0,0 z=-0.381,-0.381 r=5.3 dmg=10 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_hi f=9 mf=10 id=0 x=5.861 y=14.761 to=0,0 z=-0.353,-0.353 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_hi f=9 mf=10 id=1 x=1.616 y=12.5 to=0,0 z=-0.366,-0.366 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_hi f=9 mf=10 id=2 x=12.012 y=18.091 to=0,0 z=-1.551,-1.551 r=5.3 dmg=10 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_hi f=10 mf=11 id=0 x=5.866 y=14.713 to=0,0 z=-0.837,-0.837 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_hi f=10 mf=11 id=1 x=1.621 y=12.51 to=0,0 z=-0.434,-0.434 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_hi f=10 mf=11 id=2 x=11.827 y=18.006 to=0,0 z=-2.806,-2.806 r=5.3 dmg=10 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_lw f=7 mf=8 id=0 x=8.222 y=9.803 to=0,0 z=0.908,0.908 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_lw f=7 mf=8 id=1 x=3.869 y=11.119 to=0,0 z=-0.276,-0.276 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_lw f=7 mf=8 id=2 x=14.499 y=6.517 to=0,0 z=1.181,1.181 r=5.3 dmg=10 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_lw f=8 mf=9 id=0 x=8.252 y=9.9 to=0,0 z=0.218,0.218 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_lw f=8 mf=9 id=1 x=3.817 y=11.322 to=0,0 z=-0.339,-0.339 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_lw f=8 mf=9 id=2 x=14.416 y=6.451 to=0,0 z=-0.394,-0.394 r=5.3 dmg=10 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_lw f=9 mf=10 id=0 x=8.04 y=9.955 to=0,0 z=-0.428,-0.428 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_lw f=9 mf=10 id=1 x=3.608 y=11.462 to=0,0 z=-0.432,-0.432 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_lw f=9 mf=10 id=2 x=14.005 y=6.394 to=0,0 z=-1.842,-1.842 r=5.3 dmg=10 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_lw f=10 mf=11 id=0 x=7.673 y=10.095 to=0,0 z=-1.461,-1.461 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_lw f=10 mf=11 id=1 x=3.353 y=11.562 to=0,0 z=-0.534,-0.534 r=4.3 dmg=9 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox ftilt_lw f=10 mf=11 id=2 x=13.431 y=6.295 to=0,0 z=-3.138,-3.138 r=5.3 dmg=10 ang=361 kbg=58 fkb=0 bkb=60 send=forward sit=0x3
+gbox utilt f=14 mf=16 id=0 x=2.952 y=25.745 to=0,0 z=-0.5,-0.5 r=6 dmg=11 ang=285 kbg=100 fkb=0 bkb=35 send=pos sit=0x1
+gbox utilt f=14 mf=16 id=1 x=2.952 y=25.745 to=0,0 z=-0.5,-0.5 r=3.5 dmg=11 ang=285 kbg=90 fkb=0 bkb=22 send=forward sit=0x2
+gbox utilt f=14 mf=16 id=2 x=2.488 y=18.706 to=0,0 z=-0.297,-0.297 r=4 dmg=11 ang=285 kbg=100 fkb=0 bkb=35 send=forward sit=0x3
+gbox utilt f=14 mf=16 id=3 x=1.507 y=13.655 to=0,0 z=0.257,0.257 r=3 dmg=11 ang=285 kbg=100 fkb=0 bkb=35 send=forward sit=0x3
+gbox utilt f=15 mf=17 id=0 x=9.161 y=22.756 to=0,0 z=-0.448,-0.448 r=6 dmg=11 ang=285 kbg=100 fkb=0 bkb=35 send=pos sit=0x1
+gbox utilt f=15 mf=17 id=1 x=9.161 y=22.756 to=0,0 z=-0.448,-0.448 r=3.5 dmg=11 ang=285 kbg=90 fkb=0 bkb=22 send=forward sit=0x2
+gbox utilt f=15 mf=17 id=2 x=5.175 y=16.931 to=0,0 z=-0.208,-0.208 r=4 dmg=11 ang=285 kbg=100 fkb=0 bkb=35 send=forward sit=0x3
+gbox utilt f=15 mf=17 id=3 x=1.747 y=13.108 to=0,0 z=0.44,0.44 r=3 dmg=11 ang=285 kbg=100 fkb=0 bkb=35 send=forward sit=0x3
+gbox utilt f=16 mf=18 id=0 x=12.765 y=17.234 to=0,0 z=-0.211,-0.211 r=6 dmg=11 ang=285 kbg=100 fkb=0 bkb=35 send=pos sit=0x1
+gbox utilt f=16 mf=18 id=1 x=12.765 y=17.234 to=0,0 z=-0.211,-0.211 r=3.5 dmg=11 ang=285 kbg=90 fkb=0 bkb=22 send=forward sit=0x2
+gbox utilt f=16 mf=18 id=2 x=6.43 y=14.123 to=0,0 z=-0.039,-0.039 r=4 dmg=11 ang=285 kbg=100 fkb=0 bkb=35 send=forward sit=0x3
+gbox utilt f=16 mf=18 id=3 x=1.609 y=12.371 to=0,0 z=0.644,0.644 r=3 dmg=11 ang=285 kbg=100 fkb=0 bkb=35 send=forward sit=0x3
+gbox utilt f=17 mf=19 id=0 x=11.98 y=10.137 to=0,0 z=-0.452,-0.452 r=6 dmg=11 ang=285 kbg=100 fkb=0 bkb=35 send=pos sit=0x1
+gbox utilt f=17 mf=19 id=1 x=11.98 y=10.137 to=0,0 z=-0.452,-0.452 r=3.5 dmg=11 ang=285 kbg=90 fkb=0 bkb=22 send=forward sit=0x2
+gbox utilt f=17 mf=19 id=2 x=5.474 y=13.477 to=0,0 z=-1.149,-1.149 r=4 dmg=11 ang=285 kbg=100 fkb=0 bkb=35 send=forward sit=0x3
+gbox utilt f=17 mf=19 id=3 x=1.318 y=10.84 to=0,0 z=0.453,0.453 r=3 dmg=11 ang=285 kbg=100 fkb=0 bkb=35 send=forward sit=0x3
+gbox dtilt f=11 mf=10 id=0 x=14.525 y=4.579 to=0,0 z=0.064,0.064 r=4.8 dmg=10 ang=25 kbg=86 fkb=0 bkb=38 send=pos sit=0x3
+gbox dtilt f=11 mf=10 id=1 x=6.468 y=3.965 to=0,0 z=0.668,0.668 r=4.8 dmg=10 ang=25 kbg=86 fkb=0 bkb=38 send=pos sit=0x3
+gbox dtilt f=11 mf=10 id=2 x=-1.03 y=3.605 to=0,0 z=0,0 r=3.5 dmg=10 ang=155 kbg=86 fkb=0 bkb=38 send=pos sit=0x3
+gbox dtilt f=12 mf=11 id=0 x=12.416 y=5.525 to=0,0 z=7.818,7.818 r=4.8 dmg=10 ang=25 kbg=86 fkb=0 bkb=38 send=pos sit=0x3
+gbox dtilt f=12 mf=11 id=1 x=5.594 y=4.425 to=0,0 z=3.601,3.601 r=4.8 dmg=10 ang=25 kbg=86 fkb=0 bkb=38 send=pos sit=0x3
+gbox dtilt f=12 mf=11 id=2 x=-1.03 y=3.605 to=0,0 z=0,0 r=3.5 dmg=10 ang=155 kbg=86 fkb=0 bkb=38 send=pos sit=0x3
+gbox fsmash f=19 mf=18 id=0 x=8.429 y=8.95 to=0,0 z=-0.264,-0.264 r=3.8 dmg=19 ang=43 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash f=19 mf=18 id=1 x=4.348 y=9.499 to=0,0 z=-0.478,-0.478 r=3.2 dmg=19 ang=43 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash f=20 mf=19 id=0 x=9.391 y=9.234 to=0,0 z=-0.363,-0.363 r=3.8 dmg=19 ang=43 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash f=20 mf=19 id=1 x=4.112 y=9.04 to=0,0 z=-0.198,-0.198 r=3.2 dmg=19 ang=43 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash f=21 mf=20 id=0 x=8.891 y=8.601 to=0,0 z=-0.662,-0.662 r=3.8 dmg=19 ang=43 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash f=21 mf=20 id=1 x=4.148 y=8.356 to=0,0 z=-0.029,-0.029 r=3.2 dmg=19 ang=43 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash f=22 mf=21 id=0 x=8.494 y=8.802 to=0,0 z=-0.352,-0.352 r=3.8 dmg=19 ang=43 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash f=22 mf=21 id=1 x=4.052 y=9.197 to=0,0 z=-0.617,-0.617 r=3.2 dmg=19 ang=43 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_hi f=19 mf=18 id=0 x=6.87 y=11.983 to=0,0 z=-0.273,-0.273 r=3.8 dmg=20 ang=45 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_hi f=19 mf=18 id=1 x=2.932 y=10.814 to=0,0 z=-0.484,-0.484 r=3.2 dmg=20 ang=45 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_hi f=20 mf=19 id=0 x=7.347 y=12.495 to=0,0 z=-0.072,-0.072 r=3.8 dmg=20 ang=45 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_hi f=20 mf=19 id=1 x=2.653 y=10.171 to=0,0 z=-0.075,-0.075 r=3.2 dmg=20 ang=45 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_hi f=21 mf=20 id=0 x=6.796 y=11.831 to=0,0 z=-0.143,-0.143 r=3.8 dmg=20 ang=45 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_hi f=21 mf=20 id=1 x=2.646 y=9.551 to=0,0 z=0.194,0.194 r=3.2 dmg=20 ang=45 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_hi f=22 mf=21 id=0 x=7.125 y=11.419 to=0,0 z=-0.019,-0.019 r=3.8 dmg=20 ang=45 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_hi f=22 mf=21 id=1 x=2.878 y=10.187 to=0,0 z=-0.395,-0.395 r=3.2 dmg=20 ang=45 kbg=94 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_lw f=19 mf=18 id=0 x=8.619 y=5.994 to=0,0 z=-0.274,-0.274 r=3.8 dmg=20 ang=38 kbg=87 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_lw f=19 mf=18 id=1 x=5.022 y=8.019 to=0,0 z=-0.493,-0.493 r=3.2 dmg=20 ang=38 kbg=87 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_lw f=20 mf=19 id=0 x=9.849 y=5.894 to=0,0 z=-0.704,-0.704 r=3.8 dmg=20 ang=38 kbg=87 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_lw f=20 mf=19 id=1 x=4.875 y=7.659 to=0,0 z=-0.308,-0.308 r=3.2 dmg=20 ang=38 kbg=87 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_lw f=21 mf=20 id=0 x=9.321 y=5.25 to=0,0 z=-1.161,-1.161 r=3.8 dmg=20 ang=38 kbg=87 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_lw f=21 mf=20 id=1 x=4.87 y=6.852 to=0,0 z=-0.217,-0.217 r=3.2 dmg=20 ang=38 kbg=87 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_lw f=22 mf=21 id=0 x=8.779 y=6.014 to=0,0 z=-0.628,-0.628 r=3.8 dmg=20 ang=38 kbg=87 fkb=0 bkb=36 send=forward sit=0x3
+gbox fsmash_lw f=22 mf=21 id=1 x=4.732 y=7.957 to=0,0 z=-0.812,-0.812 r=3.2 dmg=20 ang=38 kbg=87 fkb=0 bkb=36 send=forward sit=0x3
+gbox usmash f=22 mf=21 id=0 x=10.3 y=7.725 to=0,0 z=0,0 r=5.7 dmg=7 ang=110 kbg=90 fkb=150 bkb=0 send=pos sit=0x3
+gbox usmash f=22 mf=21 id=1 x=5.15 y=17.51 to=0,0 z=0,0 r=6 dmg=7 ang=96 kbg=90 fkb=80 bkb=0 send=pos sit=0x3
+gbox usmash f=22 mf=21 id=3 x=1.545 y=21.63 to=0,0 z=0,0 r=4.8 dmg=12 ang=80 kbg=90 fkb=10 bkb=5 send=forward sit=0x3
+gbox usmash f=22 mf=21 id=2 x=5.15 y=28.84 to=0,0 z=0,0 r=4.8 dmg=12 ang=80 kbg=90 fkb=0 bkb=0 send=pos sit=0x3
+gbox usmash f=23 mf=22 id=0 x=10.3 y=7.725 to=0,0 z=0,0 r=5.7 dmg=7 ang=110 kbg=90 fkb=150 bkb=0 send=pos sit=0x3
+gbox usmash f=23 mf=22 id=3 x=1.545 y=21.63 to=0,0 z=0,0 r=4.8 dmg=12 ang=80 kbg=90 fkb=10 bkb=5 send=forward sit=0x3
+gbox usmash f=23 mf=22 id=2 x=5.15 y=28.84 to=0,0 z=0,0 r=4.8 dmg=12 ang=80 kbg=90 fkb=0 bkb=0 send=pos sit=0x3
+gbox usmash f=28 mf=27 id=0 x=5.665 y=29.87 to=0,0 z=0,0 r=6 dmg=14 ang=83 kbg=80 fkb=0 bkb=70 send=forward sit=0x3
+gbox usmash f=28 mf=27 id=1 x=2.575 y=21.63 to=0,0 z=0,0 r=5.5 dmg=14 ang=85 kbg=81 fkb=0 bkb=70 send=forward sit=0x3
+gbox usmash f=28 mf=27 id=2 x=0.515 y=16.48 to=0,0 z=0,0 r=5 dmg=13 ang=70 kbg=88 fkb=0 bkb=70 send=forward sit=0x3
+gbox usmash f=29 mf=28 id=0 x=5.665 y=29.87 to=0,0 z=0,0 r=6 dmg=14 ang=83 kbg=80 fkb=0 bkb=70 send=forward sit=0x3
+gbox usmash f=29 mf=28 id=1 x=2.575 y=21.63 to=0,0 z=0,0 r=5.5 dmg=14 ang=85 kbg=81 fkb=0 bkb=70 send=forward sit=0x3
+gbox usmash f=29 mf=28 id=2 x=0.515 y=16.48 to=0,0 z=0,0 r=5 dmg=13 ang=70 kbg=88 fkb=0 bkb=70 send=forward sit=0x3
+gbox dsmash f=19 mf=18 id=0 x=12.545 y=7.224 to=0,0 z=-1.089,-1.089 r=4.5 dmg=14 ang=28 kbg=90 fkb=0 bkb=30 send=pos sit=0x3
+gbox dsmash f=19 mf=18 id=1 x=7.762 y=9.081 to=0,0 z=-0.994,-0.994 r=4.2 dmg=14 ang=28 kbg=90 fkb=0 bkb=30 send=pos sit=0x3
+gbox dsmash f=19 mf=18 id=2 x=3.007 y=10.15 to=0,0 z=-0.213,-0.213 r=3.7 dmg=14 ang=28 kbg=90 fkb=0 bkb=30 send=pos sit=0x3
+gbox dsmash f=20 mf=19 id=0 x=12.518 y=7.609 to=0,0 z=-1.496,-1.496 r=4.5 dmg=14 ang=28 kbg=90 fkb=0 bkb=30 send=pos sit=0x3
+gbox dsmash f=20 mf=19 id=1 x=7.545 y=8.578 to=0,0 z=-0.684,-0.684 r=4.2 dmg=14 ang=28 kbg=90 fkb=0 bkb=30 send=pos sit=0x3
+gbox dsmash f=20 mf=19 id=2 x=2.854 y=10.107 to=0,0 z=-0.564,-0.564 r=3.7 dmg=14 ang=28 kbg=90 fkb=0 bkb=30 send=pos sit=0x3
+gbox dsmash f=29 mf=28 id=0 x=-11.329 y=6.913 to=0,0 z=1.138,1.138 r=4.5 dmg=18 ang=28 kbg=84 fkb=0 bkb=20 send=pos sit=0x3
+gbox dsmash f=29 mf=28 id=1 x=-6.527 y=8.695 to=0,0 z=0.821,0.821 r=4.2 dmg=18 ang=28 kbg=84 fkb=0 bkb=20 send=pos sit=0x3
+gbox dsmash f=29 mf=28 id=2 x=-1.896 y=10.415 to=0,0 z=0.345,0.345 r=3.7 dmg=18 ang=28 kbg=84 fkb=0 bkb=20 send=pos sit=0x3
+gbox dsmash f=30 mf=29 id=0 x=-11.565 y=7.245 to=0,0 z=0.464,0.464 r=4.5 dmg=18 ang=28 kbg=84 fkb=0 bkb=20 send=pos sit=0x3
+gbox dsmash f=30 mf=29 id=1 x=-6.779 y=9.008 to=0,0 z=-0.103,-0.103 r=4.2 dmg=18 ang=28 kbg=84 fkb=0 bkb=20 send=pos sit=0x3
+gbox dsmash f=30 mf=29 id=2 x=-2.04 y=10.45 to=0,0 z=0.202,0.202 r=3.7 dmg=18 ang=28 kbg=84 fkb=0 bkb=20 send=pos sit=0x3
+groot dash_attack along=1.0413,2.082,3.1427,4.2442,5.4073,6.6525,7.9658,9.3161,10.6988,12.1094,13.5432,14.9958,16.4624,17.9386,19.4197,20.9014,22.3788,23.8475,25.3029,26.7404,28.1555,29.5413,30.8621,32.0697,33.116,33.9937,34.7475,35.4076,36.0043,36.5344,36.9764,37.3327,37.6055,37.7975,37.9109,37.9482,37.9482,37.9482,37.9482 up=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+groot ftilt along=0.2788,0.5829,0.9646,1.395,1.8454,2.2867,2.6903,3.0273,3.2785,3.4687,3.6349,3.7951,3.9429,4.079,4.2037,4.3175,4.421,4.5145,4.5986,4.6738,4.7404,4.7991,4.8502,4.8943,4.9318,4.9632,4.9889,5.0096,5.0255,5.0373,5.0453,5.0497,5.0508,5.05,5.0483,5.047 up=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+groot ftilt_hi along=0.3182,0.6315,0.9998,1.4088,1.8442,2.2839,3.3372,4.3156,4.5197,4.6112,4.6285,4.5938,4.5293,4.4572,4.3998,4.3793,4.4179,4.4915,4.5609,4.6261,4.6869,4.7433,4.7953,4.8427,4.8854,4.9234,4.9566,4.9849,5.0083,5.0265,5.0397,5.0476,5.0503,5.0496,5.0482,5.047 up=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+groot ftilt_lw along=0.3067,0.6012,0.9674,1.35,1.6609,1.8604,2.0146,2.2102,2.4386,2.6907,2.958,3.2315,3.5024,3.762,4.0014,4.2119,4.3846,4.5107,4.6046,4.687,4.7588,4.8206,4.8731,4.9171,4.9533,4.9825,5.0053,5.0226,5.035,5.0433,5.0481,5.0503,5.0506,5.0496,5.0482,5.047 up=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+groot utilt along=0,0,0,0.2757,1.0562,1.9538,2.7582,3.259,3.5248,3.7651,3.981,4.1732,4.3429,4.4908,4.6179,4.7252,4.7834,4.8051,4.6497,4.2606,3.7537,3.2447,2.8496,2.684,2.6733,2.6652,2.6594,2.6555,2.6532,2.652,2.6515,2.6515,2.5431,2.2562,1.8482,1.1633,0.5344,0.1517,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 up=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+groot dtilt along=0,-0.3144,-0.6287,-0.2724,0.3795,1.0269,1.7352,2.5334,3.4448,5.1485,6.7371,7.1509,7.21,7.21,7.21,7.21,7.21,7.21,7.21,7.1372,6.8866,6.4939,6.0442,5.5631,5.0764,4.5918,4.1073,3.6341,3.1836,2.7558,2.3456,1.9566,1.5925,1.243,0.91,0.6148,0.379,0.2078,0.09,0.0219,0,0,0,0,0,0,0,0,0 up=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+groot fsmash along=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,3.2279,7.0783,9.7007,10.0582,9.3426,6.9369,7.9219,8.2299,8.2307,8.1781,8.0235,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.7888,7.6825,7.5106,7.2838,7.0181,6.7263,6.4212,6.1154,5.8217,5.5529,5.3216,5.1406,5.0227,4.9806,4.9844,4.9951,5.0115,5.0326,5.057,5.0837,5.1116,5.1395,5.1662,5.1907,5.2117,5.2281,5.2388,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426 up=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+groot fsmash_hi along=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,3.2279,7.0783,9.7007,10.0582,9.3426,6.9369,7.9219,8.2299,8.2307,8.1781,8.0235,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.7888,7.6825,7.5106,7.2838,7.0181,6.7263,6.4212,6.1154,5.8217,5.5529,5.3216,5.1406,5.0227,4.9806,4.9844,4.9951,5.0115,5.0326,5.057,5.0837,5.1116,5.1395,5.1662,5.1907,5.2117,5.2281,5.2388,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426 up=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+groot fsmash_lw along=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,3.2279,7.0783,9.7007,10.0582,9.3426,6.9369,7.9219,8.2299,8.2307,8.1781,8.0235,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.8252,7.7888,7.6825,7.5106,7.2838,7.0181,6.7263,6.4212,6.1154,5.8217,5.5529,5.3216,5.1406,5.0227,4.9806,4.9844,4.9951,5.0115,5.0326,5.057,5.0837,5.1116,5.1395,5.1662,5.1907,5.2117,5.2281,5.2388,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426,5.2426 up=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+groot dsmash along=1.4356,3.6915,4.1564,4.1356,4.1275,4.1208,4.12,4.12,4.12,4.12,4.12,4.12,4.12,4.12,4.12,4.1377,6.18,8.24,7.9829,7.089,5.7893,4.4038,2.7175,1.4168,0.0887,-1.1177,-2.0534,-2.575,-2.575,-2.575,-2.5728,-2.5239,-2.3934,-2.1463,-1.6944,-1.1749,-0.6682,-0.252,0.0006,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.001,0,0,0,0,0,0,0,0,0,0,0 up=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+# captain: how its ground attacks move it (milestone 3), SSBU Reversing Agent .lab/partner/hurtfiles/gm_attack.py.
+# gmotion: 1 where the move's motion moves the fighter (motion_list.bin's move flag): its root motion replaces the speed.
+# gcheck: the rule's worst error over the move's items in the ground capture pass (kit/runs/kg), in units.
+# gstart: frames of the up and down smash's start from standing (ATTACK_HI4_START, ATTACK_LW4_START), sliding at 2x the brake.
+gmotion jab=0 dash_attack=1 ftilt=1 ftilt_hi=1 ftilt_lw=1 utilt=1 dtilt=1 fsmash=1 fsmash_hi=1 fsmash_lw=1 usmash=0 dsmash=1
+gcheck jab=0.000 ftilt=0.710 utilt=1.021 dtilt=0.000 fsmash=0.000 usmash=0.000 dsmash=0.000 dash_attack=0.000
+gstart usmash=8 dsmash=11

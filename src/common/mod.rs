@@ -10,13 +10,21 @@ use crate::common::offsets::OFFSET_GET_BATTLE_OBJECT_FROM_ID;
 use crate::training::character_specific::ptrainer;
 use training_mod_sync::*;
 
+pub mod build_stamp;
 pub mod button_config;
 pub mod consts;
 pub mod dev_config;
 pub mod dialog;
 pub mod events;
+pub mod http_fetch;
+pub mod kits_bundle;
+pub mod coexist;
+mod coexist_sites;
+pub mod hook_stub;
 pub mod input;
+pub mod io_worker;
 pub mod menu;
+pub mod nav;
 pub mod offsets;
 pub mod raygun_printer;
 pub mod release;
@@ -56,8 +64,20 @@ pub fn is_training_mode_raw() -> bool {
     IS_TRAINING_CACHED.load(core::sync::atomic::Ordering::Relaxed)
 }
 
+/// The game's own answer now, uncached: whether the current battle setting is Training (its mode byte, at
+/// 0x71052c5180+0x30 on 13.0.5). Unlike the cache, this is right outside a match too: on a character select and while a
+/// match is being set up (TAIGA-1-US-47).
+pub fn is_training_mode_now() -> bool {
+    unsafe { is_training_mode_ffi() }
+}
+
+/// Forget the cached "in Training" (TAIGA-1-US-47: on the main menu, until a match refreshes it).
+pub fn forget_training_mode() {
+    IS_TRAINING_CACHED.store(false, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// Refresh the cached training mode flag from the game's FFI function.
-/// Must be called once per frame from a hook that fires reliably (e.g. handle_get_command_flag_cat).
+/// Must be called once per frame from a hook that fires reliably (e.g. dtm_handle_get_command_flag_cat).
 pub fn refresh_is_training_mode() {
     let val = unsafe { is_training_mode_ffi() };
     IS_TRAINING_CACHED.store(val, core::sync::atomic::Ordering::Relaxed);
@@ -167,8 +187,10 @@ fn is_operation_cpu_inner(module_accessor: &mut app::BattleObjectModuleAccessor)
 
         // Doubles: entries set as human at CSS should never receive
         // modpack AI (mash, DI, etc.) even if the game thinks they're CPU.
+        // The same goes for a CPU the practice partner is playing.
         if is_training_mode()
-            && crate::training::doubles::is_human_entry(entry_id_int)
+            && (crate::training::doubles::is_human_entry(entry_id_int)
+                || crate::training::partner::controls(entry_id_int))
         {
             return false;
         }

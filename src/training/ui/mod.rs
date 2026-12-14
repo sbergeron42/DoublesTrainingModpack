@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use byte_unit::MEBIBYTE;
 use sarc::SarcFile;
 use skyline::nn::ui2d::*;
-use smash::ui2d::SmashPane;
+use crate::training::ui::pane_guard::SmashPane;
 use crate::common::text_box::SmashTextBox;
 use training_mod_consts::{OnOff, MENU};
 
@@ -17,10 +17,11 @@ use crate::training::frame_counter;
 use training_mod_sync::*;
 
 mod damage;
-mod display;
+pub(crate) mod display;
 pub mod menu;
 pub mod notifications;
 pub mod pane_cache;
+pub mod pane_guard;
 
 pub unsafe fn set_icon_text(pane: &mut TextBox, icons: &[u16]) {
     pane.set_text_string("");
@@ -57,17 +58,41 @@ pub fn fade_out(pane: &mut Pane, current_frame: u32, total_frames: u32) {
 }
 
 #[skyline::hook(offset = *OFFSET_DRAW)]
-pub unsafe fn handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u64) {
+pub unsafe fn dtm_handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u64) {
     // Borrowed, not copied: this runs for every layout every frame.
     let layout_name = core::ffi::CStr::from_ptr((*layout).layout_name as *const _)
         .to_str()
         .unwrap_or("");
     let root_pane = &mut *(*layout).root_pane;
+    crate::common::nav::on_draw(layout_name, root_pane as *const Pane);
+    if crate::arena_probe::arena_active() { super::arena::observe_layout(layout_name); }
+    if crate::arena_probe::online() || super::arena_panel::active() { super::arena_panel::draw(root_pane, layout_name); }
+    if layout_name == "info_melee" && crate::arena_probe::arena_active() { super::arena_ui::draw(root_pane); }
+    // Arena practice starts with no 3, 2, 1 (TAIGA-1-US-169): the start layout's number panes, hidden as it draws.
+    if crate::arena_probe::arena_active() && super::arena_ui::is_countdown_layout(layout_name) {
+        super::arena_ui::hide_countdown(root_pane, layout_name);
+    }
+    if crate::arena_probe::arena_active() {
+        super::arena_ui::hide_stage_screen_start(root_pane, layout_name);
+    }
+    if layout_name == "main_menu" {
+        // Out of Training: drop what its character select left set (TAIGA-1-US-47).
+        crate::training::doubles::on_main_menu();
+    }
+    if let Some(his) = crate::common::coexist::draw_other() {
+        // jugeeya's plugin is installed and this isn't Team Training (TAIGA-1-US-30): keep only the Team/Solo toggle on
+        // the character select, and give the frame to his draw hook (it runs the game's own draw after his).
+        crate::training::doubles::css_btn_rule_draw(root_pane, layout_name);
+        let his: extern "C" fn(*mut Layout, u64, u64) = core::mem::transmute(his);
+        his(layout, draw_info, cmd_buffer);
+        crate::common::coexist::draw_returned();
+        return;
+    }
     pane_cache::set_active(is_training_mode() && is_ready_go());
 
-    // Set HUD to invisible if HUD is toggled off (team mode only)
-    if crate::training::doubles::is_team_mode()
-        && is_training_mode()
+    // Set HUD to invisible if HUD is toggled off (team mode only, and Arena practice: TAIGA-1-US-181)
+    if ((crate::training::doubles::is_team_mode() && is_training_mode())
+        || crate::training::arena_menu::display_on())
         && is_ready_go()
         && [
             "info_playercursor",
@@ -102,17 +127,24 @@ pub unsafe fn handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u64) 
     crate::training::doubles::css_layout_name_logger(layout_name);
     // One-shot: dump the separate `chara_select` layout pane tree.
     crate::training::doubles::css_dump_chara_select_layout(root_pane, layout_name);
+    // DTM-2 diagnostic: every character select layout's panes, in any mode (Smash mode too), once per layout.
+    #[cfg(feature = "dtm2_pane_dump")]
+    crate::training::doubles::css_pane_state_dump(root_pane, layout_name);
     // One-shot: dump loupe/radar pane trees for off-screen indicator team color research.
     #[cfg(feature = "doubles_ui_diagnostics")]
     crate::training::doubles::loupe_radar_diagnostic_dump(root_pane, layout_name);
 
     if layout_name == "info_training" {
         frame_counter::tick_real();
-        crate::training::doubles::cpu_behavior_menu_draw(root_pane, !training_menu_closed(root_pane));
-        if crate::training::doubles::is_team_mode() {
+        if crate::arena_probe::arena_active() {
+            // Arena practice draws its own native Training menu (arena_native_menu) and HUD.
+            super::arena_ui::draw_native(root_pane);
+        } else if crate::training::doubles::is_team_mode() {
+            crate::training::doubles::cpu_behavior_menu_draw(root_pane, !training_menu_closed(root_pane));
             display::draw(root_pane);
             menu::draw(root_pane);
         } else {
+            crate::training::doubles::cpu_behavior_menu_draw(root_pane, !training_menu_closed(root_pane));
             // Solo mode: actively hide modpack UI panes so they don't show
             // stale/glitched content from a previous team mode session.
             if let Some(menu_pane) = pane_cache::find(root_pane, "TrModMenu") {
@@ -131,6 +163,7 @@ pub unsafe fn handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u64) 
         }
     }
 
+    if layout_name == "info_training" {super::arena_native_menu::draw_training();}
     original!()(layout, draw_info, cmd_buffer);
 }
 
@@ -181,7 +214,8 @@ unsafe fn training_menu_closed(root: *const Pane) -> bool {
 
 #[skyline::hook(offset = *OFFSET_LAYOUT_ANIMATE)]
 pub unsafe fn handle_layout_animate(layout: *mut Layout, step: f32) {
-    if !is_training_mode_raw() {
+    crate::common::coexist::ensure_routed();
+    if !is_training_mode_raw() || crate::common::coexist::steps_aside() {
         return original!()(layout, step);
     }
     let name = core::ffi::CStr::from_ptr((*layout).layout_name as *const _).to_bytes();
@@ -251,8 +285,11 @@ static mut LAYOUT_ARC: &mut [u8; LAYOUT_ARC_SIZE] = &mut [0u8; LAYOUT_ARC_SIZE];
 /// label_material.set_black_res_color(LABEL_BLACK_SELECTED_COLOR);
 /// ```
 #[skyline::hook(offset = *OFFSET_LAYOUT_ARC_MALLOC, inline)]
-unsafe fn handle_layout_arc_malloc(ctx: &mut skyline::hooks::InlineCtx) {
-    if !is_training_mode() {
+unsafe fn dtm_handle_layout_arc_malloc(ctx: &mut skyline::hooks::InlineCtx) {
+    if super::arena_ui::inject(ctx) {
+        return;
+    }
+    if !is_training_mode() && !crate::arena_probe::arena_active() {
         return;
     }
 
@@ -307,6 +344,8 @@ unsafe fn handle_layout_arc_malloc(ctx: &mut skyline::hooks::InlineCtx) {
 }
 
 pub trait PaneExt {
+    /// Caller tracked so `pane_guard` can name the line that asked.
+    #[track_caller]
     unsafe fn find_pane_by_name_recursive_expect(&self, name: &str) -> &mut Pane;
 }
 
@@ -318,5 +357,9 @@ impl PaneExt for Pane {
 }
 
 pub fn init() {
-    skyline::install_hooks!(handle_draw, handle_layout_animate, handle_layout_arc_malloc);
+    crate::logging::info!("dtm_handle_draw at {:#x}", dtm_handle_draw as usize);
+    if crate::common::coexist::is_active() {
+        crate::common::coexist::note(&format!("our dtm_handle_draw at {:#x}", dtm_handle_draw as usize));
+    }
+    skyline::install_hooks!(dtm_handle_draw, handle_layout_animate, dtm_handle_layout_arc_malloc);
 }

@@ -101,17 +101,16 @@ pub fn buffer_action(action: Action) {
     }
 
     unsafe {
+        let entry = ei as i32;
         if current_profile_with(|p| p.playback_mash) == OnOff::ON
-            && input_record::is_playback()
-            && !input_record::is_recording()
-            && !input_record::is_standby()
+            && input_record::is_playback_for(entry)
+            && !input_record::is_recording_for(entry)
+            && !input_record::is_standby_for(entry)
             && !is_playback_queued()
             && !action.is_playback()
         {
-            if input_record::is_playback() {
-                input_record::stop_playback();
-                return;
-            }
+            input_record::stop_playback_for(entry);
+            return;
         }
     }
 

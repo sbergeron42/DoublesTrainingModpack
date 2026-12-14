@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 
 use skyline::nn::ui2d::*;
-use smash::ui2d::SmashPane;
+use crate::training::ui::pane_guard::SmashPane;
 use crate::common::text_box::SmashTextBox;
 use training_mod_tui::{
     App, AppPage, ConfirmationState, SliderState, NX_SUBMENU_COLUMNS, NX_SUBMENU_ROWS,
 };
 
 use crate::common::menu::{
-    MENU_CLOSE_FRAME_COUNTER, MENU_CLOSE_WAIT_FRAMES, MENU_RECEIVED_INPUT, P1_CONTROLLER_STYLE,
+    MENU_CLOSE_FRAME_COUNTER, MENU_CLOSE_WAIT_FRAMES, MENU_CONTROLLER_STYLE, MENU_RECEIVED_INPUT,
     QUICK_MENU_ACTIVE, QUICK_MENU_APP,
 };
 use crate::input::*;
@@ -204,6 +204,12 @@ unsafe fn draw_title(app: &App, root_pane: &Pane) {
             format!("Profile {}", app.edit_profile() + 1)
         };
         format!("P{} \u{b7} {}", app.edit_cpu + 2, profile)
+    } else if let Some(group) = app.group_title() {
+        // A group's page: its name (the tab's name shows in the tab bar; both together overrun the title box)
+        group.to_string()
+    } else if crate::common::release::RELEASE_TAG.is_none() {
+        // A test or playtest build: its commit, so a tester can tell which build is installed (TAIGA-1-US-29)
+        format!("Menu \u{b7} {}", crate::common::build_stamp::short())
     } else {
         "Modpack Menu".to_string()
     };
@@ -266,7 +272,20 @@ unsafe fn render_profile_header_page(app: &mut App, root_pane: &Pane) {
 unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) {
     let root_tabs_clone = app.tabs.clone();
     let profile_tabs_clone = app.profile_tabs.clone();
+    let app_checkboxes = app.checkboxes.clone();
+    // The Partner tab's buttons and its pages' (TAIGA-1-US-50): "Drill: Return", greyed where it does nothing now.
+    let shown: Vec<(&str, (String, bool))> = {
+        let tab = app.selected_tab().clone();
+        tab.submenus.iter().filter_map(|s| app.button_text(s).map(|t| (s.id, t))).collect()
+    };
     let tab = app.selected_tab();
+    // The Return Moves page's hits, Hit 1 to Hit 5: the move each is set to (TAIGA-1-US-24), and whether its Jump and Fast Fall
+    // have nothing to do (TAIGA-1-US-39). Empty on other pages.
+    let hit_moves: Vec<&str> = training_mod_tui::RETURN_STEP_ROWS
+        .iter()
+        .filter_map(|id| tab.submenus.iter().find(|s| s.id == *id))
+        .map(|s| s.toggles.iter().find(|t| t.value != 0).map_or("None", |t| t.title))
+        .collect();
     for row in 0..NX_SUBMENU_ROWS {
         let menu_button_row = root_pane
             .find_pane_by_name_recursive_expect(format!("TrModMenuButtonRow{row}").as_str());
@@ -287,8 +306,27 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
                     && row == tab.submenus.state.selected_row().unwrap()
                     && col == tab.submenus.state.selected_col().unwrap();
 
-                // Set Pane Visibility
-                title_text.set_text_string(submenu.title);
+                // Set Pane Visibility. A hit of the Return Moves page shows its move (TAIGA-1-US-24): "Hit 2: Back Air"; its Jump
+                // and Fast Fall show theirs (TAIGA-1-US-39): "Jump: Short Hop", dimmed where the hit's move has no jump.
+                let mut unused = false;
+                match (training_mod_tui::return_step_of(submenu.id), training_mod_tui::hit_movement_of(submenu.id)) {
+                    (Some(_), _) => {
+                        let on = submenu.toggles.iter().find(|t| t.value != 0).map_or("None", |t| t.title);
+                        title_text.set_text_string(&format!("{}: {}", submenu.title, on));
+                    }
+                    (None, Some(hit)) => {
+                        let on = submenu.toggles.iter().find(|t| t.value != 0).map_or("Auto", |t| t.title);
+                        title_text.set_text_string(&format!("{}: {}", submenu.title, on));
+                        unused = hit_moves.get(hit as usize - 1).map_or(false, |m| training_mod_tui::move_has_no_jump(m));
+                    }
+                    (None, None) => match shown.iter().find(|(id, _)| *id == submenu.id) {
+                        Some((_, (text, greyed))) => {
+                            title_text.set_text_string(text);
+                            unused = *greyed;
+                        }
+                        None => title_text.set_text_string(submenu.title),
+                    },
+                }
 
                 // In the actual 'layout.arc' file, every icon image is stacked
                 // into a single container pane, with each image directly on top of another.
@@ -304,8 +342,10 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
                     }
                 }
 
-                // Hide icon panes for removed features still in layout.arc
-                for removed_id in ["input_display", "input_display_status"] {
+                // Hide icon panes for removed features still in layout.arc, and for the rows Arena practice takes out of
+                // the menu (TAIGA-1-US-181): they aren't in the tabs above, so an earlier offline draw could leave theirs on.
+                let arena_hidden = crate::training::arena_menu::hidden_ids();
+                for removed_id in ["input_display", "input_display_status"].iter().copied().chain(arena_hidden.iter().copied()) {
                     if let Some(p) = menu_button.find_pane_by_name_recursive(removed_id) {
                         p.set_visible(false);
                     }
@@ -344,18 +384,37 @@ unsafe fn render_submenu_page(app: &mut App, root_pane: &Pane, highlight: bool) 
                     title_text.text_outline_enable(false);
                     title_text.set_color(178, 199, 211, 255);
                 }
+                if unused {
+                    // Greyed: the hit is None or its move is from the ground (TAIGA-1-US-39). Still opens, as any button does.
+                    title_text.set_color(58, 66, 72, 255);
+                }
                 menu_button.set_visible(true);
+                // A checkbox setting (Grab on Reset) shows its box, ticked when on, as a toggle page's buttons do
+                let checkbox = app_checkboxes.contains(&submenu.id);
+                if checkbox {
+                    menu_button
+                        .find_pane_by_name_recursive_expect("check")
+                        .set_visible(true);
+                }
                 menu_button
                     .find_pane_by_name_recursive_expect("Icon")
-                    .set_visible(true);
+                    .set_visible(!checkbox || App::checkbox_on(submenu));
             }
         }
     }
 }
 
 unsafe fn render_toggle_page(app: &mut App, root_pane: &Pane, highlight: bool) {
+    let runtime = app.runtime_submenus.clone();
     let root_tabs_clone = app.tabs.clone();
     let profile_tabs_clone = app.profile_tabs.clone();
+    // Choices with more to say or nothing to do now (TAIGA-1-US-50): the Partner slots with who is there, Jab without Strings.
+    let (setting, titles): (&str, Vec<&str>) = {
+        let s = app.selected_submenu();
+        (s.id, s.toggles.iter().map(|t| t.title).collect())
+    };
+    let extra: Vec<(Option<String>, bool)> =
+        titles.iter().map(|t| (app.toggle_label(setting, t), app.toggle_unused(setting, t))).collect();
     let submenu = app.selected_submenu();
     if highlight {
         // The setting's help, also after the profile header or a reset prompt changed the footer
@@ -366,7 +425,7 @@ unsafe fn render_toggle_page(app: &mut App, root_pane: &Pane, highlight: bool) {
     }
     // If the options can only be toggled on or off, then use the check icon
     // instead of the number icons
-    let use_check_icon = submenu.toggles.get(0, 0).unwrap().max == 1;
+    let use_check_icon = submenu.toggles.get(0, 0).map_or(true, |t| t.max == 1);
     for row in 0..NX_SUBMENU_ROWS {
         let menu_button_row = root_pane
             .find_pane_by_name_recursive_expect(format!("TrModMenuButtonRow{row}").as_str());
@@ -411,7 +470,21 @@ unsafe fn render_toggle_page(app: &mut App, root_pane: &Pane, highlight: bool) {
                     }
                 }
 
-                title_text.set_text_string(toggle.title);
+                let label = runtime.get(submenu.id).and_then(|d| d.labels.get(row * NX_SUBMENU_COLUMNS + col));
+                // A move's chosen hits beside it, in any hit's list of the Return Moves page (that hit's choices: `App::hit_step`).
+                let summary = if training_mod_tui::return_step_of(submenu.id).is_some() {
+                    training_mod_tui::return_hit_id(toggle.title)
+                        .and_then(|id| runtime.get(id))
+                        .filter(|d| !d.disabled && d.summary != "Auto")
+                        .map(|d| format!("{}: {}", toggle.title, d.summary))
+                } else { None };
+                let (own_label, greyed) = extra.get(row * NX_SUBMENU_COLUMNS + col).cloned().unwrap_or((None, false));
+                title_text.set_text_string(
+                    summary.as_deref().or(own_label.as_deref()).or_else(|| label.map(String::as_str)).unwrap_or(toggle.title),
+                );
+                if greyed {
+                    title_text.set_color(58, 66, 72, 255);
+                }
 
                 if use_check_icon {
                     menu_button
@@ -560,7 +633,9 @@ unsafe fn render_confirmation_page(app: &mut App, root_pane: &Pane) {
     let show_cols = [1, 2]; // Columns in the middle of the page
     let no_col = show_cols[0]; // Left
     let yes_col = show_cols[1]; // Right
+    let runtime = app.active_hit_child.is_some();
     let help_text = match app.confirmation_return_page {
+        AppPage::TOGGLE if runtime => "Reset this move to Auto?",
         AppPage::TOGGLE | AppPage::SLIDER => {
             "Are you sure you want to reset the current setting to the defaults?"
         }
@@ -699,7 +774,7 @@ pub unsafe fn draw(root_pane: &Pane) {
     draw_title(&app, root_pane);
     let tab_titles = app.tab_titles();
 
-    let is_gcc = read(&P1_CONTROLLER_STYLE) == ControllerStyle::GCController;
+    let is_gcc = read(&MENU_CONTROLLER_STYLE) == ControllerStyle::GCController;
     let button_mapping = if is_gcc {
         &(*GCC_BUTTON_MAPPING)
     } else {
@@ -772,14 +847,21 @@ pub unsafe fn draw(root_pane: &Pane) {
     // confirming a reset), Reset, and Clear Toggle in a weighted toggle menu
     let mut items: Vec<KeyHelp> = Vec::new();
     let mut hidden: Vec<&'static str> = Vec::new();
-    if app.editing_profile_idx.is_none() {
+    if app.is_return_move_page() {
+        items.push(KeyHelp {
+            name: "SaveDefaults",
+            glyphs: vec![*save_defaults_key.unwrap()],
+            title: "Choose Hits",
+            short: "Hits",
+        });
+    } else if app.editing_profile_idx.is_none() && app.active_hit_child.is_none() {
         items.push(KeyHelp {
             name: "SaveDefaults",
             glyphs: vec![*save_defaults_key.unwrap()],
             title: "Save Defaults",
             short: "Save",
         });
-    } else if app.active_cpu_count() > 1 && app.page != AppPage::CONFIRMATION {
+    } else if app.editing_profile_idx.is_some() && app.active_cpu_count() > 1 && app.page != AppPage::CONFIRMATION {
         items.push(KeyHelp {
             name: "SaveDefaults",
             glyphs: switch_cpu_glyphs,

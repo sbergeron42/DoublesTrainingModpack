@@ -11,7 +11,7 @@ use crate::try_get_module_accessor;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use training_mod_consts::{current_profile_with, FighterId, OnOff, MENU};
+use training_mod_consts::{current_profile_with, get_cpu_profile, FighterId, OnOff, MENU};
 use training_mod_sync::*;
 
 static PLAYER_WAS_ACTIONABLE: AtomicBool = AtomicBool::new(false);
@@ -66,6 +66,64 @@ fn update_frame_advantage(frame_advantage: i32) {
                 },
             },
         );
+    }
+}
+
+/// Arena practice (TAIGA-1-US-181): offline's rule (player against CPU) for this console's player against each of the
+/// two CPUs, each pair with its own state and counters. Called once per simulation frame. It only reads the game and
+/// shows a notification on this console.
+static ARENA_PLAYER_WAS: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+static ARENA_CPU_WAS: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+static ARENA_COUNTING: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+static ARENA_COUNTERS: LazyLock<[usize; 4]> =
+    LazyLock::new(|| core::array::from_fn(|_| frame_counter::register_counter(frame_counter::FrameCounterType::InGame)));
+
+pub unsafe fn arena_once_per_frame(local: i32) {
+    if read_with(&MENU, |m| m.frame_advantage) != OnOff::ON {
+        return;
+    }
+    let player_id = match local {
+        0 => FighterId::Player,
+        1 => FighterId::CPU,
+        _ => return,
+    };
+    let Some(player) = try_get_module_accessor(player_id).filter(|p| !p.is_null()) else {
+        return;
+    };
+    for c in 0..2usize {
+        let cpu_id = if c == 0 { FighterId::CPU2 } else { FighterId::CPU3 };
+        if get_cpu_profile(2 + c as i32).mash_state != Action::empty() {
+            continue;
+        }
+        let Some(cpu) = try_get_module_accessor(cpu_id).filter(|p| !p.is_null()) else {
+            continue;
+        };
+        let (player_counter, cpu_counter) = (ARENA_COUNTERS[2 * c], ARENA_COUNTERS[2 * c + 1]);
+        let player_is_actionable = is_actionable(player);
+        let cpu_is_actionable = is_actionable(cpu);
+        if !ARENA_CPU_WAS[c].swap(cpu_is_actionable, Ordering::Relaxed) && cpu_is_actionable {
+            frame_counter::stop_counting(cpu_counter);
+        }
+        if !ARENA_PLAYER_WAS[c].swap(player_is_actionable, Ordering::Relaxed) && player_is_actionable {
+            frame_counter::stop_counting(player_counter);
+        }
+        if !player_is_actionable && !cpu_is_actionable {
+            if AttackModule::is_infliction(player, *COLLISION_KIND_MASK_HIT | *COLLISION_KIND_MASK_SHIELD)
+                || StatusModule::status_kind(player) == *FIGHTER_STATUS_KIND_THROW
+            {
+                for i in [player_counter, cpu_counter] {
+                    frame_counter::reset_frame_count(i);
+                    frame_counter::start_counting(i);
+                }
+                ARENA_COUNTING[c].store(true, Ordering::Relaxed);
+            }
+        } else if player_is_actionable && cpu_is_actionable && ARENA_COUNTING[c].swap(false, Ordering::Relaxed) {
+            update_frame_advantage(
+                frame_counter::get_frame_count(cpu_counter) as i32 - frame_counter::get_frame_count(player_counter) as i32,
+            );
+            frame_counter::reset_frame_count(player_counter);
+            frame_counter::reset_frame_count(cpu_counter);
+        }
     }
 }
 

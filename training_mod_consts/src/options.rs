@@ -39,6 +39,7 @@ macro_rules! impl_submenutrait {
                             .map(|title| Toggle { title, value, max })
                             .collect();
                         SubMenu {
+                            hidden_tail: 0,
                             title: title,
                             id: id,
                             help_text: help_text,
@@ -59,6 +60,7 @@ macro_rules! impl_submenutrait {
                             .map(|title| Toggle { title, value, max })
                             .collect();
                         SubMenu {
+                            hidden_tail: 0,
                             title: title,
                             id: id,
                             help_text: help_text,
@@ -78,6 +80,7 @@ macro_rules! impl_submenutrait {
                             ..StatefulSlider::new()
                         };
                         SubMenu {
+                            hidden_tail: 0,
                             title: title,
                             id: id,
                             help_text: help_text,
@@ -769,6 +772,331 @@ impl ThrowOption {
     }
 }
 
+// The Partner row. Auto since TAIGA-1-US-50 (2026-11-28): the one CPU on your team, the new default. A row of 5, saved as
+// partner_slot (training_mod_tui::migrate_partner_rows converts the old `partner` row of 4).
+byteflags! {
+    pub struct PartnerFighter {
+        pub OFF = "Off",
+        pub AUTO = "Auto",
+        pub P2 = "P2",
+        pub P3 = "P3",
+        pub P4 = "P4",
+    }
+}
+
+impl_submenutrait!(PartnerFighter);
+
+impl PartnerFighter {
+    /// The entry a named slot plays (P2 is entry 1). None for Off and Auto (Auto is resolved in the match: `feeder`).
+    pub fn into_entry(self) -> Option<i32> {
+        match self {
+            PartnerFighter::P2 => Some(1),
+            PartnerFighter::P3 => Some(2),
+            PartnerFighter::P4 => Some(3),
+            _ => None,
+        }
+    }
+}
+
+// The Drill row (TAIGA-1-US-50): what the partner does each rep. It replaces the Return row (On/Off) and Grab on Reset's tick:
+// Feed is the reset grab, pummels and throw to you. Both off was Partner Off. Saved as partner_drill.
+byteflags! {
+    pub struct PartnerDrill {
+        pub RETURN = "Return",
+        pub FEED_THEN_RETURN = "Feed, then Return",
+        pub FEED_ONLY = "Feed Only",
+    }
+}
+
+impl_submenutrait!(PartnerDrill);
+
+impl PartnerDrill {
+    /// Each rep starts with the partner's grab and throw (Grab on Reset before TAIGA-1-US-50).
+    pub fn feeds(self) -> bool {
+        self == PartnerDrill::FEED_THEN_RETURN || self == PartnerDrill::FEED_ONLY
+    }
+    /// The partner returns what you hit (Return On before TAIGA-1-US-50).
+    pub fn returns(self) -> bool {
+        self != PartnerDrill::FEED_ONLY
+    }
+}
+
+// Line Up (Grab & Throw, TAIGA-1-US-50): Positioning's Throw Side, for the feed only. Saved as partner_line_up.
+byteflags! {
+    pub struct PartnerLineUp {
+        pub AS_SAVED = "As Saved",
+        pub TOWARD_YOU = "Throw Toward You",
+    }
+}
+
+impl_submenutrait!(PartnerLineUp);
+
+// Start Position (Reps, TAIGA-1-US-50): Positioning's Free Random. Saved as partner_start_position.
+byteflags! {
+    pub struct PartnerStartPosition {
+        pub AS_SAVED = "As Saved",
+        pub RANDOM = "Random",
+    }
+}
+
+impl_submenutrait!(PartnerStartPosition);
+
+// The Reaction page's presets (TAIGA-1-US-50): one choice sets Reacts To and After. Custom: those rows as set. Saved as
+// partner_reaction_preset; the menu sets it back to Custom when either row is changed by hand.
+byteflags! {
+    pub struct ReactionPreset {
+        pub CUSTOM = "Custom",
+        pub INSTANT = "Instant",
+        pub HUMAN = "Human",
+        pub SLOW = "Slow",
+    }
+}
+
+impl_submenutrait!(ReactionPreset);
+
+byteflags! {
+    pub struct PartnerThrow {
+        pub FORWARD = "Forward",
+        pub BACK = "Back",
+        pub UP = "Up",
+        pub DOWN = "Down",
+        pub SMART = "Smart",
+    }
+}
+
+impl_submenutrait!(PartnerThrow);
+
+byteflags! {
+    pub struct PartnerPummels {
+        pub ZERO = "0",
+        pub ONE = "1",
+        pub TWO = "2",
+        pub THREE = "3",
+    }
+}
+
+impl_submenutrait!(PartnerPummels);
+
+impl PartnerPummels {
+    pub fn into_count(self) -> u32 {
+        match self {
+            PartnerPummels::ONE => 1,
+            PartnerPummels::TWO => 2,
+            PartnerPummels::THREE => 3,
+            _ => 0,
+        }
+    }
+}
+
+// Where each rep starts: no longer a menu row since TAIGA-1-US-50 (Line Up and Start Position), the feeder's own reading of them.
+byteflags! {
+    pub struct PartnerPositioning {
+        pub SAVED = "Saved",
+        pub THROW_SIDE = "Throw Side",
+        pub FREE_RANDOM = "Free Random",
+    }
+}
+
+impl_submenutrait!(PartnerPositioning);
+
+byteflags! {
+    pub struct TargetEscape {
+        pub NEVER = "Never",
+        pub USE_PROFILE = "Use Profile",
+    }
+}
+
+impl_submenutrait!(TargetEscape);
+
+byteflags! {
+    pub struct PartnerTakeover {
+        // Shown as Reps > Style since TAIGA-1-US-50 (by purpose): Whole Drill is Save State, At The Hit is Live.
+        pub WHOLE_DRILL = "Save State",
+        pub AT_THE_HIT = "Live",
+    }
+}
+
+impl_submenutrait!(PartnerTakeover);
+
+byteflags! {
+    pub struct PartnerStimulus {
+        pub MOVE_START = "Move Start",
+        pub FIRST_HITBOX = "First Hitbox",
+        pub CONTACT = "Contact",
+    }
+}
+
+impl_submenutrait!(PartnerStimulus);
+
+byteflags! {
+    pub struct PartnerJump {
+        pub AUTO = "Auto",
+        pub FULL_HOP = "Full Hop",
+        pub SHORT_HOP = "Short Hop",
+        pub DOUBLE_JUMP = "Double Jump",
+    }
+}
+
+impl_submenutrait!(PartnerJump);
+
+// Auto / Yes / No since 2026-11-21 (the user: "a fast fall toggle of something like (Use fast fall when available Y/N/Auto)"),
+// under a new key (`partner_ff_use`): the old two-option row's saved list would not load at three.
+byteflags! {
+    pub struct PartnerFastFall {
+        pub AUTO = "Auto",
+        pub YES = "Yes",
+        pub NO = "No",
+    }
+}
+
+impl_submenutrait!(PartnerFastFall);
+
+// Follow-through (2026-11-22, the user: "a follow-through toggle (e.g. if there's a followup where you press A to get another
+// different hit like Sora Nair1 into Nair2, or falcon gentleman)"): whether the partner presses again in a move's follow-up window
+// (SSBU Reversing Agent docs/PARTNER_FOLLOW_THROUGH.md).
+byteflags! {
+    pub struct PartnerFollowThrough {
+        pub OFF = "Off",
+        pub ON = "On",
+    }
+}
+
+impl_submenutrait!(PartnerFollowThrough);
+
+byteflags! {
+    pub struct PartnerMove {
+        pub AUTO = "Auto",
+        pub FORWARD_AIR = "Forward Air",
+        pub BACK_AIR = "Back Air",
+        // Fair Sweet Spot and Bair Sweet Spot (after Back Air) and Dair Meteor (after Down Air) were here until TAIGA-1-US-45
+        // (2026-11-28): the sweet spot or meteor is a hit chosen on the aerial's page (X), Zelda's too. A row of 23, saved as
+        // partner_hit_1_attack (training_mod_tui::migrate_return_move_row converts the row of 26).
+        pub NEUTRAL_AIR = "Neutral Air",
+        pub UP_AIR = "Up Air",
+        pub DOWN_AIR = "Down Air",
+        // Din's Fire, Phantom Slash, Farore's Wind and Nayru's Love were here until TAIGA-1-US-41 (2026-11-28): Zelda's are her
+        // Side, Down, Up and Neutral Special now, as every fighter's (`returns.rs` `forced_special`). A row of 26 then, saved as
+        // partner_return_move_menu.
+        pub JAB = "Jab",
+        pub DASH_ATTACK = "Dash Attack",
+        pub FORWARD_TILT = "Forward Tilt",
+        pub UP_TILT = "Up Tilt",
+        pub DOWN_TILT = "Down Tilt",
+        pub FORWARD_SMASH = "Forward Smash",
+        pub UP_SMASH = "Up Smash",
+        pub DOWN_SMASH = "Down Smash",
+        // The angled forward tilts and smashes (2026-11-22), last so the rest keep their places.
+        pub FTILT_UP = "Forward Tilt Up",
+        pub FTILT_DOWN = "Forward Tilt Down",
+        pub FSMASH_UP = "Forward Smash Up",
+        pub FSMASH_DOWN = "Forward Smash Down",
+        // Grab returns (2026-11-22): the partner grabs the target as it lands and throws it toward you. One entry since
+        // TAIGA-1-US-9 (2026-11-25): which way the partner faces is chosen (`PartnerGrabFacing`, X on Grab), and the planner picks
+        // the standing, dash or pivot grab that has it. Dash Grab and Pivot Grab were the two after it (a row of 28).
+        pub GRAB = "Grab",
+        // Plain hitbox specials from the ground (TAIGA-1-US-6, 2026-11-25), for any fighter whose special is plain. Merged after the
+        // one Grab in Playtest Build 2 (TAIGA-1-US-13). With Zelda as the partner, hers (TAIGA-1-US-41).
+        pub NEUTRAL_SPECIAL = "Neutral Special",
+        pub SIDE_SPECIAL = "Side Special",
+        pub UP_SPECIAL = "Up Special",
+        pub DOWN_SPECIAL = "Down Special",
+    }
+}
+
+impl_submenutrait!(PartnerMove);
+
+// Return hit sequences (TAIGA-1-US-24, story #29): Hit 2 to Hit 5 of the Return Moves page. None, then every Return Move entry in
+// the same order (Hit 1 is the Return Move row itself, `partner_return_move_menu`). None ends the sequence there. Saved as
+// partner_hit_N_attack since TAIGA-1-US-45 dropped the Sweet Spot and Meteor entries (partner_hit_N_move before, a row
+// of 27; partner_hit_N before TAIGA-1-US-41, a row of 31).
+// `PartnerStep::to_move` maps an entry to its Return Move by position; a test checks the names line up.
+byteflags! {
+    pub struct PartnerStep {
+        pub NONE = "None",
+        pub AUTO = "Auto",
+        pub FORWARD_AIR = "Forward Air",
+        pub BACK_AIR = "Back Air",
+        pub NEUTRAL_AIR = "Neutral Air",
+        pub UP_AIR = "Up Air",
+        pub DOWN_AIR = "Down Air",
+        pub JAB = "Jab",
+        pub DASH_ATTACK = "Dash Attack",
+        pub FORWARD_TILT = "Forward Tilt",
+        pub UP_TILT = "Up Tilt",
+        pub DOWN_TILT = "Down Tilt",
+        pub FORWARD_SMASH = "Forward Smash",
+        pub UP_SMASH = "Up Smash",
+        pub DOWN_SMASH = "Down Smash",
+        pub FTILT_UP = "Forward Tilt Up",
+        pub FTILT_DOWN = "Forward Tilt Down",
+        pub FSMASH_UP = "Forward Smash Up",
+        pub FSMASH_DOWN = "Forward Smash Down",
+        pub GRAB = "Grab",
+        pub NEUTRAL_SPECIAL = "Neutral Special",
+        pub SIDE_SPECIAL = "Side Special",
+        pub UP_SPECIAL = "Up Special",
+        pub DOWN_SPECIAL = "Down Special",
+    }
+}
+
+impl_submenutrait!(PartnerStep);
+
+impl PartnerStep {
+    /// The Return Move this step plays, or None for None (or nothing chosen).
+    pub fn to_move(self) -> Option<PartnerMove> {
+        let i = PartnerStep::ALL_CONSTS.iter().position(|c| *c == self)?;
+        if i == 0 {
+            return None;
+        }
+        PartnerMove::ALL_CONSTS.get(i - 1).copied()
+    }
+}
+
+// What the partner does once the hits of the Return Moves page run out and the exchange is still going (TAIGA-1-US-24). End
+// Exchange is today's behaviour: every exchange ends after its last return (one, with Hit 1 alone), then Auto Reset, Load State or
+// At The Hit's next pass. The user chose it as the default (2026-11-26).
+byteflags! {
+    pub struct PartnerAfterLastHit {
+        pub END_EXCHANGE = "End Exchange",
+        pub REPEAT_LAST = "Repeat Last",
+        pub AUTO = "Auto",
+        pub LOOP = "Loop",
+    }
+}
+
+impl_submenutrait!(PartnerAfterLastHit);
+
+#[cfg(test)]
+mod partner_step_tests {
+    use super::*;
+
+    /// TAIGA-1-US-24: Hits 2 to 5 list None, then the Return Move row's entries in its order, so `to_move` maps by position.
+    #[test]
+    fn steps_are_none_then_every_return_move() {
+        assert_eq!(PartnerStep::ALL_NAMES[0], "None");
+        assert_eq!(&PartnerStep::ALL_NAMES[1..], &PartnerMove::ALL_NAMES[..]);
+        assert_eq!(PartnerStep::NONE.to_move(), None);
+        assert_eq!(PartnerStep::empty().to_move(), None);
+        assert_eq!(PartnerStep::AUTO.to_move(), Some(PartnerMove::AUTO));
+        assert_eq!(PartnerStep::BACK_AIR.to_move(), Some(PartnerMove::BACK_AIR));
+        assert_eq!(PartnerStep::DOWN_SPECIAL.to_move(), Some(PartnerMove::DOWN_SPECIAL));
+        assert_eq!(PartnerStep::GRAB.to_move(), Some(PartnerMove::GRAB));
+    }
+}
+
+// Grab facing (TAIGA-1-US-9, the user: "Grab should simply be defined as 'facing' ... facing their partner or away from their
+// partner. This is because which way a person is facing affects how they can throw to their teammate"): the way the partner faces
+// you as its grab takes the target. Toward: its forward throw is the one toward you; Away: its back throw. Chosen on Grab's own
+// page (X on Grab in the Return Move row), not a row of the Partner tab.
+byteflags! {
+    pub struct PartnerGrabFacing {
+        pub TOWARD = "Facing Toward",
+        pub AWAY = "Facing Away",
+    }
+}
+
+impl_submenutrait!(PartnerGrabFacing);
+
 // TODO!() Is this redundant with OnOff?
 byteflags! {
     pub struct BoolFlag {
@@ -876,6 +1204,39 @@ impl CharacterItem {
             CharacterItem::CPU_VARIATION_7 => 15,
             CharacterItem::CPU_VARIATION_8 => 16,
             _ => panic!("Invalid value in CharacterItem::as_idx: {}", self),
+        }
+    }
+}
+
+byteflags! {
+    pub struct HeldItem {
+        pub NONE = "None",
+        pub VARIATION_1 = "1st Var.",
+        pub VARIATION_2 = "2nd Var.",
+        pub VARIATION_3 = "3rd Var.",
+        pub VARIATION_4 = "4th Var.",
+        pub VARIATION_5 = "5th Var.",
+        pub VARIATION_6 = "6th Var.",
+        pub VARIATION_7 = "7th Var.",
+        pub VARIATION_8 = "8th Var.",
+    }
+}
+
+impl_submenutrait!(HeldItem);
+
+impl HeldItem {
+    /// Which of the fighter's own items this is, counting from 0.
+    pub fn variation(&self) -> Option<usize> {
+        match *self {
+            HeldItem::VARIATION_1 => Some(0),
+            HeldItem::VARIATION_2 => Some(1),
+            HeldItem::VARIATION_3 => Some(2),
+            HeldItem::VARIATION_4 => Some(3),
+            HeldItem::VARIATION_5 => Some(4),
+            HeldItem::VARIATION_6 => Some(5),
+            HeldItem::VARIATION_7 => Some(6),
+            HeldItem::VARIATION_8 => Some(7),
+            _ => None,
         }
     }
 }
@@ -1021,6 +1382,29 @@ impl PlaybackSlot {
     }
 }
 
+// Which CPU records, and plays button and save state playback
+byteflags! {
+    pub struct RecordingCpu {
+        pub AUTO = "First CPU",
+        pub P2 = "Player 2",
+        pub P3 = "Player 3",
+        pub P4 = "Player 4",
+    }
+}
+
+impl_submenutrait!(RecordingCpu);
+
+impl RecordingCpu {
+    pub fn into_entry(&self) -> Option<i32> {
+        match *self {
+            RecordingCpu::P2 => Some(1),
+            RecordingCpu::P3 => Some(2),
+            RecordingCpu::P4 => Some(3),
+            _ => None,
+        }
+    }
+}
+
 // If doing input recording out of hitstun, when does playback begin after?
 byteflags! {
     pub struct HitstunPlayback {
@@ -1130,5 +1514,220 @@ impl_submenutrait!(UpdatePolicy);
 impl UpdatePolicy {
     pub const fn default() -> UpdatePolicy {
         UpdatePolicy::STABLE
+    }
+}
+
+// Arena practice CPU fighters (TAIGA-1-US-183, #81). The TUI holds at most 32 options per row, so each CPU's fighter is
+// four rows (A, B, C, D) in select-screen order; choosing in one clears the others (training_mod_tui::ARENA_FIGHTER_ROWS).
+// Row A's first option, Same as P1, is the old behavior. Offered: the base roster (Mario to Incineroar) except Pokemon
+// Trainer (three fighters in one slot), and since TAIGA-1-US-189 the DLC fighters (row D, Piranha Plant to Sora): every
+// console loads them, only selecting one needs owning it. Not offered: the Miis (each needs a Mii's own data).
+byteflags! {
+    pub struct ArenaFighterA {
+        pub SAME_AS_P1 = "Same as P1",
+        pub MARIO = "Mario",
+        pub DONKEY = "Donkey Kong",
+        pub LINK = "Link",
+        pub SAMUS = "Samus",
+        pub SAMUSD = "Dark Samus",
+        pub YOSHI = "Yoshi",
+        pub KIRBY = "Kirby",
+        pub FOX = "Fox",
+        pub PIKACHU = "Pikachu",
+        pub LUIGI = "Luigi",
+        pub NESS = "Ness",
+        pub CAPTAIN = "Captain Falcon",
+        pub PURIN = "Jigglypuff",
+        pub PEACH = "Peach",
+        pub DAISY = "Daisy",
+        pub KOOPA = "Bowser",
+        pub ICE_CLIMBER = "Ice Climbers",
+        pub SHEIK = "Sheik",
+        pub ZELDA = "Zelda",
+        pub MARIOD = "Dr. Mario",
+        pub PICHU = "Pichu",
+        pub FALCO = "Falco",
+        pub MARTH = "Marth",
+    }
+}
+impl_submenutrait!(ArenaFighterA);
+
+byteflags! {
+    pub struct ArenaFighterB {
+        pub LUCINA = "Lucina",
+        pub YOUNGLINK = "Young Link",
+        pub GANON = "Ganondorf",
+        pub MEWTWO = "Mewtwo",
+        pub ROY = "Roy",
+        pub CHROM = "Chrom",
+        pub GAMEWATCH = "Mr. Game & Watch",
+        pub METAKNIGHT = "Meta Knight",
+        pub PIT = "Pit",
+        pub PITB = "Dark Pit",
+        pub SZEROSUIT = "Zero Suit Samus",
+        pub WARIO = "Wario",
+        pub SNAKE = "Snake",
+        pub IKE = "Ike",
+        pub DIDDY = "Diddy Kong",
+        pub LUCAS = "Lucas",
+        pub SONIC = "Sonic",
+        pub DEDEDE = "King Dedede",
+        pub PIKMIN = "Olimar",
+        pub LUCARIO = "Lucario",
+        pub ROBOT = "R.O.B.",
+        pub TOONLINK = "Toon Link",
+        pub WOLF = "Wolf",
+        pub MURABITO = "Villager",
+    }
+}
+impl_submenutrait!(ArenaFighterB);
+
+byteflags! {
+    pub struct ArenaFighterC {
+        pub ROCKMAN = "Mega Man",
+        pub WIIFIT = "Wii Fit Trainer",
+        pub ROSETTA = "Rosalina & Luma",
+        pub LITTLEMAC = "Little Mac",
+        pub GEKKOUGA = "Greninja",
+        pub PALUTENA = "Palutena",
+        pub PACMAN = "Pac-Man",
+        pub REFLET = "Robin",
+        pub SHULK = "Shulk",
+        pub KOOPAJR = "Bowser Jr.",
+        pub DUCKHUNT = "Duck Hunt",
+        pub RYU = "Ryu",
+        pub KEN = "Ken",
+        pub CLOUD = "Cloud",
+        pub KAMUI = "Corrin",
+        pub BAYONETTA = "Bayonetta",
+        pub INKLING = "Inkling",
+        pub RIDLEY = "Ridley",
+        pub SIMON = "Simon",
+        pub RICHTER = "Richter",
+        pub KROOL = "King K. Rool",
+        pub SHIZUE = "Isabelle",
+        pub GAOGAEN = "Incineroar",
+    }
+}
+impl_submenutrait!(ArenaFighterC);
+
+// Row D (TAIGA-1-US-189): the DLC fighters, in select-screen order. A new key per CPU, so saved settings keep their rows.
+byteflags! {
+    pub struct ArenaFighterD {
+        pub PACKUN = "Piranha Plant",
+        pub JACK = "Joker",
+        pub BRAVE = "Hero",
+        pub BUDDY = "Banjo & Kazooie",
+        pub DOLLY = "Terry",
+        pub MASTER = "Byleth",
+        pub TANTAN = "Min Min",
+        pub PICKEL = "Steve",
+        pub EDGE = "Sephiroth",
+        pub EFLAME = "Pyra/Mythra",
+        pub DEMON = "Kazuya",
+        pub TRAIL = "Sora",
+    }
+}
+impl_submenutrait!(ArenaFighterD);
+
+byteflags! {
+    pub struct ArenaCostume {
+        pub C1 = "1",
+        pub C2 = "2",
+        pub C3 = "3",
+        pub C4 = "4",
+        pub C5 = "5",
+        pub C6 = "6",
+        pub C7 = "7",
+        pub C8 = "8",
+    }
+}
+impl_submenutrait!(ArenaCostume);
+
+/// The `ui_chara_*` name of every offered fighter: rows A (after Same as P1), B, C and D, in order.
+pub const ARENA_CPU_FIGHTERS: [&str; 82] = [
+    "mario", "donkey", "link", "samus", "samusd", "yoshi", "kirby", "fox", "pikachu", "luigi", "ness", "captain",
+    "purin", "peach", "daisy", "koopa", "ice_climber", "sheik", "zelda", "mariod", "pichu", "falco", "marth",
+    "lucina", "younglink", "ganon", "mewtwo", "roy", "chrom", "gamewatch", "metaknight", "pit", "pitb", "szerosuit",
+    "wario", "snake", "ike", "diddy", "lucas", "sonic", "dedede", "pikmin", "lucario", "robot", "toonlink", "wolf",
+    "murabito",
+    "rockman", "wiifit", "rosetta", "littlemac", "gekkouga", "palutena", "pacman", "reflet", "shulk", "koopajr",
+    "duckhunt", "ryu", "ken", "cloud", "kamui", "bayonetta", "inkling", "ridley", "simon", "richter", "krool",
+    "shizue", "gaogaen",
+    "packun", "jack", "brave", "buddy", "dolly", "master", "tantan", "pickel", "edge", "eflame", "demon", "trail",
+];
+
+fn first_on(bytes: &[u8]) -> Option<usize> {
+    bytes.iter().position(|b| *b != 0)
+}
+
+/// One CPU's pick from its four fighter rows and costume row: (fighter number + 1, costume 0..7). Fighter 0 means
+/// Same as P1 (also when no row has a choice). The number indexes `ARENA_CPU_FIGHTERS` after subtracting 1.
+pub fn arena_cpu_pick(a: ArenaFighterA, b: ArenaFighterB, c: ArenaFighterC, d: ArenaFighterD, costume: ArenaCostume) -> (u8, u8) {
+    let a_len = ArenaFighterA::ALL_NAMES.len() - 1;
+    let b_len = ArenaFighterB::ALL_NAMES.len();
+    let c_len = ArenaFighterC::ALL_NAMES.len();
+    let fighter = match (first_on(&a.to_byte_vec()), first_on(&b.to_byte_vec()), first_on(&c.to_byte_vec()), first_on(&d.to_byte_vec())) {
+        (Some(i), _, _, _) => i,
+        (None, Some(i), _, _) => a_len + 1 + i,
+        (None, None, Some(i), _) => a_len + b_len + 1 + i,
+        (None, None, None, Some(i)) => a_len + b_len + c_len + 1 + i,
+        _ => 0,
+    };
+    (fighter as u8, first_on(&costume.to_byte_vec()).unwrap_or(0) as u8)
+}
+
+/// The inverse of `arena_cpu_pick` (TAIGA-1-US-184): one CPU's five rows for fighter number `fighter` (0 = Same as P1,
+/// else 1 + an index into `ARENA_CPU_FIGHTERS`; out of range counts as 0) and costume 0..7.
+pub fn arena_cpu_rows(fighter: u8, costume: u8) -> (ArenaFighterA, ArenaFighterB, ArenaFighterC, ArenaFighterD, ArenaCostume) {
+    let a_len = ArenaFighterA::ALL_CONSTS.len() - 1;
+    let b_len = ArenaFighterB::ALL_CONSTS.len();
+    let c_len = ArenaFighterC::ALL_CONSTS.len();
+    let d_len = ArenaFighterD::ALL_CONSTS.len();
+    let f = fighter as usize;
+    let none = (ArenaFighterA::empty(), ArenaFighterB::empty(), ArenaFighterC::empty(), ArenaFighterD::empty());
+    let (a, b, c, d) = if f == 0 || f > a_len + b_len + c_len + d_len {
+        (ArenaFighterA::SAME_AS_P1, none.1, none.2, none.3)
+    } else if f <= a_len {
+        (ArenaFighterA::ALL_CONSTS[f], none.1, none.2, none.3)
+    } else if f <= a_len + b_len {
+        (none.0, ArenaFighterB::ALL_CONSTS[f - a_len - 1], none.2, none.3)
+    } else if f <= a_len + b_len + c_len {
+        (none.0, none.1, ArenaFighterC::ALL_CONSTS[f - a_len - b_len - 1], none.3)
+    } else {
+        (none.0, none.1, none.2, ArenaFighterD::ALL_CONSTS[f - a_len - b_len - c_len - 1])
+    };
+    (a, b, c, d, ArenaCostume::ALL_CONSTS[(costume & 7) as usize])
+}
+
+/// Whether fighter number `fighter` is a DLC fighter (row D, TAIGA-1-US-189).
+pub fn arena_cpu_is_dlc(fighter: u8) -> bool {
+    let base = ArenaFighterA::ALL_CONSTS.len() - 1 + ArenaFighterB::ALL_CONSTS.len() + ArenaFighterC::ALL_CONSTS.len();
+    (fighter as usize) > base && (fighter as usize) <= ARENA_CPU_FIGHTERS.len()
+}
+
+#[cfg(test)]
+mod arena_cpu_rows_tests {
+    use super::*;
+    #[test]
+    fn rows_round_trip_every_fighter_and_costume() {
+        for fighter in 0..=ARENA_CPU_FIGHTERS.len() as u8 {
+            for costume in 0..8u8 {
+                let (a, b, c, d, k) = arena_cpu_rows(fighter, costume);
+                assert_eq!(arena_cpu_pick(a, b, c, d, k), (fighter, costume));
+            }
+        }
+        let (a, b, c, d, k) = arena_cpu_rows(200, 9);
+        assert_eq!(arena_cpu_pick(a, b, c, d, k), (0, 1), "out of range: Same as P1; costume masked to 0..7");
+    }
+    #[test]
+    fn rows_name_the_list_in_order() {
+        let names: Vec<&str> = ArenaFighterA::ALL_NAMES[1..].iter().chain(ArenaFighterB::ALL_NAMES.iter())
+            .chain(ArenaFighterC::ALL_NAMES.iter()).chain(ArenaFighterD::ALL_NAMES.iter()).copied().collect();
+        assert_eq!(names.len(), ARENA_CPU_FIGHTERS.len());
+        assert_eq!(names[70], "Piranha Plant");
+        assert_eq!(ARENA_CPU_FIGHTERS[70], "packun");
+        assert_eq!(ARENA_CPU_FIGHTERS[81], "trail");
+        assert!(!arena_cpu_is_dlc(70) && arena_cpu_is_dlc(71) && arena_cpu_is_dlc(82) && !arena_cpu_is_dlc(83));
     }
 }

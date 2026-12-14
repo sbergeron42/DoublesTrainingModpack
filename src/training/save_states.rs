@@ -8,7 +8,7 @@ use smash::cpp::l2c_value::LuaConst;
 use smash::hash40;
 use smash::lib::lua_const::*;
 use smash::phx::{Hash40, Vector3f};
-use training_mod_consts::{CharacterItem, SaveDamage, SaveStateSlot};
+use training_mod_consts::{current_profile_with, get_cpu_profile, CharacterItem, SaveDamage, SaveStateSlot};
 
 use SaveState::*;
 
@@ -26,10 +26,11 @@ use crate::common::MENU;
 use crate::is_operation_cpu;
 use crate::training::buff;
 use crate::training::doubles;
+use crate::training::frame_counter;
 use crate::training::character_specific::{ptrainer, steve};
 use crate::training::charge::{self, ChargeState};
 use crate::training::input_record;
-use crate::training::items::apply_item;
+use crate::training::items::{apply_item, give_own_item};
 use crate::training::reset;
 use crate::training::ui::notifications;
 use crate::{is_ptrainer, ITEM_MANAGER_ADDR};
@@ -174,6 +175,16 @@ pub fn load_from_file() -> SaveStateSlots {
     defaults
 }
 
+/// Partner test batches (the recomp lane's one boot, many pairs, 2026-11-18): a new match starts the save states as a fresh
+/// boot does: the slots as the file has them, no load under way, no target percent left from the last rep.
+#[cfg(feature = "partner_test")]
+pub unsafe fn new_match() {
+    *SAVE_STATE_SLOTS.data_ptr() = load_from_file();
+    MIRROR_STATE = 1.0;
+    RANDOM_SLOT = 0;
+    TEST_TARGET_PERCENT.store(u32::MAX, core::sync::atomic::Ordering::Relaxed);
+}
+
 pub unsafe fn save_to_file() {
     let save_states_str = toml::to_string_pretty(&*SAVE_STATE_SLOTS.data_ptr())
         .expect("Error serializing save state information");
@@ -250,8 +261,9 @@ static mut MIRROR_STATE: f32 = 1.0;
 static mut RANDOM_SLOT: usize = 0;
 
 unsafe fn get_slot() -> usize {
-    let random_slot = read_with(&MENU, |m| m.randomize_slots).get_random();
-    if random_slot != SaveStateSlot::empty() {
+    // Whether a random slot is in use, without drawing a random number: get_random() draws from the game's own stream,
+    // which in Arena practice both consoles must draw from alike (TAIGA-1-US-181).
+    if read_with(&MENU, |m| m.randomize_slots) != SaveStateSlot::empty() {
         RANDOM_SLOT
     } else {
         read_with(&MENU, |m| m.save_state_slot).into_idx().unwrap_or(0)
@@ -274,7 +286,7 @@ pub unsafe fn is_loading() -> bool {
     for i in 0..4i32 {
         let ss = save_state_for_entry(i, s);
         if ss.state != NoAction {
-            if entry_is_active(i) {
+            if seen_within(i, LOAD_ABSENT_FRAMES) {
                 return true;
             } else {
                 // Entry not on screen — clear stuck state
@@ -285,8 +297,172 @@ pub unsafe fn is_loading() -> bool {
     false
 }
 
-/// Frame counter incremented once per frame (when entry 0's save_states runs).
-static SAVE_STATE_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Asks for a save state load, as the Load State combo does, on P1's next fighter hook.
+pub fn request_load() {
+    LOAD_REQUESTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+static ITEM_PENDING: [std::sync::atomic::AtomicBool; 4] = [
+    std::sync::atomic::AtomicBool::new(false),
+    std::sync::atomic::AtomicBool::new(false),
+    std::sync::atomic::AtomicBool::new(false),
+    std::sync::atomic::AtomicBool::new(false),
+];
+
+static LOAD_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Arena practice (TAIGA-1-US-181): either player's save or load, applied on both consoles on the same frame
+/// (arena_menu's SaveState command): 1 save, 2 load, taken by the first fighter this runs for.
+static ARENA_REQUEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Per entry: frames its part of an Arena load has placed it (at most two).
+static ARENA_PLACED: [std::sync::atomic::AtomicU32; 4] = [
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+];
+/// An Arena load that KOs the fighters is under way: the offline load's hooks (respawn at once, KO silenced, no score
+/// effect, Kirby and Pokémon Trainer steps) run in Arena too until every fighter has finished loading.
+static ARENA_LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The slots saved in this Arena session (bit per slot). A load of any other slot does nothing.
+static ARENA_SAVED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// This console's own slots, put aside for the Arena session and put back after it.
+static ARENA_STASH: Mutex<Option<SaveStateSlots>> = Mutex::new(None);
+
+fn empty_slots() -> SaveStateSlots {
+    SaveStateSlots {
+        player: [default_save_state!(); NUM_SAVE_STATE_SLOTS],
+        cpu: [default_save_state!(); NUM_SAVE_STATE_SLOTS],
+        cpu2: [default_save_state!(); NUM_SAVE_STATE_SLOTS],
+        cpu3: [default_save_state!(); NUM_SAVE_STATE_SLOTS],
+    }
+}
+
+/// Arena practice starts: both consoles get empty slots and the same state (this console's own slots wait in
+/// ARENA_STASH). Nothing is written to save_states.toml until the session ends.
+pub unsafe fn arena_begin() {
+    use std::sync::atomic::Ordering::Relaxed;
+    {
+        let mut stash = ARENA_STASH.lock();
+        if stash.is_none() {
+            *stash = Some(*SAVE_STATE_SLOTS.data_ptr());
+        }
+    }
+    *SAVE_STATE_SLOTS.data_ptr() = empty_slots();
+    MIRROR_STATE = 1.0;
+    RANDOM_SLOT = 0;
+    ARENA_REQUEST.store(0, Relaxed);
+    ARENA_SAVED.store(0, Relaxed);
+    for p in &ARENA_PLACED {
+        p.store(0, Relaxed);
+    }
+    ARENA_LOADING.store(false, Relaxed);
+    crate::arena_probe::ko_count::clear_all();
+    LOAD_REQUESTED.store(false, Relaxed);
+    for p in &ITEM_PENDING {
+        p.store(false, Relaxed);
+    }
+}
+
+/// Arena practice ends: this console's own slots back.
+pub unsafe fn arena_end() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if let Some(own) = ARENA_STASH.lock().take() {
+        *SAVE_STATE_SLOTS.data_ptr() = own;
+    }
+    ARENA_REQUEST.store(0, Relaxed);
+    ARENA_LOADING.store(false, Relaxed);
+    crate::arena_probe::ko_count::clear_all();
+    MIRROR_STATE = 1.0;
+    RANDOM_SLOT = 0;
+}
+
+/// Whether an Arena load that KOs the fighters is under way (the training-mode hooks then act as offline).
+pub fn arena_loading() -> bool {
+    ARENA_LOADING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// op 134: an entry's falls, stocks, self-destructs and KOs scored at a load's start (phase 0) and end (phase 1).
+fn record_counts(entry: i32, phase: u64) {
+    let c = crate::arena_probe::ko_count::counts(entry);
+    crate::arena_probe::record(134, entry as u32, [phase, c[0], c[1], c[2], c[3], crate::arena_probe::sim() as u64, 0, 0]);
+}
+
+/// A save (`load` false) or load, from arena_menu on both consoles on the same frame. Returns the menu's slot (logged).
+pub fn arena_request(load: bool) -> usize {
+    ARENA_REQUEST.store(if load { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    read_with(&MENU, |m| m.save_state_slot).into_idx().unwrap_or(0)
+}
+
+/// How many saves have been made since the game started.
+static SAVES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn saves() -> u32 {
+    SAVES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Where a load puts a fighter instead of its saved spot, as (x, facing), until cleared.
+static PLACEMENTS: RwLock<[Option<(f32, f32)>; 4]> = RwLock::new([None; 4]);
+
+pub fn set_placement(entry: i32, x: f32, lr: f32) {
+    if (0..4).contains(&entry) {
+        lock_write(&PLACEMENTS)[entry as usize] = Some((x, lr));
+    }
+}
+
+pub fn clear_placements() {
+    assign(&PLACEMENTS, [None; 4]);
+}
+
+fn placement(entry: i32) -> Option<(f32, f32)> {
+    if (0..4).contains(&entry) {
+        read(&PLACEMENTS)[entry as usize]
+    } else {
+        None
+    }
+}
+
+/// Where the selected slot puts a fighter, with mirroring applied.
+#[derive(Clone, Copy)]
+pub struct SavedSpot {
+    pub x: f32,
+    pub y: f32,
+    pub lr: f32,
+    pub grounded: bool,
+    pub fighter_kind: i32,
+}
+
+pub unsafe fn saved_spot(entry: i32) -> SavedSpot {
+    let save_state = save_state_for_entry(entry, get_slot());
+    SavedSpot {
+        x: mirrored_x(save_state.x),
+        y: save_state.y,
+        lr: MIRROR_STATE * save_state.lr,
+        grounded: save_state.situation_kind == SITUATION_KIND_GROUND,
+        fighter_kind: save_state.fighter_kind,
+    }
+}
+
+/// Whether this entry's part of the load is over (or no load is under way).
+#[cfg(feature = "partner_test")]
+pub unsafe fn entry_loaded(entry: i32) -> bool {
+    (0..4).contains(&entry) && save_state_for_entry(entry, get_slot()).state == NoAction
+}
+
+/// The x a load puts this entry at: its placement, else its slot's spot with mirroring applied (as PosMove does).
+#[cfg(feature = "partner_test")]
+pub unsafe fn load_x(entry: i32) -> f32 {
+    placement(entry).map_or_else(|| saved_spot(entry).x, |(x, _)| x)
+}
+
+unsafe fn mirrored_x(x: f32) -> f32 {
+    if MIRROR_STATE == -1.0 {
+        MIRROR_STATE * (x - get_stage_offset(stage_id()))
+    } else {
+        x
+    }
+}
+
 /// Last frame each entry had save_states() called.
 static ENTRY_LAST_SEEN: [std::sync::atomic::AtomicU32; 4] = [
     std::sync::atomic::AtomicU32::new(0),
@@ -298,9 +474,26 @@ static ENTRY_LAST_SEEN: [std::sync::atomic::AtomicU32; 4] = [
 /// Returns true if save_states() was called for this entry within the last 2 frames.
 /// This distinguishes on-screen fighters from "benched" fighters that exist in memory
 /// but aren't processed by the game (e.g. entry 3 when CPU count < 3).
-fn entry_is_active(entry_id: i32) -> bool {
+/// Frames a loading entry may go unseen before its load is dropped as stuck. A Pokémon Trainer's Pokémon isn't run for 3 or 4
+/// frames while it's KO'd at the start of a load: with 2, its load was dropped there, so it was never moved to its place or given
+/// its percent, and respawned at 0% (Switch 1 load logs, 2026-11-15: Squirtle began every rep at 0% where the others had 60%, and
+/// the partner found no plan where the lighter launch landed too soon).
+const LOAD_ABSENT_FRAMES: u32 = 10;
+
+/// Whether this entry's fighter has run within the last `frames` frames.
+fn seen_within(entry_id: i32, frames: u32) -> bool {
+    if entry_id < 0 || entry_id >= 4 {
+        return false;
+    }
+    let last_seen = ENTRY_LAST_SEEN[entry_id as usize].load(std::sync::atomic::Ordering::Relaxed);
+    frame_counter::ingame_frames().wrapping_sub(last_seen) <= frames
+}
+
+pub fn entry_is_active(entry_id: i32) -> bool {
     if entry_id < 0 || entry_id >= 4 { return false; }
-    let current = SAVE_STATE_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+    // Real frames: save_states() runs 2-3 times a frame for a fighter whose status changes. Counting P1's calls made other
+    // fighters look absent when P1 acted just as a load began, and is_loading then cancelled their part of the load.
+    let current = frame_counter::ingame_frames();
     let last_seen = ENTRY_LAST_SEEN[entry_id as usize].load(std::sync::atomic::Ordering::Relaxed);
     current.wrapping_sub(last_seen) <= 2
 }
@@ -381,6 +574,27 @@ fn get_stage_offset(stage_id: i32) -> f32 {
     ]);
 
     *offsets.get(&stage_id).unwrap_or(&0.0)
+}
+
+/// Partner test, rep lists (2026-11-17): the target's (entry 1's) percent on the next save state loads, as f32 bits, instead of
+/// the save state's or a random one; u32::MAX for the profile's own choice. Set per rep by test_script.rs.
+#[cfg(feature = "partner_test")]
+pub static TEST_TARGET_PERCENT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// Applies TEST_TARGET_PERCENT to `module_accessor` if it's entry 1 and one is set; whether it did.
+#[cfg(feature = "partner_test")]
+unsafe fn test_target_percent(module_accessor: &mut app::BattleObjectModuleAccessor) -> bool {
+    let bits = TEST_TARGET_PERCENT.load(core::sync::atomic::Ordering::Relaxed);
+    if bits == u32::MAX || WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID) != 1 {
+        return false;
+    }
+    set_damage(module_accessor, f32::from_bits(bits));
+    true
+}
+
+#[cfg(not(feature = "partner_test"))]
+unsafe fn test_target_percent(_module_accessor: &mut app::BattleObjectModuleAccessor) -> bool {
+    false
 }
 
 fn set_damage(module_accessor: &mut app::BattleObjectModuleAccessor, damage: f32) {
@@ -466,37 +680,77 @@ pub unsafe fn on_death(fighter_kind: i32, module_accessor: &mut app::BattleObjec
     }
 }
 
+/// Gives this fighter the item its load set up, once every fighter has finished loading. Each fighter's return removes every
+/// item in the match (on_death), so one given while another fighter is still coming back doesn't last. P1 often comes back last.
+unsafe fn give_pending_item(module_accessor: &mut app::BattleObjectModuleAccessor, entry_id: i32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !(0..4).contains(&entry_id) || !ITEM_PENDING[entry_id as usize].load(Relaxed) || is_loading() {
+        return;
+    }
+    ITEM_PENDING[entry_id as usize].store(false, Relaxed);
+    if entry_id == 0 {
+        apply_item(read_with(&MENU, |m| m.character_item));
+    } else if let Some(variation) = current_profile_with(|p| p.held_item).variation() {
+        give_own_item(module_accessor, variation);
+    }
+}
+
 pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor) {
+    // Arena practice (TAIGA-1-US-181): run from arena.rs once per fighter per simulation frame on both consoles.
+    let arena = crate::training::arena::active();
     if read_with(&MENU, |m| m.save_state_enable) == OnOff::OFF {
+        if arena {
+            ARENA_REQUEST.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
         return;
     }
 
     let selected_slot = get_slot();
     let entry_id = WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+    // Arena loads KO the fighters as offline loads do, without counting the KOs, when the count hooks are installed
+    // (arena_probe::ko_count); otherwise each fighter is placed at its spot without a KO. Either way the placement below
+    // re-grounds or lifts it, forces its status and lasts at most two frames.
+    let arena_ko = arena && crate::arena_probe::ko_count::installed();
+    if arena_ko && ARENA_LOADING.load(std::sync::atomic::Ordering::Relaxed) && !is_loading() {
+        ARENA_LOADING.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
 
     // Track which entries are actively processed by the game
-    if entry_id == 0 {
-        SAVE_STATE_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
     if entry_id >= 0 && entry_id < 4 {
-        ENTRY_LAST_SEEN[entry_id as usize].store(
-            SAVE_STATE_FRAME.load(std::sync::atomic::Ordering::Relaxed),
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        ENTRY_LAST_SEEN[entry_id as usize].store(frame_counter::ingame_frames(), std::sync::atomic::Ordering::Relaxed);
     }
-    let is_cpu = !doubles::is_human_entry(entry_id);
+    let is_cpu = if arena { entry_id >= 2 } else { !doubles::is_human_entry(entry_id) };
     let save_state = save_state_for_entry(entry_id, selected_slot);
+    if arena && save_state.state != NoAction {
+        // op 129: a fighter's call while its part of a load or save is under way (its state before this call).
+        crate::arena_probe::record(129, entry_id as u32, [save_state.state as u64, StatusModule::status_kind(module_accessor) as u64,
+            PostureModule::pos_x(module_accessor).to_bits() as u64, PostureModule::pos_y(module_accessor).to_bits() as u64,
+            selected_slot as u64, crate::arena_probe::sim() as u64, is_dead(module_accessor) as u64, 0]);
+    }
 
     let fighter_kind = app::utility::get_kind(module_accessor);
     let fighter_is_nana = fighter_kind == *FIGHTER_KIND_NANA;
+
+    give_pending_item(module_accessor, entry_id);
 
     // Reset state
     let autoload_reset = read_with(&MENU, |m| m.save_state_autoload) == OnOff::ON
         && save_state.state == NoAction
         && is_dead(module_accessor);
     let mut triggered_reset: bool = false;
-    if !is_operation_cpu(module_accessor) && !fighter_is_nana {
+    if arena {
+        // Online the combos come from arena_menu (either player, the same frame on both consoles), not this pad.
+        button_config::combo_passes(button_config::ButtonCombo::LoadState);
+        if !fighter_is_nana {
+            triggered_reset = ARENA_REQUEST
+                .compare_exchange(2, 0, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed)
+                .is_ok();
+        }
+    } else if !is_operation_cpu(module_accessor) && !fighter_is_nana {
         triggered_reset = button_config::combo_passes(button_config::ButtonCombo::LoadState);
+    }
+    if entry_id == 0 && !fighter_is_nana && LOAD_REQUESTED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        triggered_reset = true;
     }
     if (autoload_reset || triggered_reset) && !fighter_is_nana {
         if save_state.state == NoAction {
@@ -508,10 +762,37 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
                 selected_slot
             };
 
-            save_state_player(slot).state = KillPlayer;
-            if entry_is_active(1) { save_state_cpu(slot).state = KillPlayer; }
-            if entry_is_active(2) { save_state_cpu2(slot).state = KillPlayer; }
-            if entry_is_active(3) { save_state_cpu3(slot).state = KillPlayer; }
+            if arena {
+                // Online a load KOs the fighters as offline, and arena_probe::ko_count keeps those KOs out of the
+                // count. Without the count hooks a load never KOs a fighter: WaitForAlive clears its projectiles and
+                // items (on_death) and moves it to its saved spot at once, or after its respawn if it is KO'd (Auto
+                // Save States). Only a slot saved in this session loads; both consoles agree on which.
+                if ARENA_SAVED.load(std::sync::atomic::Ordering::Relaxed) & (1 << slot) == 0 {
+                    notifications::clear_notification("Save State");
+                    notifications::notification("Save State".to_string(), format!("Slot {} is empty", slot + 1), 120);
+                    return;
+                }
+                RANDOM_SLOT = slot;
+                let mut mask = 0u64;
+                for i in 0..4i32 {
+                    if i == entry_id || entry_is_active(i) {
+                        save_state_for_entry(i, slot).state = if arena_ko { KillPlayer } else { WaitForAlive };
+                        mask |= 1 << i;
+                        record_counts(i, 0);
+                    }
+                }
+                if arena_ko {
+                    ARENA_LOADING.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                // op 130: a load starts (the fighter that took it, the slot, the fighters taking part).
+                crate::arena_probe::record(130, entry_id as u32, [slot as u64, mask, crate::arena_probe::sim() as u64,
+                    frame_counter::ingame_frames() as u64, 0, 0, 0, 0]);
+            } else {
+                save_state_player(slot).state = KillPlayer;
+                if entry_is_active(1) { save_state_cpu(slot).state = KillPlayer; }
+                if entry_is_active(2) { save_state_cpu2(slot).state = KillPlayer; }
+                if entry_is_active(3) { save_state_cpu3(slot).state = KillPlayer; }
+            }
         }
         MIRROR_STATE = should_mirror();
         // end input recording playback
@@ -520,7 +801,15 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
     }
 
     // Check save combo once — combo_passes is consumptive (resets flag on read).
-    let save_combo_pressed = button_config::combo_passes(button_config::ButtonCombo::SaveState);
+    let save_combo_pressed = if arena {
+        button_config::combo_passes(button_config::ButtonCombo::SaveState);
+        !fighter_is_nana
+            && ARENA_REQUEST
+                .compare_exchange(1, 0, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed)
+                .is_ok()
+    } else {
+        button_config::combo_passes(button_config::ButtonCombo::SaveState)
+    };
 
     // NoAction fast path: skip expensive state machine setup.
     // Only need to check save trigger; all other states need full context below.
@@ -551,6 +840,10 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
     if save_state.state == KillPlayer && !fighter_is_nana {
         on_ptrainer_death(module_accessor);
         if !is_dead(module_accessor) {
+            if arena {
+                // This KO isn't counted: no fall, stock, self-destruct or KO credit (arena_probe::ko_count).
+                crate::arena_probe::ko_count::set_uncounted(entry_id, true);
+            }
             StatusModule::change_status_force(module_accessor, *FIGHTER_STATUS_KIND_DEAD, true);
         }
 
@@ -562,6 +855,10 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
     if save_state.state == WaitForAlive {
         on_ptrainer_death(module_accessor);
         if !is_dead(module_accessor) && !fighter_is_nana {
+            if arena {
+                // Back after the load's KO: KOs count again.
+                crate::arena_probe::ko_count::set_uncounted(entry_id, false);
+            }
             on_death(fighter_kind, module_accessor);
             save_state.state = PosMove;
         }
@@ -581,30 +878,44 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         ControlModule::stop_rumble(module_accessor, false);
         KineticModule::clear_speed_all(module_accessor);
 
-        let mut pos = if MIRROR_STATE == -1.0 {
-            Vector3f {
-                x: MIRROR_STATE * (save_state.x - get_stage_offset(stage_id())),
-                y: save_state.y,
-                z: 0.0,
-            }
-        } else {
-            Vector3f {
-                x: save_state.x,
-                y: save_state.y,
-                z: 0.0,
-            }
+        let mut pos = Vector3f {
+            x: mirrored_x(save_state.x),
+            y: save_state.y,
+            z: 0.0,
         };
 
         // Adjust fighter y position if they won't grab ledge when they should
         adjust_ledge_pos(&mut pos, save_state.fighter_kind, save_state.situation_kind);
-        let lr = MIRROR_STATE * save_state.lr;
+        let mut lr = MIRROR_STATE * save_state.lr;
+        if let Some((placed_x, placed_lr)) = placement(entry_id) {
+            pos.x = placed_x;
+            lr = placed_lr;
+        }
         PostureModule::set_pos(module_accessor, &pos);
         PostureModule::set_lr(module_accessor, lr);
+        if arena {
+            // Online, put the fighter on the ground for a ground save (as HewDraw Remix re-grounds a fighter), in the air
+            // otherwise. Without the KO it may be anywhere when the load comes; after it, a respawned fighter put on a
+            // platform's surface stayed in Fall there on hardware (2026-12-07, build dbbf689), placed again every frame.
+            if save_state.situation_kind == SITUATION_KIND_GROUND {
+                GroundModule::attach_ground(module_accessor, false);
+                StatusModule::set_situation_kind(module_accessor, app::SituationKind(*SITUATION_KIND_GROUND), false);
+            } else {
+                StatusModule::set_situation_kind(module_accessor, app::SituationKind(*SITUATION_KIND_AIR), false);
+                GroundModule::set_correct(module_accessor, app::GroundCorrectKind(*GROUND_CORRECT_KIND_AIR));
+            }
+        }
+        if arena {
+            // op 131: a fighter put at its saved spot.
+            crate::arena_probe::record(131, entry_id as u32, [pos.x.to_bits() as u64, pos.y.to_bits() as u64,
+                status as u64, save_state.situation_kind as u64, crate::arena_probe::sim() as u64, 0, 0, 0]);
+        }
         reset::on_reset();
 
         if save_state.situation_kind == SITUATION_KIND_GROUND {
             if status != FIGHTER_STATUS_KIND_WAIT {
-                StatusModule::change_status_request(
+                request_status(
+                    arena,
                     module_accessor,
                     *FIGHTER_STATUS_KIND_WAIT,
                     false,
@@ -614,7 +925,8 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
             }
         } else if save_state.situation_kind == SITUATION_KIND_AIR {
             if status != FIGHTER_STATUS_KIND_FALL {
-                StatusModule::change_status_request(
+                request_status(
+                    arena,
                     module_accessor,
                     *FIGHTER_STATUS_KIND_FALL,
                     false,
@@ -627,7 +939,8 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
                 && status != FIGHTER_STATUS_KIND_CLIFF_CATCH_MOVE
                 && status != FIGHTER_STATUS_KIND_CLIFF_CATCH
             {
-                StatusModule::change_status_request(
+                request_status(
+                    arena,
                     module_accessor,
                     *FIGHTER_STATUS_KIND_FALL,
                     false,
@@ -638,9 +951,25 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         } else {
             save_state.state = NoAction;
         }
+        // Arena practice: placed on two frames at most, and the load goes on. Offline the fighter has just respawned and
+        // stands; online it may be in the air, where Wait turns straight into Fall, so waiting for Wait would hold it at
+        // its spot in the air for good. The second frame places it again once the forced status has taken over (a
+        // placement made during a jump is undone by the status change). Saved on the ground, it then lands there.
+        if arena && (0..4).contains(&entry_id) {
+            let placed = &ARENA_PLACED[entry_id as usize];
+            if save_state.state != NoAction && placed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1 {
+                save_state.state = NoAction;
+            }
+            if save_state.state == NoAction {
+                placed.store(0, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
 
         // If we're done moving, reset percent, handle charges, and apply buffs
         if save_state.state == NoAction {
+            if arena {
+                record_counts(entry_id, 1);
+            }
             // Set damage of the save state
             if !is_cpu {
                 match read_with(&MENU, |m| m.save_damage_player) {
@@ -655,14 +984,18 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
                         );
                         set_damage(module_accessor, pct);
                     }
-                    SaveDamage::DEFAULT => {}
+                    SaveDamage::DEFAULT => {
+                        if arena {
+                            crate::training::arena_native_menu::reset_damage(module_accessor, entry_id as usize);
+                        }
+                    }
                     _ => panic!(
                         "Invalid value in save_states()::save_damage_player: {}",
                         read_with(&MENU, |m| m.save_damage_player)
                     ),
                 }
-            } else {
-                let profile = current_profile();
+            } else if !test_target_percent(module_accessor) {
+                let profile = if arena { get_cpu_profile(entry_id) } else { current_profile() };
                 match profile.save_damage_cpu {
                     SaveDamage::SAVED => {
                         set_damage(module_accessor, save_state.percent);
@@ -675,7 +1008,11 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
                         );
                         set_damage(module_accessor, pct);
                     }
-                    SaveDamage::DEFAULT => {}
+                    SaveDamage::DEFAULT => {
+                        if arena {
+                            crate::training::arena_native_menu::reset_damage(module_accessor, entry_id as usize);
+                        }
+                    }
                     _ => panic!(
                         "Invalid value in save_states()::save_damage_cpu: {}",
                         profile.save_damage_cpu
@@ -684,10 +1021,26 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
             }
 
             // Set to held item
-            if !is_cpu && !fighter_is_nana && read_with(&MENU, |m| m.character_item) != CharacterItem::NONE {
-                apply_item(read_with(&MENU, |m| m.character_item));
+            // Its item, once everyone has finished loading (give_pending_item). The Character Item row is P1's: it used to
+            // run once per human, giving P1 the item twice with a human P2. P2 to P4 hold what their own profile says.
+            let has_item = if entry_id == 0 {
+                read_with(&MENU, |m| m.character_item) != CharacterItem::NONE
+            } else {
+                current_profile_with(|p| p.held_item).variation().is_some()
+            };
+            if has_item && !fighter_is_nana && (0..4).contains(&entry_id) {
+                ITEM_PENDING[entry_id as usize].store(true, std::sync::atomic::Ordering::Relaxed);
             }
 
+            // The rep matrix's save states were made with another fighter in the partner's slot, so an Olimar partner loads with
+            // no Pikmin, and his forward, back, up and down airs are the lead Pikmin's: with none they hit nothing (the user,
+            // 2026-11-19; his kit capture had no article on any frame). Test builds give him red, yellow and blue, the game's
+            // pluck order, on every load (`charge::handle_charge` removes his Pikmin, then spawns these in order).
+            #[cfg(feature = "partner_test")]
+            if fighter_kind == FIGHTER_KIND_PIKMIN && save_state.fighter_kind != fighter_kind {
+                let pikmin = charge::ChargeState { int_x: Some(0), int_y: Some(1), int_z: Some(2), ..Default::default() };
+                charge::handle_charge(module_accessor, fighter_kind, pikmin);
+            }
             // Set the charge of special moves if the fighter matches the kind in the save state
             if save_state.fighter_kind == fighter_kind {
                 charge::handle_charge(module_accessor, fighter_kind, save_state.charge);
@@ -735,13 +1088,16 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         // if we're recording on state load, record
         if read_with(&MENU, |m| m.record_trigger).contains(&RecordTrigger::SAVESTATE)
         {
-            input_record::lockout_record();
+            if entry_id == input_record::recording_cpu() {
+                input_record::lockout_record();
+            }
             return;
         }
         // otherwise, begin input recording playback if selected
         // for ledge, don't do this - if you want playback on a ledge, you have to set it as a ledge option,
         // otherwise there too many edge cases here
-        else if read_with(&MENU, |m| m.save_state_playback).get_random() != PlaybackSlot::empty()
+        else if entry_id == input_record::recording_cpu()
+            && read_with(&MENU, |m| m.save_state_playback).get_random() != PlaybackSlot::empty()
             && save_state.situation_kind != SITUATION_KIND_CLIFF
         {
             input_record::playback(read_with(&MENU, |m| m.save_state_playback).get_random().into_idx());
@@ -800,6 +1156,20 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
         save_state.lr = PostureModule::lr(module_accessor);
         save_state.percent = DamageModule::damage(module_accessor, 0);
         save_state.situation_kind = StatusModule::situation_kind(module_accessor);
+        if arena {
+            // op 132: a fighter's saved spot.
+            crate::arena_probe::record(132, entry_id as u32, [save_state.x.to_bits() as u64, save_state.y.to_bits() as u64,
+                save_state.situation_kind as u64, selected_slot as u64, crate::arena_probe::sim() as u64, 0, 0, 0]);
+        }
+        #[cfg(feature = "partner_test")]
+        crate::training::partner::test_script::on_saved(
+            entry_id,
+            save_state.x,
+            save_state.y,
+            save_state.lr,
+            save_state.percent,
+            save_state.situation_kind,
+        );
 
         // Always store fighter kind so that charges are handled properly
         save_state.fighter_kind = app::utility::get_kind(module_accessor);
@@ -835,8 +1205,24 @@ pub unsafe fn save_states(module_accessor: &mut app::BattleObjectModuleAccessor)
             !entry_is_active(i) || save_state_for_entry(i, selected_slot).state != Save
         });
         if all_saved {
-            std::thread::spawn(move || save_to_file());
+            SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if arena {
+                // The session's own slots: kept in memory for this Arena session, never written to the file.
+                ARENA_SAVED.fetch_or(1 << selected_slot, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                std::thread::spawn(move || save_to_file());
+            }
         }
+    }
+}
+
+/// The status a load puts a fighter in. Offline it has just respawned, so a request is enough; in Arena practice a load
+/// never KOs it (TAIGA-1-US-181), and a fighter in hitstun or a grab refuses a request, so the status is forced.
+unsafe fn request_status(arena: bool, module_accessor: &mut app::BattleObjectModuleAccessor, kind: i32, _: bool) {
+    if arena {
+        StatusModule::change_status_force(module_accessor, kind, false);
+    } else {
+        StatusModule::change_status_request(module_accessor, kind, false);
     }
 }
 

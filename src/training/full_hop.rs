@@ -72,7 +72,7 @@ unsafe fn should_return_none_in_check_button(
         return true;
     }
 
-    if input_record::is_playback() {
+    if input_record::is_playback_for_fighter(module_accessor) {
         return true;
     }
 

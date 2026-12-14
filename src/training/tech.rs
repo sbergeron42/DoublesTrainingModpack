@@ -47,13 +47,23 @@ static FRAME_COUNTERS: LazyLock<[usize; NUM_ENTRIES]> = LazyLock::new(|| [
     frame_counter::register_counter(frame_counter::FrameCounterType::InGame),
 ]);
 
+/// Arena practice (TAIGA-1-US-223): a new session starts every CPU with no tech or mistech roll direction and visible.
+pub fn arena_begin() {
+    for ei in 0..NUM_ENTRIES {
+        assign(&TECH_ROLL_DIRECTION[ei], Direction::empty());
+        assign(&MISS_TECH_ROLL_DIRECTION[ei], Direction::empty());
+        NEEDS_VISIBLE[ei].store(false, Ordering::Relaxed);
+        frame_counter::full_reset(FRAME_COUNTERS[ei]);
+    }
+}
+
 unsafe fn is_enable_passive(module_accessor: &mut BattleObjectModuleAccessor) -> bool {
     let fighter = get_fighter_common_from_accessor(module_accessor);
     fighter.is_enable_passive().get_bool()
 }
 
 #[skyline::hook(replace = smash::lua2cpp::L2CFighterBase_change_status)]
-pub unsafe fn handle_change_status(
+pub unsafe fn dtm_handle_change_status(
     fighter: &mut L2CFighterBase,
     status_kind: L2CValue,
     unk: L2CValue,
@@ -63,6 +73,12 @@ pub unsafe fn handle_change_status(
 
     if is_training_mode() {
         mod_handle_change_status(fighter, &mut status_kind, &mut unk);
+    } else if crate::training::arena::active() {
+        // Arena practice (TAIGA-1-US-223): techs for P3 and P4 from the shared session, picked from the shared seed.
+        let module_accessor = sv_system::battle_object_module_accessor(fighter.lua_state_agent);
+        if crate::training::arena_menu::arena_enter(module_accessor).is_some() {
+            mod_handle_change_status(fighter, &mut status_kind, &mut unk);
+        }
     }
 
     original!()(fighter, status_kind, unk)
@@ -383,7 +399,8 @@ unsafe fn get_snake_laydown_lockout_time(module_accessor: &mut BattleObjectModul
 }
 
 pub unsafe fn hide_tech() {
-    if !is_training_mode() || current_profile_with(|p| p.tech_hide) == OnOff::OFF {
+    // Arena practice runs it from the command path for P3 and P4 (TAIGA-1-US-223).
+    if !(is_training_mode() || crate::training::arena::active()) || current_profile_with(|p| p.tech_hide) == OnOff::OFF {
         return;
     }
     let ei = eidx();
@@ -442,11 +459,13 @@ pub unsafe fn hide_tech() {
 
 // Prevent Mistech Quake
 #[skyline::hook(replace = CameraModule::req_quake_pos)]
-pub unsafe fn handle_fighter_req_quake_pos(
+pub unsafe fn dtm_handle_fighter_req_quake_pos(
     module_accessor: &mut BattleObjectModuleAccessor,
     quake_kind: i32,
 ) -> u64 {
-    if !is_training_mode() || !is_operation_cpu(&mut *module_accessor) {
+    // Arena practice (TAIGA-1-US-223): P3 and P4, with their own profile.
+    let arena = !is_training_mode() && crate::training::arena_menu::arena_enter(&mut *module_accessor).is_some();
+    if !(is_training_mode() || arena) || !is_operation_cpu(&mut *module_accessor) {
         return original!()(module_accessor, quake_kind);
     }
     let status = StatusModule::status_kind(module_accessor);
@@ -459,7 +478,7 @@ pub unsafe fn handle_fighter_req_quake_pos(
 
 // Zoom in the Fixed Camera view while this is on to set up a good situation for practice
 #[skyline::hook(offset = *OFFSET_CHANGE_ACTIVE_CAMERA)]
-pub unsafe fn handle_change_active_camera(
+pub unsafe fn dtm_handle_change_active_camera(
     camera_manager: *mut u64,
     camera_mode: i32,
     int_1: i32,
@@ -776,7 +795,7 @@ fn get_stage_camera_values(stage_id: i32) -> Option<Vector3f> {
 
 // We hook where the training fixed camera fields are initially set, so we can change them later if necessary
 #[skyline::hook(offset = *OFFSET_SET_TRAINING_FIXED_CAMERA_VALUES)]
-pub unsafe fn handle_set_training_fixed_camera_values(
+pub unsafe fn dtm_handle_set_training_fixed_camera_values(
     camera_manager: *mut u64, // not actually camera manager - is this even used?????
     fixed_camera_values: &mut CameraValuesForTraining,
 ) {
@@ -794,8 +813,8 @@ pub unsafe fn handle_set_training_fixed_camera_values(
 
 pub fn init() {
     skyline::install_hooks!(
-        handle_fighter_req_quake_pos,
-        handle_change_active_camera,
-        handle_set_training_fixed_camera_values,
+        dtm_handle_fighter_req_quake_pos,
+        dtm_handle_change_active_camera,
+        dtm_handle_set_training_fixed_camera_values,
     );
 }

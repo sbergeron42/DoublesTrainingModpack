@@ -55,6 +55,33 @@ Download the **[latest release here](https://github.com/sbergeron42/DoublesTrain
 
 Ability to set unique behavior for each CPU and in an easy way. Up to 8 profiles are available.
 
+## Practice Partner
+
+- **Arrange Fighters (`ZL` + D-pad Left, in the Button tab):** place every fighter with one controller. `L` / `R` pick a fighter,
+  the left stick moves it, `Y` turns it around and `A` drops everyone and leaves. Save the layout with Save State.
+- **Partner tab:** a CPU on your team that the mod plays. Each button shows its setting; greyed buttons do nothing in the
+  current setup. With Team Attack on, stay out of the partner's grab range: it can catch you. With it off it shouldn't, but for
+  now it still does.
+  - **Partner:** Auto (the one CPU on your team), a slot (P2 to P4), or Off.
+  - **Drill:** **Return** (hit the opponent to the partner and it hits it back, with the **Return Moves**), **Feed, then
+    Return** (each rep it grabs, pummels and throws to you, then returns your followup) or **Feed Only**.
+  - **Reaction:** when the partner may first move: a preset (Instant, Human, Slow), or what it reacts to and how many frames
+    after.
+  - **Grab & Throw:** **Throw Direction** (the feed's throw and a Grab return's; several: one at random; **Smart** throws
+    toward you), then the feed's **Pummels**, **Throw Escape** (Never, or the opponent's own profile) and **Line Up** (Throw
+    Toward You places the pair so a forward or back throw goes your way).
+  - **Reps:** **Style** (Save State: every rep from your save state; Live: the partner plays as a CPU until your hit),
+    **Auto Reset** (Off waits for your Load State), **Start Position** (Random moves the partner a little) and **Strings**
+    (jab and air strings whole; Jab needs it).
+
+## Online Doubles Practice
+
+- Two players, each on their own Switch, practice together in a **Battle Arena** (Team Battle) with up to 2 CPUs.
+- **Both players pick the same team color** to start Training; different colors play a normal match.
+- `X` on the fighter select shows the CPU panel. The vanilla menu, the mod menu, save states and `L` + `R` + `A` reset work
+  for both players; settings are shared.
+- **Both players need the same build of this mod**, plus pia-manager 2.0.0 (Online Deluxe / ssbusync 2.0.0).
+
 ## Everything else from Ultimate Training Modpack
 
 Everything from the Ultimate Training Modpack is included. Refer to their
@@ -65,7 +92,9 @@ Everything from the Ultimate Training Modpack is included. Refer to their
 - **Save states** (default `ZL` + `D-Pad Down` to save, `ZL` + `D-Pad Up` to load):
   - five slots, mirroring and randomized damage;
   - charge levels, buffs and character items.
-- **Input recording** (`ZR` + `D-Pad Down` to record, `ZR` + `D-Pad Up` to play back), usable as a CPU option.
+- **Input recording** (`ZR` + `D-Pad Down` to record, `ZR` + `D-Pad Up` to play back), usable as a CPU option:
+  - **Recording CPU** picks which CPU you record on, and which plays button and save state playback;
+  - a CPU option plays on that CPU, so CPUs can play different slots at once.
 - **Misc:** hitbox visualization, frame advantage, input delay, stage hazards on/off, HUD toggle.
 - **Menu use:** when several options are picked, one is chosen at random. `X` saves the current settings as your
   defaults.

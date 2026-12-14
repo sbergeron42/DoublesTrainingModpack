@@ -15,8 +15,8 @@ pub struct CopyModule {
 
 // Wait to set up copy ability variables until after CopyStart runs;
 #[skyline::hook(offset = *OFFSET_KIRBY_OPFF)]
-pub unsafe fn handle_copy_start(param1: u64, kirby_fighter: *mut app::Fighter) -> u64 {
-    if !is_training_mode() || !save_states::is_loading() {
+pub unsafe fn dtm_handle_copy_start(param1: u64, kirby_fighter: *mut app::Fighter) -> u64 {
+    if !(is_training_mode() || crate::training::save_states::arena_loading()) || !save_states::is_loading() {
         return original!()(param1, kirby_fighter);
     }
     // Need to check copy start before the function runs, since it will turn it off if it was on
@@ -604,5 +604,5 @@ pub unsafe fn handle_kirby_hat_charge(
 }
 
 pub fn init() {
-    skyline::install_hooks!(handle_copy_start,);
+    skyline::install_hooks!(dtm_handle_copy_start,);
 }

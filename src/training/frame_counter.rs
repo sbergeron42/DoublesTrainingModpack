@@ -33,6 +33,8 @@ static COUNTERS: [AtomicFrameCounter; MAX_COUNTERS] = {
     [INIT; MAX_COUNTERS]
 };
 static COUNTER_LEN: AtomicUsize = AtomicUsize::new(0);
+static INGAME_TICK_DUE: AtomicBool = AtomicBool::new(false);
+static INGAME_FRAMES: AtomicU32 = AtomicU32::new(0);
 
 pub fn register_counter(counter_type: FrameCounterType) -> usize {
     let index = COUNTER_LEN.fetch_add(1, Ordering::Relaxed);
@@ -93,7 +95,24 @@ pub fn tick_idx(index: usize) {
     COUNTERS[index].count.fetch_add(1, Ordering::Relaxed);
 }
 
+/// In-game frames so far: this advances once per frame, and not during the Training pause.
+pub fn ingame_frames() -> u32 {
+    INGAME_FRAMES.load(Ordering::Relaxed)
+}
+
+/// Called once per frame, from the input mapping hook for P1.
+pub fn start_frame() {
+    INGAME_TICK_DUE.store(true, Ordering::Relaxed);
+}
+
+/// Advances the in-game counters by one frame. The fighter hook calling this runs many times a frame: once per fighter,
+/// for Nana, and again when a status changes. So only the first call after start_frame counts. That hook doesn't run
+/// during the Training pause, so paused frames aren't counted.
 pub fn tick_ingame() {
+    if !INGAME_TICK_DUE.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    INGAME_FRAMES.fetch_add(1, Ordering::Relaxed);
     let len = COUNTER_LEN.load(Ordering::Relaxed);
     for i in 0..len {
         let c = &COUNTERS[i];
@@ -119,6 +138,19 @@ pub fn tick_real() {
             continue;
         }
         c.count.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Partner test batches (the recomp lane's one boot, many pairs, 2026-11-18): a new match's counters as at boot, the
+/// in-game frame count from 0 and every counter stopped at 0.
+#[cfg(feature = "partner_test")]
+pub fn new_match() {
+    INGAME_FRAMES.store(0, Ordering::Relaxed);
+    INGAME_TICK_DUE.store(false, Ordering::Relaxed);
+    let len = COUNTER_LEN.load(Ordering::Relaxed);
+    for c in COUNTERS.iter().take(len) {
+        c.count.store(0, Ordering::Relaxed);
+        c.should_count.store(false, Ordering::Relaxed);
     }
 }
 

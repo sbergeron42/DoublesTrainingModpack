@@ -11,6 +11,7 @@ pub struct Tab<'a> {
 }
 
 impl<'a> Tab<'a> {
+
     pub fn len(&self) -> usize {
         self.submenus.len()
     }

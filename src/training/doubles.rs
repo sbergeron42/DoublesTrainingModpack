@@ -18,7 +18,7 @@ use skyline::nn::ui2d::{MaterialColorType, MaterialFlags};
 use smash::app::{self, lua_bind::*, BattleObjectModuleAccessor};
 use smash::lib::lua_const::*;
 #[cfg(feature = "doubles_ui_diagnostics")]
-use smash::ui2d::SmashPane;
+use crate::training::ui::pane_guard::SmashPane;
 use training_mod_sync::*;
 
 // ---------------------------------------------------------------------------
@@ -28,6 +28,8 @@ const HID_A: u64 = 1 << 0;
 const HID_X: u64 = 1 << 2;
 const HID_L: u64 = 1 << 6;
 const HID_R: u64 = 1 << 7;
+/// D-pad right, and the left stick held right.
+const HID_RIGHT: u64 = 1 << 14 | 1 << 18;
 
 use crate::common::{FIGHTER_MANAGER_ADDR, MENU, TRAINING_MENU_ADDR};
 use crate::common::text_box::SmashTextBox;
@@ -140,6 +142,13 @@ pub unsafe fn setup_native_fim_for_humans(
     }
 
     // --- Collect human entries ---
+    for c in &HUMAN_ENTRY_CTRL {
+        c.store(0, Ordering::Relaxed);
+    }
+    for c in &HUMAN_ENTRY_SLOT {
+        c.store(-1, Ordering::Relaxed);
+    }
+    P1_CONTROLLER_SLOT.store(p1_slot, Ordering::Relaxed);
     let mut human_entries: [i32; 3] = [-1; 3];
     let mut num_humans: usize = 0;
     for entry_id in 1i32..=3 {
@@ -221,6 +230,12 @@ pub unsafe fn setup_native_fim_for_humans(
         // Write the controller slot so FIM dispatch fires for this entry
         let slot_addr = (input_mgr + 0x298 + entry_id as usize * 4) as *mut i32;
         core::ptr::write_volatile(slot_addr, assigned_slot);
+        for j in 0..num_avail {
+            if avail_slot[j] == assigned_slot {
+                HUMAN_ENTRY_CTRL[entry_id as usize].store(avail_ctrl[j], Ordering::Relaxed);
+                HUMAN_ENTRY_SLOT[entry_id as usize].store(assigned_slot, Ordering::Relaxed);
+            }
+        }
 
         // Write only the first 0x2B bytes of ControllerMapping (profile/button data).
         // Bytes 0x2B-0x4F are persistent state used by fim_cstick_handler — writing
@@ -275,6 +290,19 @@ const DOUBLES_DEBUG_LOG: &str = "sd:/ultimate/TrainingModpack/doubles_debug.log"
 ///
 /// Gated behind the `doubles_debug_log` feature flag — no-op in release builds
 /// to avoid format! allocations and SD card I/O every frame.
+/// TAIGA-1-US-48 probe: a few lines per CSS visit to sd:/ultimate/TrainingModpack/css_costume_probe.log (appended).
+#[cfg(feature = "css_costume_probe")]
+pub fn costume_probe(msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("sd:/ultimate/TrainingModpack/css_costume_probe.log") {
+        let _ = writeln!(f, "{}", msg);
+    }
+}
+
+#[cfg(not(feature = "css_costume_probe"))]
+#[inline(always)]
+pub fn costume_probe(_msg: &str) {}
+
 #[cfg(feature = "doubles_debug_log")]
 pub fn debug_log(msg: &str) {
     use std::io::Write;
@@ -314,7 +342,7 @@ static AI_RANK_PROBED: AtomicBool = AtomicBool::new(false);
 
 /// Per-entry CSS CPU level (1-9) for runtime AI rank override.
 /// Populated by clone_write_hook. Entry 0 = P1 (human, unused).
-/// set_cpu_controls reads rank from self+0xC0C — we override it per-fighter.
+/// dtm_set_cpu_controls reads rank from self+0xC0C — we override it per-fighter.
 pub static RUNTIME_CPU_LEVEL: [AtomicU32; 4] = [
     AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
 ];
@@ -370,9 +398,13 @@ pub unsafe fn set_cpu_hit_team(module_accessor: &mut BattleObjectModuleAccessor)
     if TeamModule::hit_team_no(module_accessor) as i32 != desired_hit_team {
         TeamModule::set_hit_team(module_accessor, desired_hit_team);
     }
-    // Also set team_no to a unique value — game checks both for some interactions.
-    if TeamModule::team_no(module_accessor) as i32 != entry_id {
-        TeamModule::set_team(module_accessor, entry_id, false);
+    // Team number follows the same rule. The game checks it as well as the hit team for some interactions:
+    // Training gives P1 0 and every CPU 1, so CPUs couldn't hit each other until each fighter got its own. But
+    // with every fighter on its own number, the partner grabbed P1 with Team Attack off while their hit teams
+    // matched (16 of 16 on 13.0.5 hardware, 2026-11-06). So teammates share their team color's number when
+    // Team Attack is off, as in a real team battle, and everyone has their own otherwise.
+    if TeamModule::team_no(module_accessor) as i32 != desired_hit_team {
+        TeamModule::set_team(module_accessor, desired_hit_team, false);
     }
 
     // Jostle only once per entry (a new object keeps the game's jostle team, which only affects pushing).
@@ -510,12 +542,31 @@ unsafe fn resolve_tread_target(target_id: i32) -> Option<usize> {
     None
 }
 
+/// Whether this is a CPU with a Held Item, still holding one. Its AI throws one within a few frames otherwise, even on Stop (Switch: CPU
+/// Peach's turnip, ITEM_THROW 9 frames after it was given).
+unsafe fn keeps_held_item(boma: *mut BattleObjectModuleAccessor) -> bool {
+    if !crate::common::is_training_mode() || !crate::common::is_fighter(&*boma) {
+        return false;
+    }
+    let entry_id = WorkModule::get_int(&mut *boma, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+    entry_id > 0
+        && !is_human_entry(entry_id)
+        && training_mod_consts::profile_of_with(entry_id, |p| p.held_item.variation()).is_some()
+        && ItemModule::is_have_item(&mut *boma, 0)
+}
+
 #[skyline::hook(offset = OFFSET_CHANGE_STATUS_REQ_SCRIPT)]
 unsafe fn change_status_req_script_hook(
     boma: *mut BattleObjectModuleAccessor,
     status_kind: i32,
     unk: bool,
 ) -> u64 {
+    if (status_kind == *FIGHTER_STATUS_KIND_ITEM_THROW || status_kind == *FIGHTER_STATUS_KIND_ITEM_THROW_DASH)
+        && keeps_held_item(boma)
+    {
+        return 0;
+    }
+
     // Only intercept TREAD_JUMP (attacker) in team mode.
     if !is_team_mode() || status_kind != *FIGHTER_STATUS_KIND_TREAD_JUMP {
         return call_original!(boma, status_kind, unk);
@@ -591,7 +642,7 @@ unsafe fn change_status_req_script_hook(
 //   2. During training FIM (player_idx=0): setup_native_fim_for_humans() writes
 //      valid controller slots and saved mappings into the input manager
 //   3. FIM dispatch loop fires natively for entries 2/3 (no extra calls needed)
-//   4. In set_cpu_controls: inject_human_input reads native FIM output from the
+//   4. In dtm_set_cpu_controls: inject_human_input reads native FIM output from the
 //      input manager's output array at input_mgr + 0x2B8 + entry * 8
 
 use crate::common::input::{
@@ -654,22 +705,38 @@ const DEFAULT_CONTROLLER_MAPPING: ControllerMapping = ControllerMapping {
     _34: [0; 0x1C],
 };
 
-/// Per-frame call counter for set_cpu_controls. Incremented each call,
-/// reset each frame from the FIM hook. The Nth call (1-indexed) corresponds
-/// to entry N (set_cpu_controls fires for entries 1, 2, 3 in order).
-static SET_CPU_CONTROLS_COUNTER: AtomicI32 = AtomicI32::new(0);
-
-/// Called from FIM hook (player_idx==0) once per frame to reset the counter.
-pub fn reset_cpu_controls_counter() {
-    SET_CPU_CONTROLS_COUNTER.store(0, Ordering::Relaxed);
-}
-
 /// Tracks which hardware npad each human entry is assigned to.
 /// Set during clone_write based on CSS panel data. -1 = not human or unassigned.
 static HUMAN_ENTRY_NPAD: [AtomicI32; 4] = [
     AtomicI32::new(-1), // entry 0 = P1, handled by FIM directly
     AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1),
 ];
+
+/// The Controller each human entry after P1 reads this frame (0: none), as `setup_native_fim_for_humans` assigned it.
+static HUMAN_ENTRY_CTRL: [AtomicUsize; 4] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
+
+/// The controller table slot (0-9) of each human entry after P1 (-1: none), and P1's.
+static HUMAN_ENTRY_SLOT: [AtomicI32; 4] = [AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1)];
+static P1_CONTROLLER_SLOT: AtomicI32 = AtomicI32::new(-1);
+
+/// The controller table slot a human entry plays with (P1's for entry 0; -1: none). Valid from P1's input frame on.
+pub fn human_entry_slot(entry_id: i32) -> i32 {
+    match entry_id {
+        0 => P1_CONTROLLER_SLOT.load(Ordering::Relaxed),
+        1..=3 => HUMAN_ENTRY_SLOT[entry_id as usize].load(Ordering::Relaxed),
+        _ => -1,
+    }
+}
+
+/// The Controller a human entry after P1 plays with (0: not human, or no controller this frame). Valid from P1's input
+/// frame on (`setup_native_fim_for_humans` runs at its start).
+pub fn human_entry_controller(entry_id: i32) -> usize {
+    if entry_id >= 1 && (entry_id as usize) < HUMAN_ENTRY_CTRL.len() {
+        HUMAN_ENTRY_CTRL[entry_id as usize].load(Ordering::Relaxed)
+    } else {
+        0
+    }
+}
 
 /// Returns the assigned npad for a human entry, or -1 if not human/unassigned.
 pub fn get_human_entry_npad(entry_id: i32) -> i32 {
@@ -936,15 +1003,13 @@ pub unsafe fn get_saved_ctrl_mapping(npad: i32) -> *const ControllerMapping {
     }
 }
 
-/// Called from set_cpu_controls AFTER call_original!.
-/// Uses the per-frame call counter to identify the entry (Nth call = entry N).
+/// Called from dtm_set_cpu_controls AFTER call_original!.
+/// `entry_id` is the entry this dtm_set_cpu_controls call is for, from its AI object.
 /// For human entries: reads native FIM output from the input manager's output
 /// array (populated by the dispatch loop after we set up valid controller slots).
 /// For CPU entries: no change (AI output is kept).
 /// Returns true if this is a human entry (caller should skip input_record).
-pub unsafe fn inject_human_input(cmi: *mut ControlModuleInternal) -> bool {
-    let entry_id = SET_CPU_CONTROLS_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
-
+pub unsafe fn inject_human_input(entry_id: i32, cmi: *mut ControlModuleInternal) -> bool {
     if entry_id < 1 || entry_id > 3 {
         return false;
     }
@@ -976,7 +1041,12 @@ pub unsafe fn inject_human_input(cmi: *mut ControlModuleInternal) -> bool {
     // which is also correct behavior (character stands still).
     let output_ptr = (input_mgr + 0x2B8 + entry_id as usize * 8) as *const MappedInputs;
     let mapped = core::ptr::read_volatile(output_ptr);
+    write_mapped_inputs(cmi, mapped);
+    true
+}
 
+/// Writes inputs to a fighter's control data, as a controller would.
+pub unsafe fn write_mapped_inputs(cmi: *mut ControlModuleInternal, mapped: MappedInputs) {
     use crate::training::input_record::{STICK_CLAMP_MULTIPLIER, STICK_NEUTRAL};
 
     // Convert MappedInputs → CMI format.
@@ -999,8 +1069,6 @@ pub unsafe fn inject_human_input(cmi: *mut ControlModuleInternal) -> bool {
     let rclamp_y = ((mapped.rstick_y as f32) * STICK_CLAMP_MULTIPLIER).clamp(-1.0, 1.0);
     (*cmi).clamped_rstick_x = if rclamp_x.abs() >= STICK_NEUTRAL { rclamp_x } else { 0.0 };
     (*cmi).clamped_rstick_y = if rclamp_y.abs() >= STICK_NEUTRAL { rclamp_y } else { 0.0 };
-
-    true
 }
 
 // ---------------------------------------------------------------------------
@@ -1111,14 +1179,14 @@ pub unsafe fn apply_profile_button_remap(
 // ---------------------------------------------------------------------------
 
 /// Saved BattleObjectModuleAccessor addresses per entry, for diagnostic
-/// cross-referencing against set_cpu_controls p_data values.
+/// cross-referencing against dtm_set_cpu_controls p_data values.
 static BOMA_FOR_ENTRY: [AtomicUsize; 4] = [
     AtomicUsize::new(0), AtomicUsize::new(0),
     AtomicUsize::new(0), AtomicUsize::new(0),
 ];
 
 /// Called from once_per_frame_per_fighter to save each entry's module_accessor
-/// address. This lets us match p_data values in set_cpu_controls against known
+/// address. This lets us match p_data values in dtm_set_cpu_controls against known
 /// entry addresses.
 pub unsafe fn track_boma_address(module_accessor: &mut BattleObjectModuleAccessor) {
     let entry_id =
@@ -1142,7 +1210,7 @@ pub unsafe fn track_boma_address(module_accessor: &mut BattleObjectModuleAccesso
 
 /// Tracks which entries were assigned as human at CSS.
 /// Index = entry_id (0..3). Set by clone_write_hook, read by input_record's
-/// set_cpu_controls hook to skip AI for human-controlled entries.
+/// dtm_set_cpu_controls hook to skip AI for human-controlled entries.
 static CSS_ENTRY_IS_HUMAN: [AtomicBool; 4] = [
     AtomicBool::new(true),  // entry 0 (P1) always human
     AtomicBool::new(false), // entry 1
@@ -1234,6 +1302,16 @@ const OFFSET_CSS_SETUP: usize = 0x1A20200;
 /// code never fires. Fix: temporarily change mode from 0xB→0x6 so panels get positioned.
 /// 1301: FUN_7101a25700, 1304: +0xB00 delta.
 const OFFSET_CSS_PANEL_LAYOUT: usize = 0x1A26200;
+
+/// Functions the mod hooks that another plugin also hooks. ssbu-online-deluxe hooks the panel layout.
+const SHARED_HOOK_OFFSETS: [usize; 1] = [OFFSET_CSS_PANEL_LAYOUT];
+
+/// See `hook_stub::make_relocatable`. Call while plugins load.
+pub unsafe fn make_shared_hooks_relocatable() {
+    for offset in SHARED_HOOK_OFFSETS {
+        crate::common::hook_stub::make_relocatable(offset);
+    }
+}
 
 /// Offset of the `ldr w19, [x20]` instruction inside the CSS restoration loop.
 /// This instruction loads the controller slot from the second BSS array entry.
@@ -1398,8 +1476,10 @@ const OFFSET_BTN_RULE_HANDLER: usize = 0x1db1910;
 /// 13.0.5: 0x32626e0 (the function changed; all 40 checked callers call it there).
 static OFFSET_RESOLVE_HASH_TO_KIND: LazyLock<usize> = LazyLock::new(|| by_version(0x3262130, 0x32626e0));
 
-/// Offset of check_char_availability (FUN_7103262710): returns character availability
-/// state: 0=available, 1=locked(base), 2=DLC not purchased, 3=DLC available, 4=unknown.
+/// Offset of check_char_availability (FUN_7103262710). Despite the name it reads ui_chara_db's static `fighter_type`
+/// (TAIGA-1-US-189, checked against ParamLabels and ui_chara_db.prc): 0 normal, 1 both (has an echo: Samus, Peach,
+/// Marth, Roy, Pit, Ryu, Simon), 2 closed (the Mii 'all' entry), 3 opened (an echo), 4 none. Not ownership: that is
+/// dlc_owned.rs.
 /// 13.0.5: 0x3262cc0 (the function changed; all 7 callers call it there).
 static OFFSET_CHECK_CHAR_AVAILABILITY: LazyLock<usize> = LazyLock::new(|| by_version(0x3262710, 0x3262cc0));
 
@@ -1428,7 +1508,30 @@ static TEAM_ATTACK_FLAG_BSS: LazyLock<usize> = LazyLock::new(|| by_version(0x52c
 static P2_TOGGLE_TIMER: AtomicU32 = AtomicU32::new(0);
 
 pub fn is_team_mode() -> bool {
-    TEAM_MODE.load(Ordering::Relaxed)
+    TEAM_MODE.load(Ordering::Relaxed) || crate::arena_probe::training_active()
+}
+
+// Experimental Arena bridge: CSS never ran the Doubles Training setup.
+// Do not invent local hardware mappings for the remote human.
+pub fn prepare_arena_training() {
+    for i in 0..4 {
+        CSS_ENTRY_IS_HUMAN[i].store(i<2, Ordering::Relaxed);
+        TEAM_COLORS[i].store(if i<2 {0}else{1}, Ordering::Relaxed);
+    }
+    invalidate_hit_teams();
+}
+
+/// Team/Solo changed. With jugeeya's plugin on the SD card, Team Training is ours and the rest his: route the shared
+/// hooks (TAIGA-1-US-30). Leaving Team, forget the controllers our input hook saved, because it stops running and they
+/// would go stale: the Team toggle then reads the controllers itself (poll_css_team_toggle).
+fn store_team_mode(team: bool) {
+    TEAM_MODE.store(team, Ordering::Relaxed);
+    crate::common::coexist::set_ours(team);
+    if !team && crate::common::coexist::is_active() {
+        for ptr in CONTROLLER_PTRS.iter() {
+            ptr.store(0, Ordering::Relaxed);
+        }
+    }
 }
 
 /// Whether two entries are on the same team (team mode only; their team colors).
@@ -1461,11 +1564,15 @@ pub unsafe fn sync_team_battle_flag() {
     let text_base = skyline::hooks::getRegionAddress(
         skyline::hooks::Region::Text,
     ) as usize;
-    let team_mode = TEAM_MODE.load(Ordering::Relaxed);
+    let team_mode = is_team_mode();
     let flag_ptr = (text_base + *TEAM_BATTLE_FLAG_BSS) as *mut u8;
-    core::ptr::write_volatile(flag_ptr, team_mode as u8);
     let attack_ptr = (text_base + *TEAM_ATTACK_FLAG_BSS) as *mut u8;
-    core::ptr::write_volatile(attack_ptr, (team_mode && team_attack_enabled()) as u8);
+    save_game_team_bytes(attack_ptr, flag_ptr);
+    core::ptr::write_volatile(flag_ptr, team_mode as u8);
+    // Arena practice keeps the room's own team attack rule; only Team Training sets it from the menu.
+    if !crate::arena_probe::training_active() {
+        core::ptr::write_volatile(attack_ptr, (team_mode && team_attack_enabled()) as u8);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1483,6 +1590,14 @@ static HID_POLL_CURRENT: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the hid polling thread has been started.
 static HID_POLL_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// The buttons held on any of this console's controllers, from the background hid polling thread (started on the first
+/// call). For a select's own controls (the Arena select's CPU panel toggle, TAIGA-1-US-197).
+pub(crate) fn hid_buttons() -> u64 {
+    ensure_hid_poll_thread();
+    HID_POLL_CURRENT.load(Ordering::Relaxed)
+}
+pub(crate) const HID_BUTTON_X: u64 = HID_X;
 
 /// Start the background hid polling thread (idempotent — only starts once).
 fn ensure_hid_poll_thread() {
@@ -1599,11 +1714,30 @@ unsafe fn poll_css_team_toggle() {
         just_x = just & HID_X != 0;
     }
 
+    // A on the title banner (title_banner_press_hook) does what X does.
+    if TITLE_BANNER_PRESSED.swap(false, Ordering::Relaxed) {
+        just_x = true;
+    }
+
     // X button: toggle team mode + re-layout CSS panels.
     if just_x {
-        let new_val = !TEAM_MODE.load(Ordering::Relaxed);
-        TEAM_MODE.store(new_val, Ordering::Relaxed);
         COOLDOWN.store(10, Ordering::Relaxed);
+        css_toggle_team_mode();
+    }
+}
+
+/// Team/Solo on the Training character select: what X does (poll_css_team_toggle), and the partner test's automatic
+/// doubles set-up (auto_doubles_css_step). Runs in the draw hook, as the X press does.
+unsafe fn css_toggle_team_mode() {
+    css_toggle_team_mode_with(TEAM_DEFAULT_SLOTS)
+}
+
+/// `css_toggle_team_mode` opening `team_slots` panels when it switches to Team (the partner test's set-up keeps 4: its fights
+/// were planned with player 4 an empty panel).
+unsafe fn css_toggle_team_mode_with(team_slots: u32) {
+    {
+        let new_val = !TEAM_MODE.load(Ordering::Relaxed);
+        store_team_mode(new_val);
         let scene = CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
         let orig_addr = PANEL_LAYOUT_ORIG_FN.load(Ordering::Relaxed);
         if scene != 0 && orig_addr != 0 {
@@ -1613,7 +1747,7 @@ unsafe fn poll_css_team_toggle() {
             // Set mode byte and re-invoke the original layout function directly.
             // 0x6 = smash-like (team flags visible), 0xB = training CSS mode.
             let new_mode: u32 = if new_val { 0x6 } else { 0xB };
-            let new_slots: u32 = if new_val { 4 } else { 2 };
+            let new_slots: u32 = if new_val { team_slots } else { 2 };
             // Read the OLD visible slot count before changing anything.
             // css_panel_layout uses the difference between X1 (old count)
             // and scene+0x160 (new count) to tear down / set up slots.
@@ -1626,9 +1760,9 @@ unsafe fn poll_css_team_toggle() {
             type PanelLayoutFn = unsafe extern "C" fn(*mut u8, u32, u32);
             let orig_fn: PanelLayoutFn = core::mem::transmute(orig_addr);
             if new_val {
-                // Expanding to teams: 2→4 slots.
+                // Expanding to teams: 2 -> `team_slots` shown, up to 4 allowed (the game's add button for a 4th).
                 core::ptr::write_volatile(scene_ptr.add(0x160) as *mut u32, new_slots);
-                core::ptr::write_volatile(scene_ptr.add(0x180) as *mut u32, new_slots);
+                core::ptr::write_volatile(scene_ptr.add(0x180) as *mut u32, 4);
                 core::ptr::write_volatile(mode_ptr, new_mode);
                 orig_fn(scene_ptr, old_slots, 1);
                 cache_panel_ptrs(scene_ptr);
@@ -1642,6 +1776,9 @@ unsafe fn poll_css_team_toggle() {
                 }
                 // The game's Team Battle: its flags, and A on a flag to change team.
                 DEFERRED_TEAM_BATTLE.store(1, Ordering::Relaxed);
+                if new_slots >= 3 {
+                    default_p3_cpu();
+                }
             } else {
                 // Collapsing to solo: reduce to 1 first so css_panel_layout
                 // tears down P2's cursor/token via its built-in cleanup,
@@ -1673,7 +1810,6 @@ unsafe fn poll_css_team_toggle() {
         } else {
             debug_log(&format!("CSS team toggle: team_mode={} (no scene/orig)", new_val));
         }
-        return;
     }
 }
 
@@ -1935,6 +2071,11 @@ unsafe fn get_hash_db() -> usize {
     core::ptr::read_volatile((inner + 0x168) as *const usize)
 }
 
+/// The game's character hash DB (for dlc_owned, TAIGA-1-US-189); 0 while it isn't up.
+pub(crate) fn hash_db() -> usize {
+    unsafe { get_hash_db() }
+}
+
 /// Check character availability via the game's native state function.
 /// Returns: 0=available, 1=locked(base), 2=DLC not purchased, 3=DLC available,
 /// 4=unknown. Returns -1 on failure (null pointers).
@@ -2007,7 +2148,7 @@ unsafe fn is_panel_random(player_index: usize) -> bool {
 
 /// Recursively search for a pane with the given name within the subtree rooted at `root`.
 /// Returns a mutable pointer to the first matching pane, or null.
-unsafe fn find_pane_by_name(root: *const Pane, name: &str) -> *mut Pane {
+pub(crate) unsafe fn find_pane_by_name(root: *const Pane, name: &str) -> *mut Pane {
     use skyline::nn::ui2d::PaneNode;
     if root.is_null() {
         return core::ptr::null_mut();
@@ -2035,10 +2176,18 @@ unsafe fn find_pane_by_name(root: *const Pane, name: &str) -> *mut Pane {
 // written/read from the draw hook (single thread).
 /// Cached "Training" title text pane (TextBox) — set to "Team Training" in team mode by update_title.
 static mut TRAINING_TEXT_PANE: *mut Pane = core::ptr::null_mut();
+/// Cached text box on the title banner (title/set_btn_02_title/.../set_txt_title_00): the same title as
+/// TRAINING_TEXT_PANE, on the banner Training shows instead of the plain title (TAIGA-1-US-16).
+static mut BANNER_TEXT_PANE: *mut Pane = core::ptr::null_mut();
 /// Cached spirit button panes (set_btn_sp) — always hidden in doubles mod.
 static mut SPIRIT_BTN_PANES: [*mut Pane; 4] = [core::ptr::null_mut(); 4];
 /// Cached nameplate container panes (set_btn_name) for repositioning when spirits hidden.
 static mut NAMEPLATE_CONTAINER_PANES: [*mut Pane; 4] = [core::ptr::null_mut(); 4];
+/// The character select's controller-join animation (set_parts_inout_00/set_lct_controller_entry). See
+/// hide_solo_join_animation.
+static mut JOIN_ANIM_PANE: *mut Pane = core::ptr::null_mut();
+/// Whether hide_solo_join_animation hid it, so Team Training gets it back.
+static JOIN_ANIM_HIDDEN: AtomicBool = AtomicBool::new(false);
 /// Cached medal (token) Parts pane pointers — set_medal_00..07.
 static mut CSS_MEDAL_PANES: [*mut Pane; 8] = [core::ptr::null_mut(); 8];
 /// Cached hand (cursor) Parts pane pointers — set_hand_00..07.
@@ -2049,7 +2198,7 @@ static FLAG_CACHE_SCENE: AtomicUsize = AtomicUsize::new(0);
 static FLAG_CACHE_ROOT: AtomicUsize = AtomicUsize::new(0);
 
 /// The direct child of `parent` with the given name, or null.
-unsafe fn find_child_by_name(parent: *const Pane, name: &str) -> *mut Pane {
+pub(crate) unsafe fn find_child_by_name(parent: *const Pane, name: &str) -> *mut Pane {
     use skyline::nn::ui2d::PaneNode;
     let sentinel = &(*parent).children_list as *const PaneNode as *mut PaneNode;
     let mut current = (*parent).children_list.next;
@@ -2071,7 +2220,7 @@ const TEAM_TITLE: &str = "Team Training";
 static TITLE_ORIGINAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// The text of a UTF-16 text box, or None when it can't be read safely.
-unsafe fn textbox_string(tb: &TextBox) -> Option<String> {
+pub(crate) unsafe fn textbox_string(tb: &TextBox) -> Option<String> {
     if tb.text_buf.is_null() || tb.is_utf8 || tb.text_len > tb.text_buf_len {
         return None;
     }
@@ -2106,6 +2255,125 @@ unsafe fn update_title(team_mode: bool) {
     };
     if current != want {
         tb.set_text_string(want);
+    }
+    // The same text on the banner that stands in for the title (TITLE_BANNER).
+    let banner = BANNER_TEXT_PANE;
+    if !banner.is_null() {
+        let btb = (*banner).as_textbox();
+        if textbox_string(btb).map_or(true, |s| s != want) {
+            btb.set_text_string(want);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Training's title as Smash mode's Solo Battle / Team Battle banner (TAIGA-1-US-16)
+// ---------------------------------------------------------------------------
+//
+// Smash mode's character select title is a button: a yellow banner with a drop-down arrow, "Solo Battle" or
+// "Team Battle", and A on it switches between them. Training's layout has the same banner (title/set_btn_02_title,
+// scene button 1) but its screen setup (FUN_7101a23a80) shows the plain title instead: it plays the title
+// animation "scene_title_txt_00" rather than "scene_title_btn" and disables button 1 (button vtable +0x1F8 with 0,
+// +0x388 with 1). The mod makes the same two calls Smash mode's setup makes, once per Training character select,
+// and writes "Training" / "Team Training" on the banner. A press on it shows up as the scene button group's pressed
+// id 1 (*(scene+0xE18) + 0x25C, read by the scene update at 0x1a2cf78); for Training's modes (0xB, and the mod's
+// 0x6) the game does nothing with it, so the mod turns it into the same switch as X.
+
+/// FUN_7103778300 (13.0.5) / FUN_7103777d50 (13.0.4): play a layout animation by name. x0 = the layout's
+/// animation holder, x1 = the animation's name, s0 = speed (the setup passes 1.0).
+static OFFSET_PLAY_LAYOUT_ANIM: LazyLock<usize> = LazyLock::new(|| by_version(0x3777d50, 0x3778300));
+/// Scene field: the scene's button group (back, banner, rules, ...), buttons in a map keyed by id at group+0x1B8.
+const SCENE_BUTTONS: usize = 0xE18;
+const BUTTON_ID_BANNER: i32 = 1;
+/// Scene field: pointer to the title layout object; its animation holder is at +0x10.
+const SCENE_TITLE_LAYOUT: usize = 0x198;
+
+/// The scene the banner was set up on (once per character select).
+static TITLE_BANNER_SCENE: AtomicUsize = AtomicUsize::new(0);
+/// The banner was pressed: X's switch runs at the next draw (poll_css_team_toggle), where X's runs.
+static TITLE_BANNER_PRESSED: AtomicBool = AtomicBool::new(false);
+
+/// The scene's button with this id (lower_bound in the button map, as the screen setup looks it up), or null.
+unsafe fn scene_button(scene: *mut u8, id: i32) -> *mut u64 {
+    let group = core::ptr::read_volatile(scene.add(SCENE_BUTTONS) as *const usize);
+    if group == 0 {
+        return core::ptr::null_mut();
+    }
+    let header = group + 0x1B8;
+    let mut node = core::ptr::read_volatile(header as *const usize);
+    let mut found = header;
+    let mut steps = 0;
+    while node != 0 && steps < 64 {
+        let key = core::ptr::read_volatile((node + 0x20) as *const i32);
+        if key >= id {
+            found = node;
+            node = core::ptr::read_volatile(node as *const usize);
+        } else {
+            node = core::ptr::read_volatile((node + 8) as *const usize);
+        }
+        steps += 1;
+    }
+    if found == header || core::ptr::read_volatile((found + 0x20) as *const i32) != id {
+        return core::ptr::null_mut();
+    }
+    core::ptr::read_volatile((found + 0x28) as *const *mut u64)
+}
+
+/// Show the banner and make it a live button, as Smash mode's setup does. MainThread, after the scene's update.
+unsafe fn setup_title_banner(scene: *mut u8) {
+    if TITLE_BANNER_SCENE.load(Ordering::Relaxed) == scene as usize {
+        return;
+    }
+    let button = scene_button(scene, BUTTON_ID_BANNER);
+    let title = core::ptr::read_volatile(scene.add(SCENE_TITLE_LAYOUT) as *const *const usize);
+    if button.is_null() || title.is_null() || (*title) == 0 {
+        return; // not built yet: try again next frame
+    }
+    let holder = core::ptr::read_volatile(((*title) + 0x10) as *const *mut u8);
+    if holder.is_null() {
+        return;
+    }
+    TITLE_BANNER_SCENE.store(scene as usize, Ordering::Relaxed);
+    TITLE_BANNER_PRESSED.store(false, Ordering::Relaxed);
+    let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+    type PlayAnimFn = unsafe extern "C" fn(*mut u8, *const u8, f32);
+    let play: PlayAnimFn = core::mem::transmute(text + *OFFSET_PLAY_LAYOUT_ANIM);
+    play(holder, b"scene_title_btn\0".as_ptr(), 1.0);
+    let vtable = *button as *const usize;
+    type SetEnabledFn = unsafe extern "C" fn(*mut u64, u32);
+    type SetLockedFn = unsafe extern "C" fn(*mut u64, u32, u32);
+    let set_enabled: SetEnabledFn = core::mem::transmute(*vtable.add(0x1F8 / 8));
+    let set_locked: SetLockedFn = core::mem::transmute(*vtable.add(0x388 / 8));
+    set_enabled(button, 1);
+    set_locked(button, 0, 0);
+    debug_log(&format!("title banner: shown and enabled on scene {:#x}", scene as usize));
+}
+
+/// Right after the scene update loads the pressed button's id (`ldr w26, [x8, #0x25c]` at 0x1a2cf78; x28 = scene),
+/// before it switches on it: same offset and registers in 13.0.4 and 13.0.5. The id is set and used inside the update,
+/// so it is read here rather than before or after the whole update.
+const OFFSET_SCENE_BUTTON_PRESSED: usize = 0x1A2CF7C;
+
+/// A press on the banner (pressed id 1 in Training's modes, where the game does nothing with it) queues X's switch.
+/// The load is skipped while the scene ignores its buttons (+0x174 set, or +0xF89): w26 then holds something else.
+#[skyline::hook(offset = OFFSET_SCENE_BUTTON_PRESSED, inline)]
+pub unsafe fn title_banner_press_hook(ctx: &mut skyline::hooks::InlineCtx) {
+    let scene = ctx.registers[28].x() as usize;
+    if scene == 0 || scene != CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed)
+        || TITLE_BANNER_SCENE.load(Ordering::Relaxed) != scene
+    {
+        return;
+    }
+    let scene = scene as *const u8;
+    let mode = core::ptr::read_volatile(scene.add(0x16C) as *const u32);
+    let busy = core::ptr::read_volatile(scene.add(0x174) as *const u32) != 0
+        || core::ptr::read_volatile(scene.add(0xF89) as *const u8) != 0;
+    if busy || (mode != CSS_MODE_TRAINING && mode != 0x6) {
+        return;
+    }
+    if ctx.registers[26].w() as i32 == BUTTON_ID_BANNER {
+        TITLE_BANNER_PRESSED.store(true, Ordering::Relaxed);
+        debug_log("title banner: pressed");
     }
 }
 
@@ -2225,6 +2493,34 @@ pub unsafe fn cpu_level_setup_hook(ctx: &mut skyline::hooks::InlineCtx) {
     }
 }
 
+/// An entry's AI mode as its AI uses it, and as the fighter's entry records it, for the test script.
+#[cfg(feature = "partner_test")]
+pub unsafe fn ai_mode_of(entry: i32) -> Option<(u8, u8)> {
+    let fm_singleton_ptr = read(&FIGHTER_MANAGER_ADDR);
+    if fm_singleton_ptr == 0 {
+        return None;
+    }
+    let fm = *(fm_singleton_ptr as *const usize);
+    if fm == 0 {
+        return None;
+    }
+    let inner = *(fm as *const usize);
+    if inner == 0 {
+        return None;
+    }
+    let fighter = *((inner + entry as usize * 8 + 0x20) as *const usize);
+    if fighter == 0 {
+        return None;
+    }
+    let stored = *((fighter + 53) as *const u8);
+    let holder = *((fighter + 16760) as *const usize);
+    if holder == 0 {
+        return Some((255, stored));
+    }
+    let ai = *((holder + 88) as *const usize);
+    Some((*((ai + 3080) as *const u8), stored))
+}
+
 /// Entries 1-3 that have a fighter in the match, in entry order.
 unsafe fn entries_present() -> Vec<i32> {
     let fm_singleton_ptr = read(&FIGHTER_MANAGER_ADDR);
@@ -2244,13 +2540,13 @@ unsafe fn entries_present() -> Vec<i32> {
 
 /// CPU entries in the match (fighter entry exists, not a human slot), in entry order.
 unsafe fn cpu_entries() -> Vec<i32> {
-    entries_present().into_iter().filter(|&e| !is_human_entry(e)).collect()
+    entries_present().into_iter().filter(|&e| !is_human_entry(e) && !solo_parked(e)).collect()
 }
 
 /// Entries 0-3 with a fighter in the match (P1 always), in entry order.
 unsafe fn players_present() -> Vec<i32> {
     let mut players = vec![0];
-    players.extend(entries_present());
+    players.extend(entries_present().into_iter().filter(|&e| !solo_parked(e)));
     players
 }
 
@@ -2416,9 +2712,16 @@ const DAMAGE_UNKNOWN: i32 = i32::MIN;
 const PLAYER_DAMAGE_TITLE_TEXT: &str = "Player Damage %";
 const PLAYER_DAMAGE_HELP_TEXT: &str = "Set each player's damage percent.";
 
-/// Each player's damage (entries 0-3), -1 until first seen. P1 starts from P1 Damage %, the others from CPU
-/// Damage %.
+/// Each player's damage (entries 0-3), -1 until first seen. Until the player's value is changed on the row
+/// (PLAYER_DAMAGE_SET), it follows the fighter's current damage while the menu is open (TAIGA-1-US-10); without a
+/// fighter to read, P1 starts from P1 Damage % and the others from CPU Damage %.
 static PLAYER_DAMAGE: [AtomicI32; 4] = [AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1)];
+/// The player's value was changed on the row this session. Only then does the menu apply it to the fighter, so
+/// opening the menu never touches the damage of a player nobody set.
+static PLAYER_DAMAGE_SET: [AtomicBool; 4] =
+    [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+/// The highest damage the row shows.
+const DAMAGE_MAX: i32 = 999;
 /// The damage last applied to each entry after P1, -1 = nothing yet.
 static PLAYER_DAMAGE_APPLIED: [AtomicI32; 4] = [AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1)];
 /// The player the row is editing.
@@ -2433,23 +2736,58 @@ static PLAYER_DAMAGE_PREV_ENTRY: AtomicI32 = AtomicI32::new(i32::MAX);
 static PLAYER_DAMAGE_PASS_APPLY: AtomicBool = AtomicBool::new(false);
 /// What the game's cache holds after our last apply. Anything else means the game wrote it.
 static PLAYER_DAMAGE_LAST_STORED: AtomicI32 = AtomicI32::new(DAMAGE_UNKNOWN);
+/// The value the hook last wrote into the row (+0xB44) itself, on a switch or when following a player's damage;
+/// DAMAGE_UNKNOWN before the first. While the row still holds it, nobody pressed Left/Right on it.
+static PLAYER_DAMAGE_ROW_WRITTEN: AtomicI32 = AtomicI32::new(DAMAGE_UNKNOWN);
 
 /// New Training session: every player starts from the menu's damage again.
 fn reset_player_damage() {
     for i in 0..4 {
         PLAYER_DAMAGE[i].store(-1, Ordering::Relaxed);
+        PLAYER_DAMAGE_SET[i].store(false, Ordering::Relaxed);
         PLAYER_DAMAGE_APPLIED[i].store(-1, Ordering::Relaxed);
     }
     PLAYER_DAMAGE_EDIT.store(0, Ordering::Relaxed);
     PLAYER_DAMAGE_ROW_ENTRY.store(-1, Ordering::Relaxed);
     PLAYER_DAMAGE_SWITCH.store(0, Ordering::Relaxed);
+    SOLO_PICK.store(0, Ordering::Relaxed);
+    SOLO_SWITCH.store(0, Ordering::Relaxed);
+    for p in &SOLO_PARKED {
+        p.store(false, Ordering::Relaxed);
+    }
     PLAYER_DAMAGE_PREV_ENTRY.store(i32::MAX, Ordering::Relaxed);
     PLAYER_DAMAGE_LAST_STORED.store(DAMAGE_UNKNOWN, Ordering::Relaxed);
+    PLAYER_DAMAGE_ROW_WRITTEN.store(DAMAGE_UNKNOWN, Ordering::Relaxed);
     PLAYER_DAMAGE_TITLE.reset();
-    P1_DAMAGE_ROW.store(0, Ordering::Relaxed);
-    P1_DAMAGE_ROW_ROOT.store(0, Ordering::Relaxed);
+    PLAYER_COUNT_TITLE.reset();
+    reset_kb_mode_panes();
     ROW_HELP.store(0, Ordering::Relaxed);
     ROW_HELP_ROOT.store(0, Ordering::Relaxed);
+}
+
+/// An entry's damage now, as the whole number the HUD shows (0-999); None without a fighter.
+unsafe fn current_damage(entry: i32) -> Option<i32> {
+    let fm_addr = training_mod_sync::read(&FIGHTER_MANAGER_ADDR);
+    if fm_addr == 0 {
+        return None;
+    }
+    let fm = *(fm_addr as *mut *mut app::FighterManager);
+    if fm.is_null() {
+        return None;
+    }
+    let fighter_entry = FighterManager::get_fighter_entry(fm, app::FighterEntryID(entry)) as *mut app::FighterEntry;
+    if fighter_entry.is_null() {
+        return None;
+    }
+    let boma = app::sv_battle_object::module_accessor(FighterEntry::current_fighter_id(fighter_entry) as u32);
+    if boma.is_null() {
+        return None;
+    }
+    let damage = DamageModule::damage(boma, 0);
+    if !damage.is_finite() {
+        return None;
+    }
+    Some((damage as i32).clamp(0, DAMAGE_MAX))
 }
 
 /// Redraws the CPU Damage % row's number, as the menu does when the value changes.
@@ -2485,47 +2823,69 @@ pub unsafe fn player_damage_apply_hook(ctx: &mut skyline::hooks::InlineCtx) {
     if entry <= PLAYER_DAMAGE_PREV_ENTRY.load(Ordering::Relaxed) {
         let game_cached = *cache;
         let players = players_present();
-        if PLAYER_DAMAGE_ROW_ENTRY.load(Ordering::Relaxed) < 0 {
-            // The row still holds the game's CPU Damage %: P1 starts from P1 Damage %, everyone else from it.
+        // A change on the row is that player's own setting from now on.
+        let row_entry = PLAYER_DAMAGE_ROW_ENTRY.load(Ordering::Relaxed);
+        if row_entry >= 0 && PLAYER_DAMAGE[row_entry as usize].load(Ordering::Relaxed) != *row_value {
+            PLAYER_DAMAGE[row_entry as usize].store(*row_value, Ordering::Relaxed);
+            PLAYER_DAMAGE_SET[row_entry as usize].store(true, Ordering::Relaxed);
+        }
+        // A player nobody set starts from the damage they have now (TAIGA-1-US-10). The game is paused while the
+        // menu is open, so this is the damage at the open.
+        for &e in &players {
+            if !PLAYER_DAMAGE_SET[e as usize].load(Ordering::Relaxed) {
+                if let Some(now) = current_damage(e) {
+                    PLAYER_DAMAGE[e as usize].store(now, Ordering::Relaxed);
+                }
+            }
+        }
+        if row_entry < 0 {
+            // No fighter to read: P1 starts from P1 Damage %, everyone else from the row's CPU Damage %.
             own_value(&PLAYER_DAMAGE, 0, *p1_value);
             for &e in &players[1..] {
                 own_value(&PLAYER_DAMAGE, e, *row_value);
             }
         }
         if let Some(mut edit) = edit_entry(&PLAYER_DAMAGE_EDIT, &players) {
-            let row_entry = PLAYER_DAMAGE_ROW_ENTRY.load(Ordering::Relaxed);
-            if row_entry == edit {
-                PLAYER_DAMAGE[edit as usize].store(*row_value, Ordering::Relaxed);
-            }
             let step = PLAYER_DAMAGE_SWITCH.swap(0, Ordering::Relaxed);
             if step != 0 && players.len() > 1 {
-                if row_entry >= 0 {
-                    PLAYER_DAMAGE[row_entry as usize].store(*row_value, Ordering::Relaxed);
-                }
                 edit = stepped_entry(&players, edit, step);
             }
-            if PLAYER_DAMAGE_ROW_ENTRY.swap(edit, Ordering::Relaxed) != edit {
-                let shown = own_value(&PLAYER_DAMAGE, edit, *row_value);
+            PLAYER_DAMAGE_ROW_ENTRY.store(edit, Ordering::Relaxed);
+            // Shown when the row switches players, or when the shown player's damage is followed.
+            let shown = own_value(&PLAYER_DAMAGE, edit, *row_value);
+            if *row_value != shown || row_entry != edit {
                 *row_value = shown;
                 set_damage_label(menu, shown);
+                PLAYER_DAMAGE_ROW_WRITTEN.store(shown, Ordering::Relaxed);
             }
             PLAYER_DAMAGE_EDIT.store(edit, Ordering::Relaxed);
         } else {
             PLAYER_DAMAGE_SWITCH.store(0, Ordering::Relaxed);
         }
-        // P1 goes through the game's own P1 Damage % path (its row is hidden), a frame later.
-        *p1_value = own_value(&PLAYER_DAMAGE, 0, *p1_value);
+        // P1 goes through the game's own P1 Damage % path (its row is hidden), a frame later; only once P1's value
+        // was set, so the game's whole-number apply never cuts P1's damage on its own.
+        if PLAYER_DAMAGE_SET[0].load(Ordering::Relaxed) {
+            *p1_value = own_value(&PLAYER_DAMAGE, 0, *p1_value);
+        }
 
-        // Every entry or none, each with its own damage: when an entry's damage changed, or the game wrote its
-        // cache. The game's own flag still counts when its cache matches the row (it also sets it in a state of
-        // its own, not only on a change). A session's first pass starts from the game's cache, so opening the
-        // menu doesn't reset damage the fighters took.
+        // Every set entry or none, each with its own damage: when a set entry's damage changed, or the game wrote
+        // its cache. The game's own flag still counts when its cache matches the row (it also sets it in a state
+        // of its own, not only on a change). A session's first pass starts from the game's cache, so opening the
+        // menu doesn't reset damage the fighters took. Entries nobody set are left alone (see below).
         if PLAYER_DAMAGE_LAST_STORED.load(Ordering::Relaxed) == DAMAGE_UNKNOWN {
             PLAYER_DAMAGE_LAST_STORED.store(game_cached, Ordering::Relaxed);
         }
+        // The game's own flag is ignored while the row holds a value the hook put there itself: the game raises it
+        // when the row's value changes, and a switch (or following a player's damage) changing it must not
+        // re-apply a set player's damage. Only Left/Right on the row does (TAIGA-1-US-10; on MORTALITY, R onto P3
+        // set at 12 put Falcon back from 18.7% to 12.0%).
+        let row_ours = *row_value == PLAYER_DAMAGE_ROW_WRITTEN.load(Ordering::Relaxed);
         let mut dirty = game_cached != PLAYER_DAMAGE_LAST_STORED.load(Ordering::Relaxed)
-            || (*apply_slot != 0 && game_cached == *row_value);
+            || (*apply_slot != 0 && game_cached == *row_value && !row_ours);
         for &e in &players[1..] {
+            if !PLAYER_DAMAGE_SET[e as usize].load(Ordering::Relaxed) {
+                continue;
+            }
             if PLAYER_DAMAGE_APPLIED[e as usize].load(Ordering::Relaxed) < 0 {
                 PLAYER_DAMAGE_APPLIED[e as usize].store(game_cached, Ordering::Relaxed);
             }
@@ -2535,6 +2895,12 @@ pub unsafe fn player_damage_apply_hook(ctx: &mut skyline::hooks::InlineCtx) {
     }
     PLAYER_DAMAGE_PREV_ENTRY.store(entry, Ordering::Relaxed);
 
+    // A player nobody set keeps the damage they have: the menu applies nothing to them (no whole-number cut, no
+    // new respawn damage, Nana untouched).
+    if !PLAYER_DAMAGE_SET[entry as usize].load(Ordering::Relaxed) {
+        *apply_slot = 0;
+        return;
+    }
     let desired = own_value(&PLAYER_DAMAGE, entry, *row_value);
     *damage_slot = desired;
     ctx.registers_f[8].set_s(desired as f32);
@@ -2562,53 +2928,457 @@ pub unsafe fn player_damage_setup_hook(ctx: &mut skyline::hooks::InlineCtx) {
     }
 }
 
-/// The menu's rows are items of focus groups (Other Settings' group at *(menu + 1960), the main page's at
-/// *(menu + 1976)): Up/Down move the focus, and the menu reads the newly focused item here, right after loading
-/// it (`cmn w20, #1` in sub_1bc0f30; x19 = menu, w20 = item id = cursor row, 13 = Quit Training, x0 = the group
-/// that reported it). Same in 13.0.4. With P1 Damage % (row 12) hidden, Down from Stale Moves (11) reported Quit
-/// Training (13), which the menu handles on its own path and which left the page (13.0.5 hardware).
-const OFFSET_MENU_FOCUS_CHANGED: usize = 0x1BC163C;
-/// Moves a focus group's focus: fn(group holder, item id, 0); the menu calls it the same way.
-fn offset_menu_set_focus() -> usize {
-    crate::common::offsets::by_version(0x37714D0, 0x3771A80)
-}
-/// The Other Settings page's focus group holder (a pointer to the group).
-const MENU_FOCUS_OTHERS: usize = 1960;
-const ROW_SPEED: i32 = 7;
-const ROW_STALE_MOVES: i32 = 11;
-const ROW_P1_DAMAGE: i32 = 12;
-const ROW_QUIT_TRAINING: i32 = 13;
+// ---------------------------------------------------------------------------
+// Doubles/Singles knockback mode (DTM-7), in the main page's Trajectory Guide row
+// ---------------------------------------------------------------------------
+//
+// What the game does with the number of fighters (13.0.5; SSBU Reversing Agent docs/KB_PLAYER_COUNT.md):
+// - FighterManager +0xF0 is a damage multiplier: battle_object.prc's unnamed list 0x1af80fd893 (1.2 for two
+//   fighters, 1.0 for three to eight). The game sets it with two 1-on-1 flags, +0xEA (Bayonetta's Witch Time
+//   screen effect) and +0xEB (the just-shield hitlag params and the cut-in), in FUN_710155c020 (Training: from
+//   No. of CPUs, on a change) and at match setup (FUN_71014d91a0, from the entry count, for some modes).
+// - The same Training code picks the hitlag cut (rule 13 of PARTNER_KNOCKBACK.md) from list 0x192e58d48b by
+//   min(fighters, 8) - 2 (1, 0.925, 0.862, ...) and stores it as param 0x192e58d48b.
+// - Knockback takes the hitbox's own damage (D) and the target's percent after the hit (p); the multiplier only
+//   reaches it through p.
+// In team mode the main page's Trajectory Guide row becomes this toggle: Doubles uses the four-fighter values,
+// Singles the two-fighter ones, whatever the fighter count. Trajectory Guide moves to Other Settings' last row,
+// which in team mode is free (Player Damage % covers P1 Damage %).
 
-/// In team mode the focus never reaches the hidden P1 Damage % row: Down from Stale Moves wraps to Speed, as Down
-/// from the last row does in vanilla, and anything else that lands on it goes to Stale Moves.
-#[skyline::hook(offset = OFFSET_MENU_FOCUS_CHANGED, inline)]
-pub unsafe fn menu_focus_hook(ctx: &mut skyline::hooks::InlineCtx) {
-    if !is_team_mode() {
+/// The Training menu's row value getter and setter: fn(adapter, &row) -> value and fn(adapter, &row, &value),
+/// with the menu at *(adapter + 8) (sub_1bbab50 / sub_1bbacc0). Both builds' vtables point at the same offsets
+/// (13.0.4 0x3cfddd8 / 0x3cfdd30, 13.0.5 0x3cfedd8 / 0x3cfed30); the getter's bytes differ only in its switch's
+/// jump-table address.
+const OFFSET_TRAINING_ROW_GET: usize = 0x1BBAB50;
+const OFFSET_TRAINING_ROW_SET: usize = 0x1BBACC0;
+/// fn(param store, hash40) -> *mut f32, a battle param's live value (FUN_71003ca970; same bytes in both builds).
+const OFFSET_PARAM_REF: usize = 0x3CA970;
+/// The game's battle param holder (DAT_71052b8540): *holder = the battle_object values (the per-count lists at
+/// +0x2E0 hitlag cut and +0x2F8 damage multiplier), holder[4] = the live param store.
+fn offset_battle_params() -> usize {
+    by_version(0x52B7540, 0x52B8540)
+}
+const PARAM_HITSTOP_CUT: u64 = 0x192E58D48B;
+const FM_DAMAGE_MUL: usize = 0xF0;
+const FM_ONE_ON_ONE_EA: usize = 0xEA;
+const FM_ONE_ON_ONE_EB: usize = 0xEB;
+/// Index into the per-count lists: min(fighters, 8) - 2.
+const COUNT_INDEX_SINGLES: usize = 0;
+const COUNT_INDEX_DOUBLES: usize = 2;
+
+const ROW_TRAJECTORY: u32 = 3;
+const ROW_P1_DAMAGE: u32 = 12;
+const ROW_KB_MODE: i32 = 3;
+const ROW_TRAJECTORY_MOVED: i32 = 12;
+const MENU_TRAJECTORY: usize = 0xB49;
+
+const KB_MODE_TITLE: &str = "Knockback Mode";
+const KB_MODE_DOUBLES: &str = "Doubles";
+const KB_MODE_SINGLES: &str = "Singles";
+const KB_MODE_HELP_DOUBLES: &str = "Damage and knockback as in a 4-player match.";
+const KB_MODE_HELP_SINGLES: &str = "Damage and knockback as in a 1-on-1 (1.2x damage).";
+const TRAJECTORY_TITLE: &str = "Trajectory Guide";
+const TRAJECTORY_ON: &str = "On";
+const TRAJECTORY_OFF: &str = "Off";
+const TRAJECTORY_HELP_ON: &str = "Show the path launched fighters will take.";
+const TRAJECTORY_HELP_OFF: &str = "Don't show the path launched fighters will take.";
+
+/// Doubles (true, the default) or Singles knockback mode. Kept for the boot, not saved.
+static KB_DOUBLES: AtomicBool = AtomicBool::new(true);
+
+pub fn kb_mode_doubles() -> bool {
+    KB_DOUBLES.load(Ordering::Relaxed)
+}
+
+/// In team mode row 3 (Trajectory Guide) reads the knockback mode (1 = Doubles) and row 12 (P1 Damage %) reads
+/// Trajectory Guide.
+#[skyline::hook(offset = OFFSET_TRAINING_ROW_GET)]
+pub unsafe fn training_row_get_hook(adapter: *mut u8, row: *const u32) -> u32 {
+    // Arena practice shows the native rows as they are (its own menu adapter, arena_native_menu).
+    if is_team_mode() && !crate::training::arena_native_menu::owns_row_set() && !adapter.is_null() && !row.is_null() {
+        let menu = *(adapter.add(8) as *const *mut u8);
+        if !menu.is_null() {
+            match *row {
+                ROW_TRAJECTORY => return kb_mode_doubles() as u32,
+                ROW_P1_DAMAGE => return *menu.add(MENU_TRAJECTORY) as u32,
+                _ => {}
+            }
+        }
+    }
+    call_original!(adapter, row)
+}
+
+/// In team mode row 3 sets the knockback mode through the game's own On/Off path (its switch animation and
+/// sound), keeping Trajectory Guide's byte as it was; row 12 flips Trajectory Guide on any change and leaves
+/// P1 Damage % (+0xB64, which the mod uses for P1's damage) alone. Labels are drawn in cpu_behavior_menu_draw.
+// ---------------------------------------------------------------------------
+// One CPU: which one stays (TAIGA-1-US-196)
+// ---------------------------------------------------------------------------
+// With one CPU on No. of Players, L/R on that row picks which CPU stays. The game keeps the entries up to its count
+// (+0xB40) and rebuilds them at every reset (FUN_7101508ba0 runs over count + 1 entries), so a later CPU needs the
+// count raised to it: the CPUs before it are parked, as online's No. of CPUs 1 parks CPU 2 (arena_native_menu):
+// STANDBY, hidden, no AI, held there every frame (a reset puts them back in play, the next frame parks them again).
+
+/// The CPU entry kept alone with earlier CPUs parked, or 0 when no CPU is parked (the game's own entries).
+static SOLO_PICK: AtomicI32 = AtomicI32::new(0);
+/// A pending L/R step on the No. of Players row (-1 or 1), from the menu draw.
+static SOLO_SWITCH: AtomicI32 = AtomicI32::new(0);
+/// The HUD panels p2-p4 as last set for a parked CPU; shown once when it comes back.
+static SOLO_PANEL_HIDDEN: [AtomicBool; 3] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+/// Set while the mod itself calls the row setter, so the hook passes it through.
+static SOLO_INTERNAL: AtomicBool = AtomicBool::new(false);
+/// Each entry's parked state as last applied to its fighter, so bringing one back happens once.
+static SOLO_PARKED: [AtomicBool; 4] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+
+unsafe fn game_cpu_count() -> i32 {
+    if TRAINING_MENU_ADDR.is_null() {
+        return 0;
+    }
+    core::ptr::read_volatile((TRAINING_MENU_ADDR as *const u8).add(MENU_CPU_COUNT) as *const u32) as i32
+}
+
+/// The entries 1-3 that are CPU slots (not humans picked at CSS).
+fn solo_candidates() -> Vec<i32> {
+    (1..4).filter(|&e| !is_human_entry(e)).collect()
+}
+
+/// The highest human entry within the game's count (0 when P1 is the only human there).
+fn highest_human(count: i32) -> i32 {
+    (1..=count.min(3)).filter(|&e| is_human_entry(e)).max().unwrap_or(0)
+}
+
+/// Whether entry `entry` is a CPU parked because the player chose another CPU to stay alone.
+pub unsafe fn solo_parked(entry: i32) -> bool {
+    let pick = SOLO_PICK.load(Ordering::Relaxed);
+    pick != 0 && is_team_mode() && !crate::training::arena::active() && (1..=game_cpu_count()).contains(&entry) && entry != pick && !is_human_entry(entry)
+}
+
+/// CPUs in play: the game's CPU entries less the parked ones.
+unsafe fn solo_cpus_in_play() -> usize {
+    let count = game_cpu_count();
+    solo_candidates().into_iter().filter(|&e| e <= count && !solo_parked(e)).count()
+}
+
+/// Calls the game's row setter for the count, past the hook's own handling.
+unsafe fn solo_set_count(count: i32) {
+    if TRAINING_MENU_ADDR.is_null() {
         return;
     }
-    let menu = ctx.registers[19].x() as *mut u8;
-    let holder = menu.add(MENU_FOCUS_OTHERS);
-    if menu.is_null() || *(holder as *const u64) != ctx.registers[0].x() {
+    let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+    let holder = [0usize, TRAINING_MENU_ADDR as usize];
+    let setter: unsafe extern "C" fn(usize, *const u32, *const u32) = core::mem::transmute(text + OFFSET_TRAINING_ROW_SET);
+    SOLO_INTERNAL.store(true, Ordering::Relaxed);
+    setter(holder.as_ptr() as usize, &(ROW_PLAYER_COUNT as u32), &(count as u32));
+    SOLO_INTERNAL.store(false, Ordering::Relaxed);
+}
+
+/// Whether L/R on the No. of Players row switches CPU: one CPU in play and another CPU slot to choose.
+unsafe fn solo_switchable() -> bool {
+    // Online Arena practice has its own (arena_native_menu: No. of CPUs, L/R).
+    is_team_mode() && !crate::training::arena::active() && solo_cpus_in_play() == 1 && solo_candidates().len() > 1
+}
+
+/// Applies a pending L/R step: the next CPU slot stays, the count is raised or lowered to it, earlier CPUs parked.
+unsafe fn solo_apply_switch() {
+    let step = SOLO_SWITCH.swap(0, Ordering::Relaxed);
+    if step == 0 || !solo_switchable() {
         return;
     }
-    let new = ctx.registers[20].w() as i32;
-    let current = *(menu.add(MENU_CURSOR_ROW) as *const i32);
-    let want = match (current, new) {
-        (ROW_STALE_MOVES, ROW_P1_DAMAGE) | (ROW_STALE_MOVES, ROW_QUIT_TRAINING) => ROW_SPEED,
-        (_, ROW_P1_DAMAGE) => ROW_STALE_MOVES,
+    let candidates = solo_candidates();
+    let count = game_cpu_count();
+    let pick = SOLO_PICK.load(Ordering::Relaxed);
+    let current = if pick != 0 { pick } else { candidates.iter().copied().find(|&e| e <= count).unwrap_or(candidates[0]) };
+    let at = candidates.iter().position(|&e| e == current).unwrap_or(0) as i32;
+    let next = candidates[(at + step).rem_euclid(candidates.len() as i32) as usize];
+    let new_count = next.max(highest_human(count)).clamp(1, 3);
+    // No CPU to park when the chosen one is the first CPU slot: the game's own count does it.
+    let parks = candidates.iter().any(|&e| e <= new_count && e != next);
+    SOLO_PICK.store(if parks { next } else { 0 }, Ordering::Relaxed);
+    if new_count != count {
+        solo_set_count(new_count);
+    }
+}
+
+/// The row setter for No. of Players while a CPU is parked: Right goes to two CPUs (the first two CPU slots), the
+/// game's way; Left stays at one. Returns the count to pass on, or None to leave the row as it is.
+unsafe fn solo_row_set(asked: i32) -> Option<i32> {
+    let count = game_cpu_count();
+    if SOLO_PICK.load(Ordering::Relaxed) == 0 || asked == count {
+        return Some(asked);
+    }
+    if asked < count {
+        return None;
+    }
+    SOLO_PICK.store(0, Ordering::Relaxed);
+    let candidates = solo_candidates();
+    let second = candidates.get(1).copied().unwrap_or(3);
+    Some(second.max(highest_human(count)).clamp(1, 3))
+}
+
+/// Right on No. of Players while the last CPU slot is the one kept: the game's count is already 3, its highest, so the
+/// game never asks for more and `solo_row_set` isn't called with a step. Goes to two CPUs as Right does below 3. Called on
+/// release, so the game can't take the same press as a second step.
+unsafe fn solo_right_at_max() {
+    if SOLO_PICK.load(Ordering::Relaxed) == 0 || crate::training::arena::active() || game_cpu_count() != 3 {
+        return;
+    }
+    if let Some(count) = solo_row_set(4) {
+        solo_set_count(count);
+    }
+}
+
+/// Every frame for each fighter in team mode: holds a parked CPU out of play, or brings it back once. Returns
+/// whether the fighter is parked (the caller skips its CPU behavior).
+pub unsafe fn solo_park_tick(boma: &mut BattleObjectModuleAccessor, entry: i32) -> bool {
+    if !(1..4).contains(&entry) {
+        return false;
+    }
+    let want = solo_parked(entry);
+    let was = SOLO_PARKED[entry as usize].swap(want, Ordering::Relaxed);
+    if want {
+        let status = StatusModule::status_kind(boma);
+        if status != *FIGHTER_STATUS_KIND_STANDBY && status != *FIGHTER_STATUS_KIND_DEAD {
+            KineticModule::clear_speed_all(boma);
+            StatusModule::change_status_request(boma, *FIGHTER_STATUS_KIND_STANDBY, false);
+        }
+        VisibilityModule::set_whole(boma, false);
+        return true;
+    }
+    if was {
+        KineticModule::clear_speed_all(boma);
+        let pos = smash::phx::Vector3f { x: -30.0 + 20.0 * entry as f32, y: 12.0, z: 0.0 };
+        PostureModule::set_pos(boma, &pos);
+        PostureModule::set_lr(boma, -1.0);
+        VisibilityModule::set_whole(boma, true);
+        StatusModule::change_status_request(boma, *FIGHTER_STATUS_KIND_FALL, false);
+    }
+    false
+}
+
+#[skyline::hook(offset = OFFSET_TRAINING_ROW_SET)]
+pub unsafe fn training_row_set_hook(adapter: *mut u8, row: *const u32, value: *const u32) {
+    if crate::training::arena_native_menu::owns_row_set() {
+        let original = |h: usize, r: *const u32, v: *const u32| call_original!(h as *mut u8, r, v);
+        crate::training::arena_native_menu::arena_native_set(adapter as usize, row, value, &original);
+        return;
+    }
+    if is_team_mode() && !adapter.is_null() && !row.is_null() && !value.is_null() {
+        let menu = *(adapter.add(8) as *const *mut u8);
+        if !menu.is_null() {
+            match *row {
+                0 if !SOLO_INTERNAL.load(Ordering::Relaxed) => {
+                    match solo_row_set(*value as i32) {
+                        Some(count) => call_original!(adapter, row, &(count as u32)),
+                        None => {}
+                    }
+                    return;
+                }
+                ROW_TRAJECTORY => {
+                    let doubles = *value != 0;
+                    let trajectory = *menu.add(MENU_TRAJECTORY);
+                    // The game's own path only redraws (and stores) when the value differs from the byte.
+                    *menu.add(MENU_TRAJECTORY) = kb_mode_doubles() as u8;
+                    call_original!(adapter, row, value);
+                    *menu.add(MENU_TRAJECTORY) = trajectory;
+                    KB_DOUBLES.store(doubles, Ordering::Relaxed);
+                    return;
+                }
+                ROW_P1_DAMAGE => {
+                    let current = *menu.add(MENU_TRAJECTORY) != 0;
+                    let asked = *value as i32;
+                    if asked != current as i32 {
+                        *menu.add(MENU_TRAJECTORY) = (!current) as u8;
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+    call_original!(adapter, row, value)
+}
+
+/// The game's live knockback-count values: FighterManager's damage multiplier and 1-on-1 flags, and the hitlag cut
+/// param; with the per-count lists they are read from (damage, cut). None until the battle is set up.
+unsafe fn kb_targets() -> Option<(*mut f32, *mut bool, *mut bool, *mut f32, *const f32, *const f32)> {
+    let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+    let holder = *((text + offset_battle_params()) as *const usize);
+    if holder == 0 {
+        return None;
+    }
+    let values = *(holder as *const usize);
+    let store = *((holder + 0x20) as *const usize);
+    if values == 0 || store == 0 {
+        return None;
+    }
+    let damage_list = *((values + 0x2F8) as *const *const f32);
+    let cut_list = *((values + 0x2E0) as *const *const f32);
+    if damage_list.is_null() || cut_list.is_null() {
+        return None;
+    }
+    let fm_singleton = read(&FIGHTER_MANAGER_ADDR);
+    if fm_singleton == 0 {
+        return None;
+    }
+    let fm = *(fm_singleton as *const usize);
+    if fm == 0 {
+        return None;
+    }
+    let inner = *(fm as *const usize);
+    if inner == 0 {
+        return None;
+    }
+    type ParamRefFn = unsafe extern "C" fn(usize, u64) -> *mut f32;
+    let param_ref: ParamRefFn = core::mem::transmute(text + OFFSET_PARAM_REF);
+    let cut = param_ref(store, PARAM_HITSTOP_CUT);
+    if cut.is_null() {
+        return None;
+    }
+    Some(((inner + FM_DAMAGE_MUL) as *mut f32, (inner + FM_ONE_ON_ONE_EA) as *mut bool,
+          (inner + FM_ONE_ON_ONE_EB) as *mut bool, cut, damage_list, cut_list))
+}
+
+/// Every frame in team mode: the damage multiplier, the 1-on-1 flags and the hitlag cut the game would use for
+/// four fighters (Doubles) or two (Singles), from the game's own lists.
+pub unsafe fn apply_kb_mode() {
+    apply_kb_values(kb_mode_doubles());
+}
+
+/// The four-fighter (Doubles) or two-fighter (Singles) values, whatever the fighter count: offline from this console's
+/// Knockback Mode row, in Arena practice from the shared row (TAIGA-1-US-215), on both consoles the same frame.
+pub unsafe fn apply_kb_values(doubles: bool) {
+    let Some((damage, ea, eb, cut, damage_list, cut_list)) = kb_targets() else {
+        return;
+    };
+    let index = if doubles { COUNT_INDEX_DOUBLES } else { COUNT_INDEX_SINGLES };
+    *damage = *damage_list.add(index);
+    *ea = !doubles;
+    *eb = !doubles;
+    *cut = *cut_list.add(index);
+}
+
+/// Arena practice (TAIGA-1-US-215): the values the match had before the practice first set them, put back at its end
+/// (`arena_kb_end`), so a later match never keeps a Singles practice's values (the hitlag cut is a global param).
+static KB_SAVED: std::sync::Mutex<Option<(f32, bool, bool, f32)>> = std::sync::Mutex::new(None);
+
+/// Arena practice: the shared Knockback Mode, saving the match's own values the first time.
+pub unsafe fn arena_kb_apply(doubles: bool) {
+    let Some((damage, ea, eb, cut, _, _)) = kb_targets() else {
+        return;
+    };
+    if let Ok(mut saved) = KB_SAVED.lock() {
+        if saved.is_none() {
+            *saved = Some((*damage, *ea, *eb, *cut));
+        }
+    }
+    apply_kb_values(doubles);
+}
+
+/// Arena practice is over on this console: the match's own values back (the fighter manager's only while it exists).
+pub unsafe fn arena_kb_end() {
+    let Some((d, a, b, c)) = KB_SAVED.lock().ok().and_then(|mut s| s.take()) else {
+        return;
+    };
+    if let Some((damage, ea, eb, cut, _, _)) = kb_targets() {
+        *damage = d;
+        *ea = a;
+        *eb = b;
+        *cut = c;
+    }
+}
+
+/// The value text panes (set_txt_val and set_txt_val_old) of a row part, cached for its layout root.
+struct RowValue {
+    row_name: &'static str,
+    row: AtomicUsize,
+    root: AtomicUsize,
+}
+
+impl RowValue {
+    const fn new(row_name: &'static str) -> Self {
+        RowValue { row_name, row: AtomicUsize::new(0), root: AtomicUsize::new(0) }
+    }
+
+    fn reset(&self) {
+        self.row.store(0, Ordering::Relaxed);
+        self.root.store(0, Ordering::Relaxed);
+    }
+
+    unsafe fn pane(&self, root: &Pane) -> *mut Pane {
+        cached_pane(root, &self.row, &self.root, self.row_name)
+    }
+
+    /// Shows `now`, with `before` in the old-value pane the switch animation slides out.
+    unsafe fn set(&self, root: &Pane, now: &str, before: &str) {
+        let row = self.pane(root);
+        if row.is_null() {
+            return;
+        }
+        for (name, text) in [("set_txt_val", now), ("set_txt_val_old", before)] {
+            let pane = find_pane_by_name(row, name);
+            if pane.is_null() {
+                continue;
+            }
+            let tb = (*pane).as_textbox();
+            if textbox_string(tb).as_deref() != Some(text) {
+                tb.set_text_string(text);
+            }
+        }
+    }
+}
+
+static KB_MODE_TITLE_ROW: RowTitle = RowTitle::new("set_main_03");
+static KB_MODE_VALUE: RowValue = RowValue::new("set_main_03");
+static TRAJECTORY_TITLE_ROW: RowTitle = RowTitle::new("set_others_05");
+static TRAJECTORY_VALUE: RowValue = RowValue::new("set_others_05");
+
+fn reset_kb_mode_panes() {
+    KB_MODE_TITLE_ROW.reset();
+    KB_MODE_VALUE.reset();
+    TRAJECTORY_TITLE_ROW.reset();
+    TRAJECTORY_VALUE.reset();
+}
+
+/// Team mode: Knockback Mode in the main page's third row, Trajectory Guide in Other Settings' last row, each
+/// with its own value text and help. Outside team mode the titles go back to the game's.
+unsafe fn kb_mode_menu_draw(root: &Pane, menu: *const u8, team: bool, cursor: i32) {
+    if !team {
+        KB_MODE_TITLE_ROW.update(root, None, None);
+        TRAJECTORY_TITLE_ROW.update(root, None, None);
+        return;
+    }
+    let doubles = kb_mode_doubles();
+    let trajectory = *menu.add(MENU_TRAJECTORY) != 0;
+    KB_MODE_TITLE_ROW.update(root, None, Some(KB_MODE_TITLE));
+    // The game's own (localized) Trajectory Guide title, as read off its row before the rename.
+    let trajectory_title = KB_MODE_TITLE_ROW.original.lock().unwrap().clone();
+    TRAJECTORY_TITLE_ROW.update(root, None, Some(trajectory_title.as_deref().unwrap_or(TRAJECTORY_TITLE)));
+    let (now, before) = if doubles { (KB_MODE_DOUBLES, KB_MODE_SINGLES) } else { (KB_MODE_SINGLES, KB_MODE_DOUBLES) };
+    KB_MODE_VALUE.set(root, now, before);
+    let (now, before) = if trajectory { (TRAJECTORY_ON, TRAJECTORY_OFF) } else { (TRAJECTORY_OFF, TRAJECTORY_ON) };
+    TRAJECTORY_VALUE.set(root, now, before);
+    let row = TRAJECTORY_VALUE.pane(root);
+    if !row.is_null() {
+        (*row).set_visible(true);
+    }
+
+    let help_text = match cursor {
+        ROW_KB_MODE if doubles => KB_MODE_HELP_DOUBLES,
+        ROW_KB_MODE => KB_MODE_HELP_SINGLES,
+        ROW_TRAJECTORY_MOVED if trajectory => TRAJECTORY_HELP_ON,
+        ROW_TRAJECTORY_MOVED => TRAJECTORY_HELP_OFF,
         _ => return,
     };
-    type SetFocusFn = unsafe extern "C" fn(*mut u8, i32, i32);
-    let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
-    let set_focus: SetFocusFn = core::mem::transmute(text + offset_menu_set_focus());
-    set_focus(holder, want, 0);
-    ctx.registers[20].set_w(want as u32);
+    let help = cached_pane(root, &ROW_HELP, &ROW_HELP_ROOT, "set_txt_help_00");
+    if !help.is_null() {
+        let tb = (*help).as_textbox();
+        if textbox_string(tb).as_deref() != Some(help_text) {
+            tb.set_text_string(help_text);
+        }
+    }
 }
 
-/// Other Settings' P1 Damage % row (set_others_05) and the help footer's row text (set_txt_help_00), with the
-/// layout root they were found in.
-static P1_DAMAGE_ROW: AtomicUsize = AtomicUsize::new(0);
-static P1_DAMAGE_ROW_ROOT: AtomicUsize = AtomicUsize::new(0);
+/// The help footer's row text (set_txt_help_00), with the layout root it was found in.
 static ROW_HELP: AtomicUsize = AtomicUsize::new(0);
 static ROW_HELP_ROOT: AtomicUsize = AtomicUsize::new(0);
 
@@ -2721,6 +3491,37 @@ impl RowTitle {
 
 static CPU_BEHAVIOR_TITLE: RowTitle = RowTitle::new("set_main_04");
 static PLAYER_DAMAGE_TITLE: RowTitle = RowTitle::new("set_main_01");
+/// The main page's first row, the game's "No. of CPUs" (+0xB40, cursor row 0). Team Training lets several humans
+/// play and every fighter is a player, so in team mode it reads "No. of Players" and shows the fighter count: the
+/// game's value (the entries after P1, clamped to 1-3 by the menu handler, FUN_7101bbacc0 case 0 on 13.0.5) plus
+/// P1, so 2-4 on screen. The game keeps reading its own value. Solo keeps the game's title and number (DTM-5).
+static PLAYER_COUNT_TITLE: RowTitle = RowTitle::new("set_main_00");
+const PLAYER_COUNT_TITLE_TEXT: &str = "No. of Players";
+const PLAYER_COUNT_HELP_TEXT: &str = "Increase or decrease the number of players.";
+const ROW_PLAYER_COUNT: i32 = 0;
+const MENU_CPU_COUNT: usize = 0xB40;
+/// The No. of CPUs row's label holder: the menu writes the number into the text box at holder + 16, as with
+/// MENU_CPU_DAMAGE_LABEL (FUN_7101bbacc0 case 0, `*(menu + 0x3b0) + 0x10`, on 13.0.5).
+const MENU_CPU_COUNT_LABEL: usize = 0x3B0;
+
+/// Team mode: the row's number as players (P1 included), rewritten whenever the menu has drawn its own value.
+unsafe fn update_player_count_label(menu: *const u8) {
+    let holder = *(menu.add(MENU_CPU_COUNT_LABEL) as *const usize);
+    if holder == 0 {
+        return;
+    }
+    let tb = *((holder + 16) as *const *mut TextBox);
+    if tb.is_null() {
+        return;
+    }
+    let cpus = core::ptr::read_volatile(menu.add(MENU_CPU_COUNT) as *const u32);
+    // Parked CPUs (TAIGA-1-US-196) aren't players.
+    let parked = (1..=cpus as i32).filter(|&e| solo_parked(e)).count() as u32;
+    let want = (cpus + 1 - parked).to_string();
+    if textbox_string(&*tb).as_deref() != Some(want.as_str()) {
+        (*tb).set_text_string(&want);
+    }
+}
 
 /// Whether a pane is named exactly `name`.
 unsafe fn pane_named(pane: *const Pane, name: &str) -> bool {
@@ -2731,7 +3532,7 @@ unsafe fn pane_named(pane: *const Pane, name: &str) -> bool {
         && stored[bytes.len()] == 0
 }
 
-/// L (bit 0), R (bit 1) and A (bit 2) held on any controller, from the game's controller state (a GameCube
+/// L (bit 0), R (bit 1), A (bit 2) and Right (bit 3) held on any controller, from the game's controller state (a GameCube
 /// controller's L and R triggers read as l() and r() there too), or from the HID poll before the game has
 /// controllers.
 unsafe fn switch_buttons_held() -> u64 {
@@ -2744,7 +3545,8 @@ unsafe fn switch_buttons_held() -> u64 {
             let b = (*(addr as *const Controller)).current_buttons;
             held |= (b.l() || b.real_digital_l()) as u64
                 | ((b.r() || b.real_digital_r()) as u64) << 1
-                | (b.a() as u64) << 2;
+                | (b.a() as u64) << 2
+                | ((b.dpad_right() || b.l_right()) as u64) << 3;
         }
     }
     if !any {
@@ -2752,7 +3554,8 @@ unsafe fn switch_buttons_held() -> u64 {
         let buttons = HID_POLL_CURRENT.load(Ordering::Relaxed);
         held = (buttons & HID_L != 0) as u64
             | ((buttons & HID_R != 0) as u64) << 1
-            | ((buttons & HID_A != 0) as u64) << 2;
+            | ((buttons & HID_A != 0) as u64) << 2
+            | ((buttons & HID_RIGHT != 0) as u64) << 3;
     }
     held
 }
@@ -2807,7 +3610,8 @@ unsafe fn cpu_behavior_key_help(root: &Pane, text: Option<&str>) {
 
 /// From the info_training draw, in team mode: L or R on the Player Damage % row switches player, on the CPU
 /// Behavior row CPU (when there are two or more), the top key-help bar says so, and each row's title says whom
-/// it edits. Other Settings' P1 Damage % row is hidden: Player Damage % covers P1.
+/// it edits. The Trajectory Guide row is Knockback Mode, and Trajectory Guide sits in Other Settings' P1 Damage %
+/// row (Player Damage % covers P1).
 pub unsafe fn cpu_behavior_menu_draw(root: &Pane, menu_open: bool) {
     if TRAINING_MENU_ADDR.is_null() {
         return;
@@ -2820,6 +3624,7 @@ pub unsafe fn cpu_behavior_menu_draw(root: &Pane, menu_open: bool) {
     let switch = match cursor {
         ROW_CPU_BEHAVIOR if cpus.len() > 1 => Some((&CPU_BEHAVIOR_SWITCH, "Switch CPU")),
         ROW_CPU_DAMAGE if players.len() > 1 => Some((&PLAYER_DAMAGE_SWITCH, "Switch Player")),
+        ROW_PLAYER_COUNT if team && solo_switchable() => Some((&SOLO_SWITCH, "Switch CPU")),
         _ => None,
     };
 
@@ -2850,30 +3655,37 @@ pub unsafe fn cpu_behavior_menu_draw(root: &Pane, menu_open: bool) {
         }
     }
     cpu_behavior_key_help(root, switch.map(|(_, text)| text));
+    solo_apply_switch();
+    if cursor == ROW_PLAYER_COUNT && released & 0b1000 != 0 {
+        solo_right_at_max();
+    }
 
     let behavior_cpu = if cpus.len() > 1 { edit_entry(&CPU_BEHAVIOR_EDIT, &cpus) } else { None };
     CPU_BEHAVIOR_TITLE.update(root, behavior_cpu, None);
     if team {
         PLAYER_DAMAGE_TITLE.update(root, edit_entry(&PLAYER_DAMAGE_EDIT, &players), Some(PLAYER_DAMAGE_TITLE_TEXT));
+        PLAYER_COUNT_TITLE.update(root, None, Some(PLAYER_COUNT_TITLE_TEXT));
+        update_player_count_label(menu);
     } else {
         PLAYER_DAMAGE_TITLE.update(root, None, None);
+        PLAYER_COUNT_TITLE.update(root, None, None);
     }
 
-    // P1 Damage % (Other Settings) is replaced by Player Damage % in team mode; menu_focus_hook keeps the cursor
-    // off it.
-    if team {
-        let p1_row = cached_pane(root, &P1_DAMAGE_ROW, &P1_DAMAGE_ROW_ROOT, "set_others_05");
-        if !p1_row.is_null() {
-            (*p1_row).set_visible(false);
-        }
-    }
-    // The help footer describes the selected row: "for opponents" no longer fits.
-    if team && cursor == ROW_CPU_DAMAGE {
+    // Knockback Mode takes Trajectory Guide's row; Trajectory Guide takes P1 Damage %'s (Other Settings), which
+    // Player Damage % replaces in team mode. Keep that relocated row visible and navigable.
+    kb_mode_menu_draw(root, menu, team, cursor);
+    // DTM-5 and DTM-7 share the footer: only replace it for the player count/damage rows here.
+    let help_text = match cursor {
+        ROW_CPU_DAMAGE if team => Some(PLAYER_DAMAGE_HELP_TEXT),
+        ROW_PLAYER_COUNT if team => Some(PLAYER_COUNT_HELP_TEXT),
+        _ => None,
+    };
+    if let Some(text) = help_text {
         let help = cached_pane(root, &ROW_HELP, &ROW_HELP_ROOT, "set_txt_help_00");
         if !help.is_null() {
             let tb = (*help).as_textbox();
-            if textbox_string(tb).as_deref() != Some(PLAYER_DAMAGE_HELP_TEXT) {
-                tb.set_text_string(PLAYER_DAMAGE_HELP_TEXT);
+            if textbox_string(tb).as_deref() != Some(text) {
+                tb.set_text_string(text);
             }
         }
     }
@@ -2927,14 +3739,28 @@ unsafe fn cache_css_panes(root_pane: *const Pane) {
     // destroyed layout.
     SPIRIT_BTN_PANES = [core::ptr::null_mut(); 4];
     NAMEPLATE_CONTAINER_PANES = [core::ptr::null_mut(); 4];
+    JOIN_ANIM_HIDDEN.store(false, Ordering::Relaxed);
+    let inout = find_pane_by_name(root_pane, "set_parts_inout_00");
+    JOIN_ANIM_PANE = if inout.is_null() { inout } else { find_child_by_name(inout, "set_lct_controller_entry") };
+    if JOIN_ANIM_PANE.is_null() {
+        debug_log("WARNING: no controller-join animation pane (set_parts_inout_00/set_lct_controller_entry)");
+    }
 
     // The "Training" title: the text box set_txt_title_00 directly under the "title" pane (read on 13.0.5
     // hardware: text "Training", a 10-character buffer). Another set_txt_title_00 sits deeper, inside
     // set_btn_02_title, Smash mode's Solo/Team Battle banner, which is hidden in Training.
     TRAINING_TEXT_PANE = core::ptr::null_mut();
+    BANNER_TEXT_PANE = core::ptr::null_mut();
     let title = find_pane_by_name(root_pane, "title");
     if !title.is_null() {
         TRAINING_TEXT_PANE = find_child_by_name(title, "set_txt_title_00");
+        let banner = find_child_by_name(title, "set_btn_02_title");
+        if !banner.is_null() {
+            BANNER_TEXT_PANE = find_pane_by_name(banner, "set_txt_title_00");
+        }
+    }
+    if BANNER_TEXT_PANE.is_null() {
+        debug_log("WARNING: no title banner text pane (title/set_btn_02_title/set_txt_title_00)");
     }
     if TRAINING_TEXT_PANE.is_null() {
         debug_log("WARNING: no title text pane (title/set_txt_title_00)");
@@ -2991,13 +3817,24 @@ static TEAM_COLORS: [AtomicU32; 4] = [
 ];
 
 /// Set in-game portrait background colors to match team colors.
-/// Called from handle_draw when layout is `info_melee` and team mode is active.
+/// Called from dtm_handle_draw when layout is `info_melee` and team mode is active.
 ///
 /// The vanilla game uses animation frame values on each player's Parts pane
 /// sub-layout to select portrait colors. The first AnimTransform in the
 /// anim_trans_list targets fp_bg/face_bg panes; its frame value selects the
 /// color preset: 9=Red, 10=Blue, 11=Green, 12=Yellow.
 pub unsafe fn melee_portrait_team_colors(root_pane: &Pane) {
+    // A parked CPU's panel is hidden, as the game drops a removed CPU's (TAIGA-1-US-196).
+    for (i, name) in ["p2", "p3", "p4"].iter().enumerate() {
+        let parked = solo_parked(i as i32 + 1);
+        // Every frame while parked: a position reset makes the game show every panel again.
+        if parked || SOLO_PANEL_HIDDEN[i].load(Ordering::Relaxed) != parked {
+            if let Some(panel) = crate::training::ui::pane_cache::find(root_pane, *name) {
+                panel.set_visible(!parked);
+                SOLO_PANEL_HIDDEN[i].store(parked, Ordering::Relaxed);
+            }
+        }
+    }
     for (i, player_name) in ["p1", "p2", "p3", "p4"].iter().enumerate() {
         let color = TEAM_COLORS[i].load(Ordering::Relaxed);
         let target_frame = 9.0 + color as f32;
@@ -3026,7 +3863,7 @@ pub unsafe fn melee_portrait_team_colors(root_pane: &Pane) {
 const CURSOR_FRAME_HUMAN: [f32; 4] = [0.0, 1.0, 3.0, 2.0]; // indexed by team_color
 
 /// Set floating player cursor text colors to match team colors.
-/// Called from handle_draw when layout is `info_playercursor` and team mode is active.
+/// Called from dtm_handle_draw when layout is `info_playercursor` and team mode is active.
 ///
 /// The pane hierarchy is: root → 720p → set_cursor_p1..p4 (Parts panes).
 /// Each Parts pane's sub-layout has an anim_trans_list whose first node targets
@@ -3067,7 +3904,7 @@ pub unsafe fn playercursor_team_colors(root_pane: &Pane) {
 static mut CSS_LAYOUT_NAMES_LOGGED: bool = false;
 static mut CSS_LAYOUT_NAMES: Option<std::collections::BTreeSet<String>> = None;
 
-/// Called from handle_draw for every layout. When CSS scene is active,
+/// Called from dtm_handle_draw for every layout. When CSS scene is active,
 /// dumps the `chara_select` layout tree and probes hand/medal AnimTransforms.
 pub unsafe fn css_layout_name_logger(layout_name: &str) {
     let scene = CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
@@ -3081,7 +3918,7 @@ pub unsafe fn css_layout_name_logger(layout_name: &str) {
 
     // Dump the `chara_select` layout pane tree (separate from chara_select_base).
     if layout_name == "chara_select" {
-        // Get root pane from the Layout* that handle_draw receives.
+        // Get root pane from the Layout* that dtm_handle_draw receives.
         // We can't access it here directly, so use a flag + do it in css_btn_rule_draw.
         // Instead, just mark that we've seen it. The actual dump happens below.
     }
@@ -3181,6 +4018,73 @@ pub unsafe fn css_probe_hand_medal(root_pane: &Pane) {
     }
 
     debug_log("=== END HAND/MEDAL PROBE ===");
+}
+
+/// DTM-2 diagnostic (`dtm2_pane_dump` builds only): player 2's panel on the character select (`set_panel_2p` in
+/// chara_select_base), every pane with visibility, alpha, position, size and scale, appended to DTM2_PANES_LOG in one write.
+/// Every 1200 draws of a chara_select_base root from its 600th (six dumps, about every 20 s from 10 s), in any mode, so Smash
+/// mode's Team Battle and Team Training can be diffed (the CPU Lv. bar). Tab-separated lines starting "PS".
+#[cfg(feature = "dtm2_pane_dump")]
+const DTM2_PANES_LOG: &str = "sd:/ultimate/TrainingModpack/dtm2_panes.log";
+#[cfg(feature = "dtm2_pane_dump")]
+pub unsafe fn css_pane_state_dump(root_pane: &Pane, layout_name: &str) {
+    if layout_name != "chara_select_base" {
+        return;
+    }
+    static SEEN_ROOT: AtomicUsize = AtomicUsize::new(0);
+    static DRAWS: AtomicU32 = AtomicU32::new(0);
+    let root = root_pane as *const Pane as usize;
+    if SEEN_ROOT.swap(root, Ordering::Relaxed) != root {
+        DRAWS.store(0, Ordering::Relaxed);
+    }
+    let d = DRAWS.fetch_add(1, Ordering::Relaxed);
+    if d > 6600 || d % 1200 != 600 {
+        return;
+    }
+    let panel = find_pane_by_name(root_pane as *const Pane, "set_panel_2p");
+    if panel.is_null() {
+        return;
+    }
+    let mode = {
+        let scene = CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
+        if scene == 0 { "other".to_string() } else { format!("training scene, team={}", is_team_mode()) }
+    };
+    unsafe fn walk(pane: *const Pane, path: &str, depth: u32, out: &mut String, n: &mut u32) {
+        use core::fmt::Write;
+        use skyline::nn::ui2d::PaneNode;
+        if pane.is_null() || depth > 14 || *n > 6000 {
+            return;
+        }
+        let name = skyline::from_c_str((*pane).name.as_ptr());
+        let here = if path.is_empty() { name.clone() } else { format!("{}/{}", path, name) };
+        let p = &*pane;
+        let _ = writeln!(
+            out,
+            "PS\t{}\tvis={}\ta={}\tga={}\tpos={:.1},{:.1}\tsz={:.1},{:.1}\tsc={:.2},{:.2}",
+            here, p.flags & 1, p.alpha, p.global_alpha, p.pos_x, p.pos_y, p.size_x, p.size_y, p.scale_x, p.scale_y
+        );
+        *n += 1;
+        let sentinel = &(*pane).children_list as *const PaneNode as *mut PaneNode;
+        let mut current = (*pane).children_list.next;
+        let mut count = 0u32;
+        while current != sentinel && count < 300 {
+            let child = (current as *const u8).sub(0x08) as *const Pane;
+            walk(child, &here, depth + 1, out, n);
+            current = (*current).next;
+            count += 1;
+        }
+    }
+    let mut text = String::with_capacity(1 << 18);
+    let mut n = 0u32;
+    walk(panel as *const Pane, "", 0, &mut text, &mut n);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(DTM2_PANES_LOG) {
+        let _ = write!(
+            f,
+            "PS BEGIN draw={} root={:#x} ({})\n{}PS END panes={}\n",
+            d, root, mode, text, n
+        );
+    }
 }
 
 /// One-shot dump of the `chara_select` layout (separate from chara_select_base).
@@ -3284,7 +4188,7 @@ pub unsafe fn loupe_radar_diagnostic_dump(root_pane: &Pane, layout_name: &str) {
 // ---------------------------------------------------------------------------
 
 /// Set loupe bubble and arrow colors to match team colors.
-/// Called from handle_draw when layout is `info_loupe` and team mode is active.
+/// Called from dtm_handle_draw when layout is `info_loupe` and team mode is active.
 ///
 /// The `set_parts_loupe_p%d` Parts panes (sub-layout `info_loupe_lct_00`) each
 /// have an anim_trans_list where anim[0] (`p_col`) controls the bubble color.
@@ -3367,7 +4271,7 @@ pub unsafe fn loupe_team_colors(root_pane: &Pane) {
 }
 
 /// Set minimap radar marker colors to match team colors.
-/// Called from handle_draw when layout is `info_radar_a` and team mode is active.
+/// Called from dtm_handle_draw when layout is `info_radar_a` and team mode is active.
 ///
 /// `set_parts_marker_01`–`08` (1-indexed) each have anim[0] controlling color.
 /// Vanilla: P1=frame 9, P2+=frame 10 (cloned default). Base appears to be 9.
@@ -3392,7 +4296,30 @@ pub unsafe fn radar_marker_team_colors(root_pane: &Pane) {
     }
 }
 
-/// Called from handle_draw for every layout each frame.
+/// P3/P4's costumes after the CSS restoration loop (TAIGA-1-US-48): the game keeps a panel's costume (its selection
+/// slot's +0x48) only for entries 0/1, so P3/P4 came back in the default costume, the same as a human with that fighter's
+/// default, and kept it into the match (Switch 1, 2026-11-28: P3's saved costume 1, its slot's 0; P2's 2 and 2). The
+/// saved costume goes on the panel (+0x210, what `clone_write_hook` gives the match) when the panel still has the saved
+/// fighter. Not through the slot: the portrait then looks for that costume's art, which P3/P4's panels don't have, and
+/// stays blank; set here the portrait shows the default costume, as on the first visit.
+unsafe fn restore_panel_costumes(saved_count: usize) {
+    for i in 2..saved_count.min(4) {
+        let panel = CSS_PANEL_PTRS[i].load(Ordering::Relaxed) as *mut u8;
+        if panel.is_null() {
+            continue;
+        }
+        let saved_hash = SAVED_CSS_HASH[i].load(Ordering::Relaxed);
+        let panel_hash = core::ptr::read_volatile(panel.add(0x200) as *const u64);
+        if saved_hash == 0 || panel_hash != saved_hash {
+            continue;
+        }
+        let saved_costume = SAVED_CSS_COSTUME[i].load(Ordering::Relaxed) as u8;
+        core::ptr::write_volatile(panel.add(0x210), saved_costume);
+        costume_probe(&format!("restore_panel_costumes entry={} costume={}", i, saved_costume));
+    }
+}
+
+/// Called from dtm_handle_draw for every layout each frame.
 /// During training CSS on `chara_select_base`: polls the team mode toggle, restores saved CPU levels, hides
 /// the team flags and restores the panel colours in solo mode (team mode is drawn by the game's Team
 /// Battle), and hides the spirit buttons.
@@ -3408,11 +4335,14 @@ pub unsafe fn css_btn_rule_draw(root_pane: &Pane, layout_name: &str) {
 
     // Poll P1 controller for team mode toggle (X button).
     poll_css_team_toggle();
+    #[cfg(feature = "partner_test")]
+    auto_doubles_css_step(scene);
 
     // Deferred CPU level restore: write saved levels to P3/P4 panels after
     // the game's CSS restoration loop has finished resetting them to default.
     if DEFERRED_CPU_LEVEL_RESTORE.swap(false, Ordering::Relaxed) {
-        let saved_count = SAVED_CSS_SLOT_COUNT.load(Ordering::Relaxed);
+        let saved_count = saved_restore_count();
+        restore_panel_costumes(saved_count);
         let text_base = skyline::hooks::getRegionAddress(
             skyline::hooks::Region::Text,
         ) as usize;
@@ -3511,6 +4441,54 @@ pub unsafe fn css_btn_rule_draw(root_pane: &Pane, layout_name: &str) {
                     cur = (*cur).next;
                 }
             }
+            fit_cpu_level_bar(nc as *const Pane, 320.0);
+        }
+    }
+    hide_solo_join_animation(TEAM_MODE.load(Ordering::Relaxed));
+}
+
+/// TAIGA-1-US-20: the faint Joy-Con picture over player 2's panel after X from Team Training back to Training. It is
+/// the character select's controller-join animation (set_parts_inout_00/set_lct_controller_entry, at the right-hand
+/// panel): Team Training plays it while a second controller is connected, and the switch to solo stopped it part way
+/// (controller_anim alpha 100 of 255) for as long as the character select stayed up. Found by a pane dump of every
+/// layout on Switch 1 (13.0.5): the only controller picture drawn there besides player 1's own. Solo Training never
+/// takes a second player (player 2 is the CPU), so the animation is hidden there and shown again in Team Training,
+/// where the game runs it as in Smash mode.
+unsafe fn hide_solo_join_animation(team: bool) {
+    let pane = JOIN_ANIM_PANE;
+    if pane.is_null() {
+        return;
+    }
+    if !team {
+        if (*pane).flags & 1 != 0 {
+            (*pane).flags &= !1;
+            JOIN_ANIM_HIDDEN.store(true, Ordering::Relaxed);
+        }
+    } else if JOIN_ANIM_HIDDEN.swap(false, Ordering::Relaxed) {
+        (*pane).flags |= 1;
+    }
+}
+
+/// The CPU Lv. bar (cp_level, a sibling of btn_color_onoff in btn_select_grp) sized to the widened name button, in Smash
+/// mode's proportions (DTM-2). The widening above left it at the game's 254 px inside a 320 px button background: a pale
+/// strip at its left and the "CPU Lv." text and number moved. Smash mode's Team Battle, same three-panel layout (pane
+/// dumps on Switch 1, 13.0.5, 2026-11-23): background 324, bar and its stripes 316, "CPU Lv." text box 284, number text
+/// box 211. So the bar is the background less 8, the label box the bar less 32, the number box 211/316 of the bar.
+unsafe fn fit_cpu_level_bar(name_button: *const Pane, background_w: f32) {
+    let cp = find_pane_by_name(name_button, "cp_level");
+    if cp.is_null() {
+        return;
+    }
+    let bar_w = background_w - 8.0;
+    for (name, w) in [
+        ("btn_color_cp_level", bar_w),
+        ("btn_color_cp_level_strip", bar_w),
+        ("txt_level", bar_w - 32.0),
+        ("set_txt_level", (bar_w * 211.0 / 316.0).round()),
+    ] {
+        let p = find_pane_by_name(cp as *const Pane, name);
+        if !p.is_null() && (*p).size_x != w {
+            (*p).size_x = w;
         }
     }
 }
@@ -3572,7 +4550,7 @@ pub unsafe fn css_medal_color_hook(
         SAVED_MEDAL_DISPLAY[idx].store(display_data, Ordering::Relaxed);
     }
 
-    if is_team_mode() && idx < 4 {
+    if TRAINING_CSS.load(Ordering::Relaxed) && is_team_mode() && idx < 4 {
         let color = TEAM_COLORS[idx].load(Ordering::Relaxed) as i32;
         call_original!(medal_mgr, medal_idx, player_idx, player_type, color, display_data);
     } else {
@@ -3595,7 +4573,7 @@ pub unsafe fn css_hand_color_hook(
         SAVED_HAND_PLAYER_TYPE[idx].store(player_type, Ordering::Relaxed);
     }
 
-    if is_team_mode() && idx < 4 {
+    if TRAINING_CSS.load(Ordering::Relaxed) && is_team_mode() && idx < 4 {
         let color = TEAM_COLORS[idx].load(Ordering::Relaxed) as i32;
         call_original!(hand_struct, player_idx, player_type, color);
     } else {
@@ -3754,15 +4732,183 @@ unsafe fn apply_deferred_p2_toggle(scene_ptr: *mut u8) {
     debug_log("css_scene_update: deferred P2 state_toggle → CPU (MainThread)");
 }
 
+/// Partner test only (2026-11-17): the doubles set-up the recomp lane's input script made with a press of X and stick holds
+/// counted in polls onto player 3's "None" panel. The holds miss under load (two lanes on one machine, frame captures), the
+/// partner then never joins and a pair logs nothing. With the file `AUTO_DOUBLES_FILE` on the SD, the Training character
+/// select switches to Team itself (css_toggle_team_mode, as X) and player 3 becomes a CPU on player 1's team (the
+/// default pairing of TEAM_COLORS), once per character select. SSBU Reversing Agent docs/PARTNER_CAST.md.
+#[cfg(feature = "partner_test")]
+const AUTO_DOUBLES_FILE: &str = "sd:/ultimate/TrainingModpack/partner/auto_doubles";
+#[cfg(feature = "partner_test")]
+static AUTO_DOUBLES_SCENE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "partner_test")]
+static AUTO_DOUBLES_WAIT: AtomicU32 = AtomicU32::new(0);
+/// Player 3 None -> CPU, pending for apply_deferred_p3_toggle (MainThread). Set when Team Training starts
+/// (default_p3_cpu, DTM-3) and, in partner test builds, by the automatic doubles set-up.
+static DEFERRED_P3_TOGGLE: AtomicBool = AtomicBool::new(false);
+
+/// Team Training starts with player 3 a CPU (Random), not an empty panel (DTM-3): when X turns team mode on, and when a
+/// Training character select opens in team mode with nothing saved. Returning from a match restores the saved panels
+/// instead, so a player 3 set to None stays None. Partner test builds keep their own set-up (their menu input sequences
+/// press player 3's None plate themselves).
+fn default_p3_cpu() {
+    #[cfg(not(feature = "partner_test"))]
+    DEFERRED_P3_TOGGLE.store(true, Ordering::Relaxed);
+}
+/// Partner test batches (the recomp lane's one boot, many pairs, 2026-11-18): after Quit Training the character select's
+/// restore brings player 4 back as a CPU (by design, for the Training menu's No. of CPUs), which would put a fourth
+/// fighter into the next pair's match. After player 3's set-up, player 4 goes back to an empty panel.
+#[cfg(feature = "partner_test")]
+static DEFERRED_P4_NONE: AtomicBool = AtomicBool::new(false);
+/// The panel type an empty slot has (panel + 0x1F8), as player 3's panel showed it before becoming a CPU on the first
+/// character select; u32::MAX until seen. state_toggle takes it back as the new type.
+#[cfg(feature = "partner_test")]
+static EMPTY_PANEL_TYPE: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// Draw hook, once player 2's panel UI is set up and 30 frames have passed: Team on, then player 3 to a CPU on MainThread
+/// (apply_deferred_p3_toggle). Nothing without the SD file.
+#[cfg(feature = "partner_test")]
+unsafe fn auto_doubles_css_step(scene: usize) {
+    if AUTO_DOUBLES_SCENE.load(Ordering::Relaxed) == scene {
+        return;
+    }
+    let s = scene as *const u8;
+    let vec = core::ptr::read_volatile(s.add(0x250) as *const usize);
+    let p2 = if vec == 0 { 0 } else { core::ptr::read_volatile((vec + 0x18) as *const usize) };
+    let ui = if p2 == 0 { 0 } else { core::ptr::read_volatile((p2 + 0x5E8) as *const usize) };
+    let ready = ui != 0
+        && core::ptr::read_volatile((ui + 0x178) as *const usize) != 0
+        && PANEL_LAYOUT_ORIG_FN.load(Ordering::Relaxed) != 0;
+    if !ready || AUTO_DOUBLES_WAIT.fetch_add(1, Ordering::Relaxed) < 30 {
+        return;
+    }
+    AUTO_DOUBLES_SCENE.store(scene, Ordering::Relaxed);
+    AUTO_DOUBLES_WAIT.store(0, Ordering::Relaxed);
+    if !std::path::Path::new(AUTO_DOUBLES_FILE).exists() {
+        return;
+    }
+    if !is_team_mode() {
+        css_toggle_team_mode_with(4);
+    }
+    DEFERRED_P3_TOGGLE.store(true, Ordering::Relaxed);
+    debug_log("auto doubles: team mode on; player 3 to become a CPU");
+}
+
+/// MainThread (state_toggle crashes elsewhere, see apply_deferred_p2_toggle): after the native Team Battle switch has run
+/// and player 3's panel UI is set up, player 3 None -> CPU. Gives up after 300 frames. Normal builds turn only an empty
+/// panel into a CPU and keep its team from TEAM_COLORS (player 1's by default); the partner test's set-up also puts it on
+/// player 1's team and sends player 4 back to empty.
+unsafe fn apply_deferred_p3_toggle(scene_ptr: *mut u8) {
+    static WAITED: AtomicU32 = AtomicU32::new(0);
+    if !DEFERRED_P3_TOGGLE.load(Ordering::Relaxed) {
+        WAITED.store(0, Ordering::Relaxed);
+        return;
+    }
+    let vec = core::ptr::read_volatile(scene_ptr.add(0x250) as *const usize);
+    let vec_end = core::ptr::read_volatile(scene_ptr.add(0x258) as *const usize);
+    let panel = if vec == 0 || vec_end < vec + 0x30 { 0 } else { core::ptr::read_volatile((vec + 0x28) as *const usize) };
+    let ui = if panel == 0 { 0 } else { core::ptr::read_volatile((panel + 0x5E8) as *const usize) };
+    let ready = ui != 0
+        && core::ptr::read_volatile((ui + 0x178) as *const usize) != 0
+        && DEFERRED_TEAM_BATTLE.load(Ordering::Relaxed) < 0;
+    if !ready {
+        if WAITED.fetch_add(1, Ordering::Relaxed) >= 300 {
+            DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
+            debug_log("P3 default CPU: player 3's panel never got ready; P3 stays None");
+        }
+        return;
+    }
+    DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
+    #[cfg(feature = "partner_test")]
+    DEFERRED_P4_NONE.store(true, Ordering::Relaxed);
+    // panel + 0x1F8: 0 human, 1 CPU, 2/3 empty ("None").
+    let was = core::ptr::read_volatile((panel as *const u8).add(0x1F8) as *const u32);
+    #[cfg(feature = "partner_test")]
+    if was != 1 && was != 0 {
+        EMPTY_PANEL_TYPE.store(was, Ordering::Relaxed);
+    }
+    #[cfg(feature = "partner_test")]
+    let toggle = was != 1;
+    #[cfg(not(feature = "partner_test"))]
+    let toggle = was != 1 && was != 0; // a human who joined as player 3 keeps the panel
+    if toggle {
+        let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+        type StateToggleFn = unsafe extern "C" fn(*mut u8, *mut u8, u32);
+        let state_toggle: StateToggleFn = core::mem::transmute(text + OFFSET_STATE_TOGGLE);
+        state_toggle(scene_ptr, (vec + 0x20) as *mut u8, 1); // None → CPU
+    }
+    #[cfg(feature = "partner_test")]
+    let team = TEAM_COLORS[0].load(Ordering::Relaxed) as i32;
+    #[cfg(not(feature = "partner_test"))]
+    let team = TEAM_COLORS[2].load(Ordering::Relaxed) as i32;
+    core::ptr::write_volatile((panel as *mut u8).add(PANEL_TEAM) as *mut i32, team);
+    debug_log(&format!(
+        "P3 default CPU: player 3 type {} -> {}, team {}",
+        was,
+        core::ptr::read_volatile((panel as *const u8).add(0x1F8) as *const u32),
+        team
+    ));
+}
+
+/// MainThread, after apply_deferred_p3_toggle: player 4 a CPU (the restore after Quit Training) goes back to an empty
+/// panel of the type player 3 had at the first character select. Waits for player 4's panel UI; gives up after 300 frames.
+#[cfg(feature = "partner_test")]
+unsafe fn apply_deferred_p4_none(scene_ptr: *mut u8) {
+    static WAITED: AtomicU32 = AtomicU32::new(0);
+    if !DEFERRED_P4_NONE.load(Ordering::Relaxed) {
+        WAITED.store(0, Ordering::Relaxed);
+        return;
+    }
+    let vec = core::ptr::read_volatile(scene_ptr.add(0x250) as *const usize);
+    let vec_end = core::ptr::read_volatile(scene_ptr.add(0x258) as *const usize);
+    let panel = if vec == 0 || vec_end < vec + 0x40 { 0 } else { core::ptr::read_volatile((vec + 0x38) as *const usize) };
+    let ui = if panel == 0 { 0 } else { core::ptr::read_volatile((panel + 0x5E8) as *const usize) };
+    let ready = ui != 0 && core::ptr::read_volatile((ui + 0x178) as *const usize) != 0;
+    if !ready {
+        if WAITED.fetch_add(1, Ordering::Relaxed) >= 300 {
+            DEFERRED_P4_NONE.store(false, Ordering::Relaxed);
+            debug_log("auto doubles: player 4's panel never got ready");
+        }
+        return;
+    }
+    DEFERRED_P4_NONE.store(false, Ordering::Relaxed);
+    let was = core::ptr::read_volatile((panel as *const u8).add(0x1F8) as *const u32);
+    let empty = EMPTY_PANEL_TYPE.load(Ordering::Relaxed);
+    if was == 1 && empty != u32::MAX {
+        let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+        type StateToggleFn = unsafe extern "C" fn(*mut u8, *mut u8, u32);
+        let state_toggle: StateToggleFn = core::mem::transmute(text + OFFSET_STATE_TOGGLE);
+        state_toggle(scene_ptr, (vec + 0x30) as *mut u8, empty); // CPU → empty
+    }
+    debug_log(&format!(
+        "auto doubles: player 4 type {} -> {} (empty = {})",
+        was,
+        core::ptr::read_volatile((panel as *const u8).add(0x1F8) as *const u32),
+        empty
+    ));
+}
+
 /// The Training character select's MainThread work, after the scene's own update each frame: the native
 /// Team Battle switch, P2 becoming a CPU after X to solo, then the panels' teams into TEAM_COLORS and the
 /// medal/hand colours that follow them.
 #[skyline::hook(offset = OFFSET_CSS_SCENE_UPDATE)]
 pub unsafe fn css_scene_update_hook(scene: *mut u8, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
+    let training = scene as usize == CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed);
+    // Any other character select (the Arena's): its CPU panel (TAIGA-1-US-186), gated to modded Team Battle Arenas.
+    let arena = !training && super::arena_panel::expanding();
     let result = call_original!(scene, a1, a2, a3, a4);
-    if scene as usize == CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed) {
+    if arena { super::arena_panel::update(scene as usize); }
+    if training {
+        setup_title_banner(scene);
+        let shown = core::ptr::read_volatile(scene.add(0x160) as *const u32);
+        if (1..=8).contains(&shown) {
+            CSS_SHOWN_SLOTS.store(shown as usize, Ordering::Relaxed);
+        }
         apply_deferred_team_battle();
         apply_deferred_p2_toggle(scene);
+        apply_deferred_p3_toggle(scene);
+        #[cfg(feature = "partner_test")]
+        apply_deferred_p4_none(scene);
         sync_team_colors_from_panels();
         refresh_medal_hand_colors();
     }
@@ -3777,12 +4923,26 @@ pub unsafe fn btn_rule_handler_hook(scene_obj: *mut u8) -> u64 {
     let result = call_original!(scene_obj);
     if result == 1 {
         let new_val = !TEAM_MODE.load(Ordering::Relaxed);
-        TEAM_MODE.store(new_val, Ordering::Relaxed);
+        store_team_mode(new_val);
         invalidate_hit_teams();
         DEFERRED_TEAM_BATTLE.store(new_val as i32, Ordering::Relaxed);
         debug_log(&format!("btn_rule toggle: team_mode = {}", new_val));
     }
     result
+}
+
+/// The select's panel toggle: refused on the Arena select's CPU panel (TAIGA-1-US-186).
+#[skyline::hook(offset = OFFSET_STATE_TOGGLE)]
+pub unsafe fn state_toggle_hook(scene: *mut u8, entry: *mut u8, new_type: u32) {
+    if super::arena_panel::refuse(entry, 0, new_type) { return; }
+    call_original!(scene, entry, new_type)
+}
+
+/// The select's human join (Start on a panel, Online's "Add Members"): refused on the Arena select's CPU panel.
+#[skyline::hook(offset = OFFSET_MAKE_PANEL_HUMAN)]
+pub unsafe fn make_panel_human_hook(scene: *mut u8, entry: *mut u8, entry_a: *mut u8, a3: u32, a4: u32) {
+    if super::arena_panel::refuse(entry, 1, a3) { return; }
+    call_original!(scene, entry, entry_a, a3, a4)
 }
 
 /// Hook set_panel_type to prevent P1 (entry 0) from ever being set to CPU.
@@ -3806,23 +4966,37 @@ pub unsafe fn css_setup_hook(parent: *const u8, mode_params: *mut u8, data_buf: 
     // destroyed; without this, the draw thread can race ahead and use stale
     // pane pointers from cache_css_panes before css_panel_layout_hook sets
     // the new address. css_panel_layout_hook will re-populate it for training.
+    super::arena_panel::reset();
     CSS_TRAINING_SCENE_PTR.store(0, Ordering::Relaxed);
     TEAM_BATTLE_SCENE.store(0, Ordering::Relaxed);
     // A pending P2 toggle belongs to the old scene.
     DEFERRED_P2_TOGGLE.store(false, Ordering::Relaxed);
+    // And a pending player 3 default (css_panel_layout_hook queues it again for a new Team Training select).
+    DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
+    // So does the partner test's automatic doubles set-up (and the new scene can reuse the old one's address).
+    #[cfg(feature = "partner_test")]
+    {
+        DEFERRED_P4_NONE.store(false, Ordering::Relaxed);
+        AUTO_DOUBLES_SCENE.store(0, Ordering::Relaxed);
+        AUTO_DOUBLES_WAIT.store(0, Ordering::Relaxed);
+    }
     // And force the draw hook to re-cache: the new scene can land at the old
     // scene's address, which would leave the cached panes pointing into the
     // destroyed layout.
     FLAG_CACHE_SCENE.store(0, Ordering::Relaxed);
+    TRAINING_CSS.store(false, Ordering::Relaxed);
 
     if !mode_params.is_null() {
         let mode = core::ptr::read_volatile(mode_params.add(0x0) as *const u32);
-        if mode == 0xB {
+        if mode == CSS_MODE_TRAINING {
+            TRAINING_CSS.store(true, Ordering::Relaxed);
             // Always allocate for 4 players so the toggle can expand mid-CSS.
             // The visible layout (mode + slot_count) is controlled separately
             // by css_panel_layout_hook and the toggle handler.
             core::ptr::write_volatile(mode_params.add(0xC) as *mut u32, 4);
             reset_css_confirmed_kinds();
+        } else if crate::arena_probe::online() {
+            super::arena_panel::setup(mode_params);
         }
     }
     call_original!(parent, mode_params, data_buf)
@@ -3843,6 +5017,98 @@ pub unsafe fn css_setup_hook(parent: *const u8, mode_params: *mut u8, data_buf: 
 /// calls per CSS session (the second call sees mode=0x6 from our first override).
 static CSS_TRAINING_SCENE_PTR: AtomicUsize = AtomicUsize::new(0);
 
+/// Whether the latest character select is Training's. Set in css_setup, before its panels are made, and it holds through the
+/// match it starts.
+static TRAINING_CSS: AtomicBool = AtomicBool::new(false);
+
+/// The game's battle setting (13.0.5 0x71052c5180): mode byte at +0x30 (`smashball::is_training_mode` reads it), team
+/// attack at +0x44 and team battle at +0x68 (`TEAM_ATTACK_FLAG_BSS`, `TEAM_BATTLE_FLAG_BSS`), then one 0x260 entry per
+/// player, which match setup (`clone_write`'s callers, online's included) reads.
+static BATTLE_SETTING_BSS: LazyLock<usize> = LazyLock::new(|| by_version(0x52c4180, 0x52c5180));
+
+/// For the nav service's `dtm` request (TAIGA-1-US-47): what Training's character select left set, the game's own
+/// mode, the team bytes the mod writes, and every fighter hash (ui_chara, top byte 0xC1) in the battle setting with its
+/// offset. Read only.
+pub fn us47_state() -> serde_json::Value {
+    let text = unsafe { skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) } as usize;
+    let base = text + *BATTLE_SETTING_BSS;
+    let byte = |off: usize| unsafe { core::ptr::read_volatile((base + off) as *const u8) };
+    let mut hashes = Vec::new();
+    for off in (0..0x1000).step_by(8) {
+        let v = unsafe { core::ptr::read_volatile((base + off) as *const u64) };
+        if v >> 56 == 0xC1 && v != 0xc1ffff0000000000 {
+            hashes.push(serde_json::json!([format!("{:#x}", off), format!("{:#018x}", v)]));
+        }
+    }
+    serde_json::json!({
+        "ok": true,
+        "training_scene": CSS_TRAINING_SCENE_PTR.load(Ordering::Relaxed) != 0,
+        "training_css": TRAINING_CSS.load(Ordering::Relaxed),
+        "team_mode": is_team_mode(),
+        "is_training_now": crate::common::is_training_mode_now(),
+        "mode": byte(0x30),
+        "team_attack": byte(0x44),
+        "team_battle": byte(0x68),
+        "clone_write_kinds": CLONE_WRITE_KINDS.iter().map(|k| k.load(Ordering::Relaxed)).collect::<Vec<_>>(),
+        "hashes": hashes,
+    })
+}
+
+/// Leaving Training (TAIGA-1-US-47). Training's character select sets `CSS_TRAINING_SCENE_PTR` and `TRAINING_CSS`, and
+/// only the next `css_setup` cleared them, but online's select doesn't come through it. `clone_write` is the game's
+/// shared "write this player's match config" (online match setup calls it too), so with them still set it gave entries
+/// 2 and 3 Team Training's fighters and wrote the team bytes. The mod also left its team attack and team battle bytes
+/// in the game's battle setting, which a Smash battle then played with (team attack stayed on, 2026-11-28 on
+/// MORTALITY). Every way out of Training passes the main menu, and Training's own match <-> select round trip never
+/// does, so the main menu's draw calls this: the state is dropped and the team bytes go back to the game's.
+pub fn on_main_menu() {
+    let had_scene = CSS_TRAINING_SCENE_PTR.swap(0, Ordering::Relaxed) != 0;
+    let had = TRAINING_CSS.swap(false, Ordering::Relaxed) || had_scene;
+    TEAM_BATTLE_SCENE.store(0, Ordering::Relaxed);
+    FLAG_CACHE_SCENE.store(0, Ordering::Relaxed);
+    DEFERRED_P2_TOGGLE.store(false, Ordering::Relaxed);
+    DEFERRED_P3_TOGGLE.store(false, Ordering::Relaxed);
+    DEFERRED_TEAM_BATTLE.store(-1, Ordering::Relaxed);
+    for ptr in &CSS_PANEL_PTRS {
+        ptr.store(0, Ordering::Relaxed);
+    }
+    for kind in CLONE_WRITE_KINDS.iter().chain(RANDOM_PICKED_KIND.iter()) {
+        kind.store(-1, Ordering::Relaxed);
+    }
+    let restored = unsafe { restore_game_team_bytes() };
+    // The per-frame "in Training" cache is refreshed only in a match: until the next one's first fighter frame it
+    // would still say Training.
+    crate::common::forget_training_mode();
+    if had || restored {
+        debug_log("US-47: main menu: Training's select state dropped, team bytes restored");
+    }
+}
+
+/// The game's own team attack and team battle bytes from before the mod first wrote them: bit 16 set = saved,
+/// bits 0-7 team attack, bits 8-15 team battle.
+static GAME_TEAM_BYTES: AtomicU32 = AtomicU32::new(0);
+
+/// Before `sync_team_battle_flag` writes: keep the game's values, once per stay in Training.
+unsafe fn save_game_team_bytes(attack_ptr: *const u8, flag_ptr: *const u8) {
+    if GAME_TEAM_BYTES.load(Ordering::Relaxed) & 0x1_0000 == 0 {
+        let attack = core::ptr::read_volatile(attack_ptr) as u32;
+        let battle = core::ptr::read_volatile(flag_ptr) as u32;
+        GAME_TEAM_BYTES.store(0x1_0000 | battle << 8 | attack, Ordering::Relaxed);
+    }
+}
+
+/// Put the saved bytes back; true when there were any.
+unsafe fn restore_game_team_bytes() -> bool {
+    let saved = GAME_TEAM_BYTES.swap(0, Ordering::Relaxed);
+    if saved & 0x1_0000 == 0 {
+        return false;
+    }
+    let text_base = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
+    core::ptr::write_volatile((text_base + *TEAM_ATTACK_FLAG_BSS) as *mut u8, saved as u8);
+    core::ptr::write_volatile((text_base + *TEAM_BATTLE_FLAG_BSS) as *mut u8, (saved >> 8) as u8);
+    true
+}
+
 /// Cached panel object pointers, read from scene+0x250 vector during CSS setup.
 /// The panel objects outlive the vector (which gets .clear()'d during transition),
 /// so clone_write_hook can still read panel+0x200 via these cached pointers.
@@ -3854,6 +5120,27 @@ static CSS_PANEL_PTRS: [AtomicUsize; 8] = [
 /// Saved CSS state for persistence across training ↔ CSS transitions.
 /// Captured during clone_write (training transition), restored on CSS re-entry.
 static SAVED_CSS_SLOT_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// How many panels the Training character select shows (scene+0x160), kept each frame; and as it was when the match started
+/// (2026-11-21, the user: back from a match entered with 3 panels, the character select "always shows a 4th token"). All four
+/// panel objects exist whatever is shown, so `SAVED_CSS_SLOT_COUNT` is always 4: the panels shown come from this instead.
+static CSS_SHOWN_SLOTS: AtomicUsize = AtomicUsize::new(0);
+static SAVED_CSS_SHOWN: AtomicUsize = AtomicUsize::new(0);
+/// Panels shown when Team mode opens with none saved (the user, 2026-11-21: "the default should probably be 3": a team of two
+/// and one opponent; a 4th can still be added). Test builds keep 4: the lanes' menu input sequences (the recomp's `--seq` files) press
+/// on a four-panel layout, and the ground capture stalled at the character select on 3 (2026-11-21).
+#[cfg(not(feature = "partner_test"))]
+const TEAM_DEFAULT_SLOTS: u32 = 3;
+#[cfg(feature = "partner_test")]
+const TEAM_DEFAULT_SLOTS: u32 = 4;
+
+/// The entries restored on returning to the character select: those saved, up to the panels shown then.
+fn saved_restore_count() -> usize {
+    let saved = SAVED_CSS_SLOT_COUNT.load(Ordering::Relaxed);
+    match SAVED_CSS_SHOWN.load(Ordering::Relaxed) {
+        0 => saved,
+        shown => saved.min(shown.max(2)),
+    }
+}
 static SAVED_CSS_HASH: [AtomicU64; 4] = [
     AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
 ];
@@ -3903,6 +5190,8 @@ unsafe fn cache_panel_ptrs(scene: *const u8) {
 
 /// Stored original panel layout fn pointer for re-invocation from toggle.
 static PANEL_LAYOUT_ORIG_FN: AtomicUsize = AtomicUsize::new(0);
+/// The panel layout's original (0 until the first layout call), for the Arena select's CPU panel (TAIGA-1-US-186).
+pub(crate) fn panel_layout_original() -> usize { PANEL_LAYOUT_ORIG_FN.load(Ordering::Relaxed) }
 /// Last arg2 seen in panel layout hook (needed for re-invocation).
 static PANEL_LAYOUT_LAST_ARG2: AtomicU32 = AtomicU32::new(0);
 
@@ -3929,12 +5218,21 @@ pub unsafe fn css_panel_layout_hook(scene: *mut u8, slot_count: u32, arg2: u32) 
             if TEAM_MODE.load(Ordering::Relaxed) {
                 // Team mode: expand to 4 slots with smash-like layout (0x6).
                 // Use saved slot count from previous session if available.
-                let saved_slots = SAVED_CSS_SLOT_COUNT.load(Ordering::Relaxed) as u32;
-                let actual_slots = visible.max(2).max(saved_slots);
+                // As many as were shown when the last match started; with none saved, `TEAM_DEFAULT_SLOTS`.
+                let _ = visible;
+                let saved = saved_restore_count() as u32;
+                let actual_slots = match saved {
+                    0 => TEAM_DEFAULT_SLOTS,
+                    n => n.clamp(2, 4),
+                };
                 core::ptr::write_volatile(mode_ptr, 0x6);
                 call_original!(scene, actual_slots, arg2);
                 // A new character select: the game's Team Battle is off on it until switched on again.
                 DEFERRED_TEAM_BATTLE.store(1, Ordering::Relaxed);
+                // Nothing saved: Team Training starts fresh, with player 3 a CPU.
+                if saved == 0 && actual_slots >= 3 {
+                    default_p3_cpu();
+                }
             } else {
                 // Solo mode: vanilla training layout (mode=0xB, 2 slots).
                 // Cap max_players to 2 so the join handler won't allow a
@@ -3948,6 +5246,21 @@ pub unsafe fn css_panel_layout_hook(scene: *mut u8, slot_count: u32, arg2: u32) 
         }
     }
     call_original!(scene, slot_count, arg2)
+}
+
+/// Mode of Training's character select: scene+0x16C, and the first field of css_setup's mode params.
+const CSS_MODE_TRAINING: u32 = 0xB;
+/// In the function that launches the character select (FUN_710183be60, the only caller of css_setup): `this` is kept at sp+168, and this+216 is the mode it passes to css_setup. The restoration loop is in
+/// the same function, before that call. 13.0.5.
+const CSS_LAUNCHER_STACK_SLOT: u64 = 168;
+const CSS_LAUNCHER_MODE: usize = 216;
+
+/// Whether the restoration loop is running for Training's character select. Every character select runs this loop, and
+/// the state it restores is Training's: without this, a Solo Battle after a Training match took Training's fighters and
+/// its P3 and P4 (four fighters in a match set up as a 1v1; Switch, 13.0.5).
+unsafe fn is_training_css_launch(ctx: &skyline::hooks::InlineCtx) -> bool {
+    let launcher = core::ptr::read_volatile((ctx.sp.x() + CSS_LAUNCHER_STACK_SLOT) as *const usize);
+    launcher != 0 && core::ptr::read_volatile((launcher + CSS_LAUNCHER_MODE) as *const u32) == CSS_MODE_TRAINING
 }
 
 /// Inline hook on the CSS restoration loop's `ldr w19, [x20]` instruction.
@@ -3966,6 +5279,9 @@ pub unsafe fn css_panel_layout_hook(scene: *mut u8, slot_count: u32, arg2: u32) 
 ///            X28 = main BSS entry ptr (current entry).
 #[skyline::hook(offset = OFFSET_CSS_RESTORE_LOOP, inline)]
 pub unsafe fn css_restore_loop_hook(ctx: &mut skyline::hooks::InlineCtx) {
+    if !is_training_css_launch(ctx) {
+        return;
+    }
     let entry_idx = ctx.registers[21].x() as usize;
     let second_bss_ptr = ctx.registers[20].x() as *mut i32;
     let main_bss_ptr = ctx.registers[28].x() as usize;
@@ -3974,7 +5290,7 @@ pub unsafe fn css_restore_loop_hook(ctx: &mut skyline::hooks::InlineCtx) {
         return;
     }
 
-    let saved_count = SAVED_CSS_SLOT_COUNT.load(Ordering::Relaxed);
+    let saved_count = saved_restore_count();
 
     // --- Iteration 0: cache BSS base addresses + pre-write entries 2/3 ---
     if entry_idx == 0 {
@@ -4010,6 +5326,14 @@ pub unsafe fn css_restore_loop_hook(ctx: &mut skyline::hooks::InlineCtx) {
             "restore_loop[0]: cached main_bss={:#x} second_bss={:#x} saved_count={}",
             main_bss_ptr, second_bss_ptr as usize, saved_count
         ));
+    }
+
+    if cfg!(feature = "css_costume_probe") && main_bss_ptr != 0 {
+        let b = main_bss_ptr as *const u8;
+        let bytes: Vec<String> = (0..0xA0).map(|o| format!("{:02x}", core::ptr::read_volatile(b.add(o)))).collect();
+        costume_probe(&format!("restore entry={} saved_count={} saved_costume={} saved_hash={:#018x} bss[0..a0]={}",
+            entry_idx, saved_count, SAVED_CSS_COSTUME[entry_idx.min(3)].load(Ordering::Relaxed),
+            SAVED_CSS_HASH[entry_idx.min(3)].load(Ordering::Relaxed), bytes.join("")));
     }
 
     if saved_count == 0 || entry_idx >= saved_count {
@@ -4049,6 +5373,9 @@ pub unsafe fn css_restore_loop_hook(ctx: &mut skyline::hooks::InlineCtx) {
             // Use secondary hash if saved, otherwise fall back to primary.
             let secondary = if saved_secondary != 0 { saved_secondary } else { saved_hash };
             core::ptr::write_volatile(main_bss.add(0x40) as *mut u64, secondary);
+            // Not the costume (+0x48, u8): P3/P4's panels have no portrait art but the default costume's, and a
+            // restored costume left the portrait blank (Switch 1, 2026-11-28). `restore_panel_costumes` sets it on
+            // the panel after the loop instead (TAIGA-1-US-48).
         }
 
         // Team color at +0x34.
@@ -4080,7 +5407,10 @@ pub unsafe fn css_restore_loop_hook(ctx: &mut skyline::hooks::InlineCtx) {
 /// hook fires right before the `cmp`, after the restore, so our value sticks.
 #[skyline::hook(offset = OFFSET_CSS_RESTORE_LOOP_BOUND, inline)]
 pub unsafe fn css_restore_loop_bound_hook(ctx: &mut skyline::hooks::InlineCtx) {
-    let saved_count = SAVED_CSS_SLOT_COUNT.load(Ordering::Relaxed);
+    if !is_training_css_launch(ctx) {
+        return;
+    }
+    let saved_count = saved_restore_count();
     if saved_count > 2 {
         ctx.registers[23].set_x(saved_count.min(4) as u64);
     }
@@ -4104,7 +5434,7 @@ pub unsafe fn css_confirm_hook(param_1: *mut u8, param_2: *mut u8) {
     // the random character (storing kind in RANDOM_PICKED_KIND + writing hash to .bss).
     // Here we just read the pre-picked kind and override param_1+8 so
     // process_player_infos loads the correct character's resources.
-    if player_index < 4 {
+    if player_index < 4 && TRAINING_CSS.load(Ordering::Relaxed) {
         let picked = RANDOM_PICKED_KIND[player_index].load(Ordering::Relaxed);
         if picked >= 0 {
             debug_log(&format!(
@@ -4139,7 +5469,12 @@ pub unsafe fn css_confirm_hook(param_1: *mut u8, param_2: *mut u8) {
 ///   3. No override — keep the cloned kind from CPU1.
 #[skyline::hook(offset = OFFSET_CREATE_FIGHTER_ENTRY)]
 pub unsafe fn create_fighter_entry_hook(inner: *mut u8, entry_id: u32, init_data: *mut u8) {
-    if !init_data.is_null() && (entry_id == 2 || entry_id == 3) {
+    // Partner test batches (one boot, many pairs, 2026-11-18): each match's partner creation starts the drill afresh.
+    #[cfg(feature = "partner_test")]
+    if entry_id == 2 && TRAINING_CSS.load(Ordering::Relaxed) {
+        crate::training::partner::test_script::new_match();
+    }
+    if TRAINING_CSS.load(Ordering::Relaxed) && !init_data.is_null() && (entry_id == 2 || entry_id == 3) {
         let original_kind = core::ptr::read_volatile(init_data.add(0x18) as *const i32);
 
         // Prefer clone_write's derivation (from panel hash) for special characters.
@@ -4189,7 +5524,7 @@ pub unsafe fn load_fighter_via_css_hook(css_list_head: usize, sel: *const u8) {
 /// whitelist from P1/CPU1 (via FighterManager) plus all CSS-confirmed kinds (P3/P4).
 /// Pokemon Trainer selections expand to include all three Pokemon kinds.
 ///
-/// NOTE: TRAINING_MENU_ADDR is null during training mode load (set only by stale_handle,
+/// NOTE: TRAINING_MENU_ADDR is null during training mode load (set only by dtm_stale_handle,
 /// which fires later). Use FIGHTER_MANAGER_ADDR instead — it is set at mod startup via
 /// LookupSymbol and P1/CPU1 FighterEntries are initialized before FUN_710064f820 runs.
 #[skyline::hook(offset = *OFFSET_LUA_AI_PATH_BUILDER)]
@@ -4582,6 +5917,8 @@ pub unsafe fn clone_write_hook(config: *mut u8, entry_index: u32, byte_flag: u8,
             let panel_costume = read_css_panel_costume(entry_index);
             core::ptr::write_volatile(config.add(0x90) as *mut u8, panel_costume);
         }
+        costume_probe(&format!("clone entry={} config_costume_before={} panel_hash={:#018x} panel_costume={}",
+            entry_index, saved_costume, panel_hash, read_css_panel_costume(entry_index)));
 
         // Override CPU level so entries 2/3 get their CSS-selected level
         // instead of CPU1's. Two config fields matter:
@@ -4597,7 +5934,7 @@ pub unsafe fn clone_write_hook(config: *mut u8, entry_index: u32, byte_flag: u8,
                 core::ptr::write_volatile(config.add(0x91) as *mut u8, panel_cpu_level);
                 let rank = css_level_to_ai_rank(panel_cpu_level) as u32;
                 core::ptr::write_volatile(config.add(0x224) as *mut u32, rank);
-                // Save for runtime self+0xC0C rank override in set_cpu_controls.
+                // Save for runtime self+0xC0C rank override in dtm_set_cpu_controls.
                 RUNTIME_CPU_LEVEL[entry_index as usize].store(panel_cpu_level as u32, Ordering::Relaxed);
             }
         }
@@ -4858,7 +6195,12 @@ unsafe fn save_css_state_for_reentry() {
         );
     }
     SAVED_CSS_SLOT_COUNT.store(count, Ordering::Relaxed);
-    debug_log(&format!("save_css_state: {} slots saved", count));
+    costume_probe(&format!("save count={} costumes={:?} hashes={:#x?}", count,
+        (0..4).map(|i| SAVED_CSS_COSTUME[i].load(Ordering::Relaxed)).collect::<Vec<_>>(),
+        (0..4).map(|i| SAVED_CSS_HASH[i].load(Ordering::Relaxed)).collect::<Vec<_>>()));
+    let shown = if TEAM_MODE.load(Ordering::Relaxed) { CSS_SHOWN_SLOTS.load(Ordering::Relaxed) } else { 0 };
+    SAVED_CSS_SHOWN.store(shown, Ordering::Relaxed);
+    debug_log(&format!("save_css_state: {} slots saved, {} shown", count, shown));
 }
 
 /// "No. of CPUs" for the training menu in team mode, from the CSS slots saved at
@@ -4867,6 +6209,7 @@ unsafe fn save_css_state_for_reentry() {
 /// counts. Entries are positional, so P3 None with P4 in use still gives 3 and
 /// P3 is then a clone of P2. Without saved CSS state, keeps the old default of 3.
 pub fn team_mode_cpu_count() -> u32 {
+    if crate::arena_probe::training_active() {return 3;}
     let saved = SAVED_CSS_SLOT_COUNT.load(Ordering::Relaxed).min(4);
     if saved < 2 {
         return 3;
