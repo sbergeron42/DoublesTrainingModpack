@@ -168,10 +168,12 @@ pub unsafe fn practice_tick(b:&mut BattleObjectModuleAccessor){
     crate::arena_probe::record(180,entry as u32,[sim as u64,pos.x.to_bits() as u64,pos.y.to_bits() as u64,
         PostureModule::lr(b).to_bits() as u64,start_spot(entry as usize).is_some() as u64,0,0,0]);
 }
-/// Keeps a fighter's spot while the game still has it where the match started it: grounded, on the frames before
-/// practice input opens (TAIGA-1-US-218). The last such frame wins. Op 179: [sim, x, y, lr] when it changes.
+/// Keeps a fighter's spot where the match started it: its first grounded frame, before practice input opens
+/// (TAIGA-1-US-218). The first, not the last: a CPU can already walk a few frames before input opens (Build 9 on
+/// hardware: CPU 2 at -38.95 by sim 10, from a start at -40). Op 179: [sim, x, y, lr] when kept.
 unsafe fn note_start(b:&mut BattleObjectModuleAccessor,entry:usize,sim:u32){
     if sim>crate::arena_probe::practice_start_sim(){return;}
+    if START_POS[entry].load(Ordering::Relaxed)!=u64::MAX{return;}
     if StatusModule::situation_kind(b)!=*SITUATION_KIND_GROUND{return;}
     let (x,y,lr)=(PostureModule::pos_x(b),PostureModule::pos_y(b),PostureModule::lr(b));
     let bits=((x.to_bits() as u64)<<32)|y.to_bits() as u64;
