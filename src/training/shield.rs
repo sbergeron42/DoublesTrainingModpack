@@ -38,6 +38,8 @@ static WAS_IN_SHIELDSTUN: [AtomicBool; NUM_ENTRIES] = [
     AtomicBool::new(false), AtomicBool::new(false),
 ];
 static ARENA_SHIELD_CHECKED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+// Every 30th agreed sim frame, the guard-button decision per Arena CPU (op 125), for Mash Shield + Always (#100).
+static ARENA_SHIELD_SAMPLED: [AtomicU32; 2] = [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)];
 // Targeted hardware audit: capture the exact frame the native out-of-shield
 // continuation observes the GuardDamage -> GuardOff transition. This avoids
 // relying on the CPU probe's 10-frame fighter samples for short shieldstun.
@@ -153,15 +155,25 @@ pub fn arena_cpu(module_accessor:&mut app::BattleObjectModuleAccessor)->bool {
     (2..4).contains(&entry)
 }
 
+/// Once per agreed sim frame per Arena CPU (arena_menu::commands): the offline per-frame shield bookkeeping (OOS Offset,
+/// Reaction Time, the decay flag), and Infinite (#100, TAIGA-1-US-216). Offline Infinite sets the game's shield damage
+/// multiplier to 0, which is global and would also cover the players' shields online; here the CPU's own shield is
+/// refilled to its maximum every frame instead, so it never shrinks or breaks from decay or hits.
 pub unsafe fn arena_tick(module_accessor:&mut app::BattleObjectModuleAccessor) {
     if !arena_cpu(module_accessor) { return; }
-    // Keep shieldstun edge/OOS delay bookkeeping active in Arena while leaving
-    // shield decay and infinite-shield parameter overrides untouched.
-    if current_profile().mash_triggers.contains(&MashTrigger::SHIELDSTUN) {
-        handle_oos_offset(module_accessor);
-    } else {
-        WAS_IN_SHIELDSTUN[eidx()].store(false,Ordering::Relaxed);
-        frame_counter::full_reset(REACTION_COUNTER_INDICES[eidx()]);
+    get_command_flag_cat(module_accessor);
+    if current_profile_with(|p| p.shield_state) == Shield::INFINITE {
+        let max = WorkModule::get_float(module_accessor, *FIGHTER_INSTANCE_WORK_ID_FLOAT_GUARD_SHIELD_MAX);
+        let now = WorkModule::get_float(module_accessor, *FIGHTER_INSTANCE_WORK_ID_FLOAT_GUARD_SHIELD);
+        if max > 0.0 && now < max {
+            WorkModule::set_float(module_accessor, max, *FIGHTER_INSTANCE_WORK_ID_FLOAT_GUARD_SHIELD);
+        }
+        let entry = WorkModule::get_int(module_accessor, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+        let sim = crate::arena_probe::sim();
+        if sim % 30 == 0 {
+            crate::arena_probe::record(124, entry as u32, [sim as u64, now.to_bits() as u64, max.to_bits() as u64,
+                StatusModule::status_kind(module_accessor) as u64, 0, 0, 0, 0]);
+        }
     }
 }
 
@@ -173,7 +185,9 @@ pub unsafe fn get_param_float(
     param_type: u64,
     param_hash: u64,
 ) -> Option<f32> {
-    if !is_operation_cpu(module_accessor) || input_record::is_playback_for_fighter(module_accessor) {
+    // Arena practice CPUs too (#100, TAIGA-1-US-216): Infinite and Constant stop shield decay per CPU, as offline.
+    let cpu = if arena_cpu(module_accessor) { true } else { is_operation_cpu(module_accessor) };
+    if !cpu || input_record::is_playback_for_fighter(module_accessor) {
         return None;
     }
 
@@ -506,6 +520,15 @@ unsafe fn should_return_none_in_check_button(
             crate::arena_probe::record(114, entry as u32, [button as u64, hold as u64,
                 (current_profile().shield_state == Shield::HOLD) as u64,
                 StatusModule::status_kind(module_accessor) as u64, 0, 0, 0, 0]);
+        }
+        let sim = crate::arena_probe::sim();
+        if (2..4).contains(&entry) && sim % 30 == 0
+            && ARENA_SHIELD_SAMPLED[(entry - 2) as usize].swap(sim, Ordering::Relaxed) != sim
+        {
+            crate::arena_probe::record(125, entry as u32, [sim as u64, button as u64, hold as u64,
+                mash::request_shield(module_accessor) as u64, current_profile_with(|p| [Shield::INFINITE, Shield::HOLD, Shield::CONSTANT].iter().position(|x| *x == p.shield_state).map_or(0, |i| i + 1)) as u64,
+                was_airborne(module_accessor) as u64, shield_is_suspended() as u64,
+                StatusModule::status_kind(module_accessor) as u64]);
         }
     }
     if !hold {

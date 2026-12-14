@@ -25,7 +25,12 @@ pub const VERSION:u32=3;
 // 12 -> 13). On #83's 25; 26-31 are Bravo's and Delta's.
 // 33: TAIGA-1-US-223 (#103): the other 17 CPU rows run for the Arena CPUs and are shown (row numbers unchanged), and
 // Playback Slot 1-5 are hidden and never sent in the start rows. On #99's 32.
-pub const SCHEMA:u16=33;
+// 30: TAIGA-1-US-217 (#101): with No. of CPUs 1 the shared TUI edits the CPU in play (its tab only), so a build of 24
+// would edit the other CPU's profile from the same presses. 25-29 are other stories' (29 TAIGA-1-US-213).
+// 31: TAIGA-1-US-216 (#100), on #101's branch: Arena CPUs run the offline ledge logic (Ledge Options, Ledge Delay, the
+// ledge overrides) and shield logic (Infinite, Constant, OOS Offset, Reaction Time), drawing on the synchronized RNG, so a
+// build of 30 would act differently on the same agreed frames.
+pub const SCHEMA:u16=33; // BUILD9-TODO: final number
 // Native UI input is consumed after sampling. Do not use the game's just_down
 // on the next frame: clearing its current buttons can synthesize another edge.
 pub struct MenuButtons { held:u32, ticks:u32 }

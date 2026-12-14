@@ -76,7 +76,7 @@ pub unsafe fn dtm_handle_get_param_float(
     // This hook fires hundreds of times per frame per fighter (physics params).
     // Gate on training mode (atomic load) and param_type (u64 compare) first —
     // shield logic only cares about hash40("common") params, which is ~5% of calls.
-    if !is_training_mode() || param_type != smash::hash40("common") {
+    if param_type != smash::hash40("common") || (!is_training_mode() && !shield::arena_cpu(module_accessor)) {
         return ori;
     }
 
@@ -449,7 +449,8 @@ pub unsafe fn dtm_handle_is_enable_transition_term(
 ) -> bool {
     let ori = original!()(module_accessor, transition_term);
 
-    if !is_training_mode() {
+    // Arena practice CPUs too (#100, TAIGA-1-US-216): Ledge Delay and Wait hold the CPU on the ledge, as offline.
+    if !is_training_mode() && !ledge::arena_cpu(module_accessor) {
         return ori;
     }
 
