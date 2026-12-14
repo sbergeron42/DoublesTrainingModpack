@@ -39,6 +39,7 @@ macro_rules! impl_submenutrait {
                             .map(|title| Toggle { title, value, max })
                             .collect();
                         SubMenu {
+                            hidden_tail: 0,
                             title: title,
                             id: id,
                             help_text: help_text,
@@ -59,6 +60,7 @@ macro_rules! impl_submenutrait {
                             .map(|title| Toggle { title, value, max })
                             .collect();
                         SubMenu {
+                            hidden_tail: 0,
                             title: title,
                             id: id,
                             help_text: help_text,
@@ -78,6 +80,7 @@ macro_rules! impl_submenutrait {
                             ..StatefulSlider::new()
                         };
                         SubMenu {
+                            hidden_tail: 0,
                             title: title,
                             id: id,
                             help_text: help_text,

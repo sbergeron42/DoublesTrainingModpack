@@ -43,6 +43,9 @@ static LAST_CLOCK:AtomicU32=AtomicU32::new(0);
 static LAST_CPU:[AtomicU32;2]=[MAX;2];
 static LAST_GUARD_AUDIT:[AtomicU32;2]=[MAX;2];
 static FLAGS:[AtomicI32;2]=[AtomicI32::new(0),AtomicI32::new(0)];
+/// Throw Options' command (TAIGA-1-US-223): a category 2 flag, chosen on the category 1 path with the other rows and
+/// handed out on the CPU's category 2 call (`cat2_flags`), as offline ORs it into every category.
+static THROW:[AtomicI32;2]=[AtomicI32::new(0),AtomicI32::new(0)];
 static DIRTY:[AtomicBool;2]=[AtomicBool::new(true),AtomicBool::new(true)];
 static MISSING_PLAYER:[AtomicBool;2]=[AtomicBool::new(false),AtomicBool::new(false)];
 static START_SENT:AtomicBool=AtomicBool::new(false);
@@ -63,10 +66,18 @@ fn combo_held(style:crate::common::input::ControllerStyle,b:ButtonBitfield,keys:
 /// Arena fixes each CPU's profile: CPU 1 (P3) uses profile 1, CPU 2 (P4) profile 2.
 const ARENA_ASSIGN:[u8;MAX_CPU_SLOTS]=[0,0,1];
 /// The CPU settings whose code runs in Arena practice: their session values stay after Arena.
-pub const GAMEPLAY:[&str;23]=["mash_state","follow_up","mash_triggers","falling_aerials","aerial_delay","oos_offset","reaction_time",
+pub const GAMEPLAY:[&str;43]=["mash_state","follow_up","mash_triggers","falling_aerials","aerial_delay","oos_offset","reaction_time",
  "ledge_neutral_override","ledge_roll_override","ledge_jump_override","ledge_attack_override","tech_action_override",
  "clatter_override","tumble_override","hitstun_override","parry_override","shieldstun_override","footstool_override",
- "landing_override","trump_override","ledge_state","ledge_delay","shield_state"];
+ "landing_override","trump_override","ledge_state","ledge_delay","shield_state",
+ // TAIGA-1-US-185: DI and SDI, from the CPUs' own hooks (`directional_influence::arena_di`, `sdi::arena_sdi`).
+ "di_state","sdi_state","sdi_strength",
+ // TAIGA-1-US-223: the rest of offline's CPU rows. On the Arena command path (`commands`): throws and pummels, techs
+ // and mistechs, clatter, fast fall, dodge staling, hidden tech animations. From the CPUs' own hooks (`arena_enter`):
+ // air dodge, shield tilt, crouch, attack angle, full hop, tech rolls. On a save state load (`arena::commands`): buffs
+ // and the held item.
+ "air_dodge_dir","tech_state","miss_tech_state","clatter_strength","shield_tilt","crouch","stale_dodges","tech_hide",
+ "attack_angle","throw_state","throw_delay","pummel_delay","full_hop","fast_fall","fast_fall_delay","buff_state","held_item"];
 
 /// This console's Arena CPU picks from its menu: CPU 1 fighter, costume, CPU 2 fighter, costume (fighter 0 = Same as P1,
 /// else 1 + an index into ARENA_CPU_FIGHTERS). Sent in the handshake's hello; used only when both consoles agree.
@@ -155,10 +166,8 @@ pub const SAVE_CPU:[&str;2]=["save_damage_cpu","save_damage_limits_cpu"];
 /// - team_outlines: Team Battle colors the teams itself, and the offline outline writes each fighter's game data, which
 ///   online would risk a desync.
 /// - update_policy: a setting of this console, not of the match; an Arena session puts it back at the end. Change it offline.
-/// - CPU settings whose code runs only in offline Training (the CPUs' Arena path doesn't call it yet): attack_angle,
-///   throw_state, throw_delay, pummel_delay, full_hop, fast_fall, fast_fall_delay, air_dodge_dir, di_state, sdi_state,
-///   sdi_strength, clatter_strength, tech_state, miss_tech_state, shield_tilt, crouch, stale_dodges, tech_hide, buff_state,
-///   held_item. Each needs its own port to the Arena path and a hardware check; until then it isn't shown.
+/// - Every CPU setting runs in Arena since TAIGA-1-US-223; only their Playback Slot 1-5 options are hidden
+///   (`menu::is_playback_option`), for the input recording reason above.
 pub fn hidden(id:&str)->bool{!(GAMEPLAY.contains(&id)||DISPLAY.contains(&id)||SAVE.contains(&id)||SAVE_CPU.contains(&id))}
 /// The session's root rows whose code reads MENU: the display rows and the save state rows.
 fn synced(id:&str)->bool{DISPLAY.contains(&id)||SAVE.contains(&id)}
@@ -254,6 +263,10 @@ pub fn begin(){
  START_SENT.store(false,Ordering::Relaxed);
  for h in &COMBO_HELD{h.store(0,Ordering::Relaxed);}for l in &COMBO_LATCH{l.store(false,Ordering::Relaxed);}
  unsafe{super::save_states::arena_begin();}
+ // TAIGA-1-US-185: no DI pick or SDI roll left from offline or the last match.
+ super::directional_influence::arena_begin();super::sdi::arena_begin();
+ // TAIGA-1-US-223: nothing left from offline or the last match in the other CPU rows' state.
+ super::arena_rows::begin();
  // A new seed for the random picks: each thread that picks takes it at its first CPU hook (ensure_rng).
  let e=RNG_EPOCH.load(Ordering::Relaxed).wrapping_add(1);RNG_EPOCH.store(if e==0{1}else{e},Ordering::Relaxed);
  // This console's own settings, once per Arena session (a rematch keeps the first copy).
@@ -269,7 +282,7 @@ pub fn begin(){
   ids.sort();ids.dedup();*lock_write(&HIDDEN_IDS)=ids;}
  crate::common::menu::arena_hide_rows(hidden);
  sync_display(&lock_read(&QUICK_MENU_APP));
- for i in 0..2 {LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);MISSING_PLAYER[i].store(false,Ordering::Relaxed);}
+ for i in 0..2 {LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);THROW[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);MISSING_PLAYER[i].store(false,Ordering::Relaxed);}
  let hash=settings_hash(&lock_read(&QUICK_MENU_APP));
  record(122,0,[n as u64,hash as u64,0,0,0,0,0,0]);
  // TAIGA-1-US-198: both consoles start the session from the CPU 1 owner's start rows the handshake brought, here,
@@ -284,6 +297,11 @@ pub fn begin(){
   record(198,4,[rows.len() as u64,hash as u64,0,0,0,0,0,0]);
  }
 }
+/// The settings with options hidden online (Playback Slot 1-5, TAIGA-1-US-223): id -> how many options are shown.
+fn shown_options(app:&training_mod_tui::App<'static>)->std::collections::HashMap<&'static str,usize>{
+ app.tabs.iter().chain(app.profile_tabs.iter()).flat_map(|t|t.submenus.as_vec())
+  .filter(|s|s.hidden_tail>0).map(|s|(s.id,s.toggles.len())).collect()
+}
 /// After Arena: keep the session's GAMEPLAY values, put back this console's own everything else, and save once.
 pub fn finish(){
  OPEN.store(false,Ordering::Relaxed);REQUESTED.store(false,Ordering::Relaxed);
@@ -291,11 +309,17 @@ pub fn finish(){
  assign(&QUICK_MENU_ACTIVE,false);
  let Some(own)=lock_write(&OWN).take() else{return;};
  let mut changed=false;
+ let shown=shown_options(&lock_read(&QUICK_MENU_APP));
  {
   let mut profiles=lock_write(&PROFILES);
   for i in 0..2 {
    let (Ok(session),Ok(mut mine))=(serde_json::to_value(profiles[i]),serde_json::to_value(own.profiles[i])) else{continue;};
-   for id in GAMEPLAY {if mine[id]!=session[id]{changed=true;mine[id]=session[id].clone();}}
+   for id in GAMEPLAY {
+    let mut kept=session[id].clone();
+    // The options hidden online keep this console's own values (its offline Playback Slot picks).
+    if let (Some(&n),Some(k),Some(m))=(shown.get(id),kept.as_array_mut(),mine[id].as_array()){for (t,v) in k.iter_mut().enumerate().skip(n){if let Some(o)=m.get(t){*v=o.clone();}}}
+    if mine[id]!=kept{changed=true;mine[id]=kept;}
+   }
    if let Ok(p)=serde_json::from_value(mine){profiles[i]=p;}
   }
  }
@@ -415,11 +439,14 @@ pub fn start_rows(menu:&TrainingModpackMenu,profiles:&[CpuProfile;2])->Vec<(u16,
  let mut app=crate::common::menu::arena_default_app(ARENA_ASSIGN);
  let catalogue=build_catalogue(&app);
  crate::common::menu::hide_rows_in(&mut app,hidden);
+ // Options hidden online (Playback Slot 1-5, TAIGA-1-US-223): a saved value there isn't sent, so the session never has it.
+ let shown=shown_options(&app);
  let root=serde_json::to_value(&app).unwrap_or_default();let base=serde_json::to_value(CpuProfile::default()).unwrap_or_default();
  let mine=[serde_json::to_value(*menu).unwrap_or_default(),serde_json::to_value(profiles[0]).unwrap_or_default(),serde_json::to_value(profiles[1]).unwrap_or_default()];
  let mut out=Vec::new();
  for (row,e) in catalogue.iter().enumerate(){
-  let want=json_values(&mine[e.target as usize],e.id);let have=json_values(if e.target==0{&root}else{&base},e.id);
+  let mut want=json_values(&mine[e.target as usize],e.id);let have=json_values(if e.target==0{&root}else{&base},e.id);
+  if e.slider_end.is_none(){if let Some(&n)=shown.get(e.id){for v in want.iter_mut().skip(n){*v=0;}}}
   for (t,v) in row_commands(e,&want,&have){out.push((row as u16,t as u8,v));}
  }
  out
@@ -503,7 +530,7 @@ pub unsafe fn tick(_b:&mut BattleObjectModuleAccessor,entry:i32,sim:u32){
  let previous=LAST_CLOCK.swap(sim,Ordering::Relaxed);
  if previous!=0&&sim>previous.saturating_add(1){record(73,entry as u32,[previous as u64,sim as u64,0,0,0,0,0,0]);}
  if previous>sim {
-  for i in 0..2 {LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);}
+  for i in 0..2 {LAST_CPU[i].store(u32::MAX,Ordering::Relaxed);FLAGS[i].store(0,Ordering::Relaxed);THROW[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);}
   record(70,0,[previous as u64,sim as u64,read(&SESSION).signature() as u64,0,0,0,0,0]);
  }
 }
@@ -566,12 +593,20 @@ pub unsafe fn network_tick(symbols:[u32;2],sim:u32){
  }
  super::arena_native_menu::item_audit(sim);
 }
+/// A CPU's category 2 command flags this sim frame: Throw Options' throw (`THROW`, set by `commands`).
+pub unsafe fn cat2_flags(b:&mut BattleObjectModuleAccessor)->i32 {
+ let entry=WorkModule::get_int(b,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+ if !(2..4).contains(&entry){return 0;}
+ THROW[entry as usize-2].load(Ordering::Relaxed)
+}
 pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
  if cat!=FIGHTER_PAD_COMMAND_CATEGORY1{return 0;}
  let entry=WorkModule::get_int(b,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);if !(2..4).contains(&entry){return 0;}
+ // DI (TAIGA-1-US-185): a CPU out of hitstun drops its pick, as offline's command path does; for Popo and Nana each.
+ super::directional_influence::arena_reset(b,entry);
  let i=entry as usize-2;let sim=crate::arena_probe::sim();if LAST_CPU[i].swap(sim,Ordering::Relaxed)==sim{return FLAGS[i].load(Ordering::Relaxed);}
  // No. of CPUs 1: CPU 2 is parked (arena_native_menu), no commands (TAIGA-1-US-182).
- if super::arena_native_menu::parked(entry as usize){FLAGS[i].store(0,Ordering::Relaxed);return 0;}
+ if super::arena_native_menu::parked(entry as usize){FLAGS[i].store(0,Ordering::Relaxed);THROW[i].store(0,Ordering::Relaxed);return 0;}
  // Arena can destroy P1 before its end-battle callback while CPUs still query
  // commands. The local Training mash path assumes P1 exists for distance tests.
  // Yield to native AI during that gap (also safe during temporary despawn),
@@ -580,7 +615,7 @@ pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
  #[cfg(feature="arena_transition_fixture")]
  let player=super::arena::regression_player(player,sim);
  if player.map_or(true,|p|p.is_null()){
-  FLAGS[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);
+  FLAGS[i].store(0,Ordering::Relaxed);THROW[i].store(0,Ordering::Relaxed);DIRTY[i].store(true,Ordering::Relaxed);
   if !MISSING_PLAYER[i].swap(true,Ordering::Relaxed){record(69,entry as u32,[1,player.is_some() as u64,0,0,0,0,0,0]);}
   return 0;
  }
@@ -591,7 +626,17 @@ pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,cat:i32)->i32 {
  // tick did nothing and the CPUs' delays (Aerial Delay, Reaction Time, Ledge Delay, ...) never counted down.
  if i==0 {super::frame_counter::start_frame();super::frame_counter::tick_ingame();}
  super::set_current_entry_id(b);refresh_current_profile(entry);if DIRTY[i].swap(false,Ordering::Relaxed){super::mash::full_reset();}
- let flag=super::mash::get_command_flag_cat(b,cat);FLAGS[i].store(flag,Ordering::Relaxed);
+ let mut flag=super::mash::get_command_flag_cat(b,cat);
+ // TAIGA-1-US-223: offline's other command-path rows, in offline's order (`dtm_handle_get_command_flag_cat`,
+ // `once_per_frame_per_fighter`), once per agreed simulation frame per CPU, after the shared seed and this CPU's profile.
+ let throw=super::throw::get_command_flag_throw_direction(b);THROW[i].store(throw,Ordering::Relaxed);
+ WorkModule::set_flag(b,!training_mod_consts::current_profile_with(|p|p.stale_dodges).as_bool(),*FIGHTER_INSTANCE_WORK_ID_FLAG_DISABLE_ESCAPE_PENALTY);
+ super::tech::hide_tech();
+ super::tech::get_command_flag_cat(b);
+ super::clatter::handle_clatter(b);
+ super::fast_fall::get_command_flag_cat(b);
+ super::arena_rows::audit(b,entry,sim,throw);
+ FLAGS[i].store(flag,Ordering::Relaxed);
  // The dedicated DTM handlers consume the same synchronized CPU profile.
  // Keep their state updates on the Arena command path, after entry/profile
  // selection, so each CPU advances once per agreed simulation frame.
@@ -621,6 +666,26 @@ pub unsafe fn aerial_kind(b:&mut BattleObjectModuleAccessor,original:i32)->i32 {
  if kind!=original{record(113,entry as u32,[0,original as u32 as u64,kind as u32 as u64,StatusModule::status_kind(b) as u64,MotionModule::motion_kind(b),0,0,0]);}
  kind
 }
+/// A CPU (P3 or P4) whose session settings run now, for the CPU hooks outside the command path (DI, SDI;
+/// TAIGA-1-US-185): Arena practice is running, the session is agreed and not ending, and the CPU isn't parked. Seeds this
+/// returns the entry and its session profile, read
+/// directly (not through the current-entry cache another fighter's hook may be setting). Call `ensure_rng` before a random
+/// pick.
+pub unsafe fn arena_cpu(b:&mut BattleObjectModuleAccessor)->Option<(i32,CpuProfile)>{
+ if !super::arena::active()||!crate::common::is_fighter(b){return None;}
+ let entry=WorkModule::get_int(b,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+ if !(2..4).contains(&entry)||super::arena_native_menu::parked(entry as usize){return None;}
+ let state=read(&SESSION);
+ if !state.ready()||state.exiting{return None;}
+ Some((entry,training_mod_consts::get_cpu_profile(entry)))
+}
+/// `arena_cpu`, for a CPU hook that runs offline code reading the current profile (TAIGA-1-US-223): the shared seed for
+/// this thread, and this CPU as the current entry, whose profile cache the command path refreshes each frame.
+pub unsafe fn arena_enter(b:&mut BattleObjectModuleAccessor)->Option<i32>{
+ let (entry,_)=arena_cpu(b)?;
+ ensure_rng(entry);super::set_current_entry_id(b);
+ Some(entry)
+}
 /// The text panel's lines (info_melee), used when Training's own layout isn't there: status only; the TUI itself is
 /// drawn in Training's layout (`arena_ui::draw_native`).
 pub fn lines()->Vec<String>{
@@ -638,7 +703,7 @@ pub fn native_submit(row:u8,value:u16)->bool{
  let state=read(&SESSION);if !state.ready()||state.exiting{return false;}
  let sender=lock_write(&SENDER);lock_write(&OUTBOX).push(&sender,row,Field::Native,value,true)
 }
-pub fn native_values()->[u16;12]{read(&SESSION).native}
+pub fn native_values()->[u16;13]{read(&SESSION).native}
 /// The view to show. A TUI closed from inside (B on its last page, a Menu command both consoles apply) leaves the
 /// agreed view at 256; that reads as the native menu's first row, or the native menu's shared navigation stays off
 /// for the rest of the match (TAIGA-1-US-182).

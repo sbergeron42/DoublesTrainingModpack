@@ -61,6 +61,7 @@ pub unsafe fn commands(b:&mut BattleObjectModuleAccessor,category:i32,flag:i32)-
     if !active()||!is_fighter(b){return flag;}
     if category==FIGHTER_PAD_COMMAND_CATEGORY1 {display_tick(b);return flag | super::arena_menu::commands(b,category);}
     if category!=FIGHTER_PAD_COMMAND_CATEGORY2 {return flag;}
+    let flag=flag | super::arena_menu::cat2_flags(b);
     let entry=WorkModule::get_int(b,*FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
     if (0..2).contains(&entry)&&super::arena_menu::symbol(b).count_ones()>=2{
         return flag & !(*FIGHTER_PAD_CMD_CAT2_FLAG_APPEAL_HI|*FIGHTER_PAD_CMD_CAT2_FLAG_APPEAL_LW|
@@ -103,6 +104,11 @@ pub unsafe fn practice_tick(b:&mut BattleObjectModuleAccessor){
     super::arena_native_menu::tick(b,entry as usize);
     // Save states (TAIGA-1-US-181): both consoles, every fighter, the same frames. Here, with L+R+A's reset, and not in
     // the command hook: a fighter placed there mid-jump was put back on its old path by the frame's later update.
+    // TAIGA-1-US-223: a load's buffs and held item read the fighter's own profile (current entry; P3/P4's cache is
+    // refreshed on the command path) and pick from the shared seed.
+    // P1 and P2 (humans online) get the default profile, not what this console's offline frames left in their cache.
+    if entry<2 {training_mod_consts::set_profile_cache(entry,training_mod_consts::CpuProfile::default());}
+    super::arena_menu::ensure_rng(entry);super::set_current_entry_id(b);
     super::save_states::save_states(b);
     if entry<2 {
         let held=marker(b) as u32;

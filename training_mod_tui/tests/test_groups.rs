@@ -20,6 +20,7 @@ fn toggles(titles: &[&'static str], first_on: bool) -> StatefulTable<Toggle<'sta
 
 fn submenu(id: &'static str, titles: &[&'static str], first_on: bool) -> SubMenu<'static> {
     SubMenu {
+        hidden_tail: 0,
         id,
         title: id,
         help_text: "",

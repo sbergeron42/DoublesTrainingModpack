@@ -285,6 +285,7 @@ fn grab_facing_page(app: &mut App<'static>) {
     }
     data.summary = grab_summary(facing, &throws);
     app.hit_children.insert(GRAB_FACING_ID, SubMenu {
+        hidden_tail: 0,
         title: "Grab",
         id: GRAB_FACING_ID,
         help_text: "Grab: Facing Toward or Away (one), and the throw (Throw Direction, the same as on Grab & Throw; several: one at\n\
@@ -424,6 +425,7 @@ pub fn refresh(app: &mut App<'static>, force: bool) {
             button_summary(&selected)
         };
         app.hit_children.insert(cell.id, SubMenu {
+            hidden_tail: 0,
             title: cell.title, id: cell.id,
             help_text: if kind.is_none() {
                 "Start a match with a partner first. B: return to Return Move."

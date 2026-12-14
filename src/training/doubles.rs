@@ -3198,48 +3198,92 @@ pub unsafe fn training_row_set_hook(adapter: *mut u8, row: *const u32, value: *c
     call_original!(adapter, row, value)
 }
 
-/// Every frame in team mode: the damage multiplier, the 1-on-1 flags and the hitlag cut the game would use for
-/// four fighters (Doubles) or two (Singles), from the game's own lists.
-pub unsafe fn apply_kb_mode() {
+/// The game's live knockback-count values: FighterManager's damage multiplier and 1-on-1 flags, and the hitlag cut
+/// param; with the per-count lists they are read from (damage, cut). None until the battle is set up.
+unsafe fn kb_targets() -> Option<(*mut f32, *mut bool, *mut bool, *mut f32, *const f32, *const f32)> {
     let text = skyline::hooks::getRegionAddress(skyline::hooks::Region::Text) as usize;
     let holder = *((text + offset_battle_params()) as *const usize);
     if holder == 0 {
-        return;
+        return None;
     }
     let values = *(holder as *const usize);
     let store = *((holder + 0x20) as *const usize);
     if values == 0 || store == 0 {
-        return;
+        return None;
     }
     let damage_list = *((values + 0x2F8) as *const *const f32);
     let cut_list = *((values + 0x2E0) as *const *const f32);
     if damage_list.is_null() || cut_list.is_null() {
-        return;
+        return None;
     }
-    let doubles = kb_mode_doubles();
-    let index = if doubles { COUNT_INDEX_DOUBLES } else { COUNT_INDEX_SINGLES };
-
     let fm_singleton = read(&FIGHTER_MANAGER_ADDR);
     if fm_singleton == 0 {
-        return;
+        return None;
     }
     let fm = *(fm_singleton as *const usize);
     if fm == 0 {
-        return;
+        return None;
     }
     let inner = *(fm as *const usize);
     if inner == 0 {
-        return;
+        return None;
     }
-    *((inner + FM_DAMAGE_MUL) as *mut f32) = *damage_list.add(index);
-    *((inner + FM_ONE_ON_ONE_EA) as *mut bool) = !doubles;
-    *((inner + FM_ONE_ON_ONE_EB) as *mut bool) = !doubles;
-
     type ParamRefFn = unsafe extern "C" fn(usize, u64) -> *mut f32;
     let param_ref: ParamRefFn = core::mem::transmute(text + OFFSET_PARAM_REF);
     let cut = param_ref(store, PARAM_HITSTOP_CUT);
-    if !cut.is_null() {
-        *cut = *cut_list.add(index);
+    if cut.is_null() {
+        return None;
+    }
+    Some(((inner + FM_DAMAGE_MUL) as *mut f32, (inner + FM_ONE_ON_ONE_EA) as *mut bool,
+          (inner + FM_ONE_ON_ONE_EB) as *mut bool, cut, damage_list, cut_list))
+}
+
+/// Every frame in team mode: the damage multiplier, the 1-on-1 flags and the hitlag cut the game would use for
+/// four fighters (Doubles) or two (Singles), from the game's own lists.
+pub unsafe fn apply_kb_mode() {
+    apply_kb_values(kb_mode_doubles());
+}
+
+/// The four-fighter (Doubles) or two-fighter (Singles) values, whatever the fighter count: offline from this console's
+/// Knockback Mode row, in Arena practice from the shared row (TAIGA-1-US-215), on both consoles the same frame.
+pub unsafe fn apply_kb_values(doubles: bool) {
+    let Some((damage, ea, eb, cut, damage_list, cut_list)) = kb_targets() else {
+        return;
+    };
+    let index = if doubles { COUNT_INDEX_DOUBLES } else { COUNT_INDEX_SINGLES };
+    *damage = *damage_list.add(index);
+    *ea = !doubles;
+    *eb = !doubles;
+    *cut = *cut_list.add(index);
+}
+
+/// Arena practice (TAIGA-1-US-215): the values the match had before the practice first set them, put back at its end
+/// (`arena_kb_end`), so a later match never keeps a Singles practice's values (the hitlag cut is a global param).
+static KB_SAVED: std::sync::Mutex<Option<(f32, bool, bool, f32)>> = std::sync::Mutex::new(None);
+
+/// Arena practice: the shared Knockback Mode, saving the match's own values the first time.
+pub unsafe fn arena_kb_apply(doubles: bool) {
+    let Some((damage, ea, eb, cut, _, _)) = kb_targets() else {
+        return;
+    };
+    if let Ok(mut saved) = KB_SAVED.lock() {
+        if saved.is_none() {
+            *saved = Some((*damage, *ea, *eb, *cut));
+        }
+    }
+    apply_kb_values(doubles);
+}
+
+/// Arena practice is over on this console: the match's own values back (the fighter manager's only while it exists).
+pub unsafe fn arena_kb_end() {
+    let Some((d, a, b, c)) = KB_SAVED.lock().ok().and_then(|mut s| s.take()) else {
+        return;
+    };
+    if let Some((damage, ea, eb, cut, _, _)) = kb_targets() {
+        *damage = d;
+        *ea = a;
+        *eb = b;
+        *cut = c;
     }
 }
 

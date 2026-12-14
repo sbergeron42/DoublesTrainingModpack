@@ -54,6 +54,8 @@ pub unsafe fn dtm_handle_correct_damage_vector_common(
 ) -> L2CValue {
     if is_training_mode() {
         mod_handle_di(fighter, arg1);
+    } else if crate::training::arena::active() {
+        arena_di(fighter);
     }
 
     original!()(fighter, arg1)
@@ -85,6 +87,65 @@ unsafe fn mod_handle_di(fighter: &L2CFighterCommon, _arg1: L2CValue) {
     });
 
     set_x_y(module_accessor, angle_tuple.0 as f32, angle_tuple.1 as f32);
+}
+
+/// Arena practice (TAIGA-1-US-185): DI Direction for P3 and P4, as offline, from the shared session's profile. The pick
+/// comes from the shared random stream (`arena_menu::arena_cpu`), and is kept per fighter until it leaves hitstun
+/// (`arena_reset`), so both consoles set the same stick on the same frame. Op 220 logs each stick set.
+unsafe fn arena_di(fighter: &L2CFighterCommon) {
+    let module_accessor = sv_system::battle_object_module_accessor(fighter.lua_state_agent);
+    let Some((entry, profile)) = crate::training::arena_menu::arena_cpu(module_accessor) else {
+        return;
+    };
+    if profile.di_state == Direction::empty() {
+        return;
+    }
+    let slot = arena_slot(module_accessor, entry);
+    let rolled = {
+        let mut case = lock_write(&DI_CASE[slot]);
+        let rolled = *case == Direction::empty();
+        if rolled {
+            crate::training::arena_menu::ensure_rng(entry);
+            *case = profile.di_state.get_random();
+        }
+        rolled
+    };
+    let di_case = read(&DI_CASE[slot]);
+    let (x, y) = di_case.into_angle().map_or((0.0, 0.0), |angle| {
+        let a = if should_reverse_angle(module_accessor, di_case) { PI - angle } else { angle };
+        (a.cos(), a.sin())
+    });
+    set_x_y(module_accessor, x as f32, y as f32);
+    crate::arena_probe::record(220, entry as u32, [slot as u64, dir_bits(di_case), rolled as u64,
+        (x as f32).to_bits() as u64, (y as f32).to_bits() as u64, crate::arena_probe::sim() as u64,
+        StatusModule::status_kind(module_accessor) as u64, 0]);
+}
+
+/// A direction setting as a bit per option, for the log.
+pub fn dir_bits(d: Direction) -> u64 {
+    d.to_byte_vec().iter().enumerate().fold(0, |a, (i, &b)| a | (((b != 0) as u64) << i))
+}
+
+/// The DI slot of an Arena CPU: its entry, plus NUM_ENTRIES for Nana.
+unsafe fn arena_slot(module_accessor: &mut app::BattleObjectModuleAccessor, entry: i32) -> usize {
+    let nana = app::utility::get_kind(module_accessor) == *FIGHTER_KIND_NANA;
+    entry as usize + if nana { NUM_ENTRIES } else { 0 }
+}
+
+/// Arena practice: an Arena CPU out of hitstun drops its DI pick (offline's `reset_di_case`), every simulation frame from
+/// the command path on both consoles.
+pub unsafe fn arena_reset(module_accessor: &mut app::BattleObjectModuleAccessor, entry: i32) {
+    if !(2..NUM_ENTRIES as i32).contains(&entry) || is_in_hitstun(module_accessor) {
+        return;
+    }
+    assign(&DI_CASE[arena_slot(module_accessor, entry)], Direction::empty());
+}
+
+/// A new Arena session: no DI pick left from offline or the last match, on either console.
+pub fn arena_begin() {
+    for case in &DI_CASE {
+        assign(case, Direction::empty());
+    }
 }
 
 /// The DI this CPU gets at the end of the hitlag it's in, rolled now instead of then, as the stick the hook will set

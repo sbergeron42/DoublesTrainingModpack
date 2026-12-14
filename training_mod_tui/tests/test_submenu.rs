@@ -32,6 +32,7 @@ fn make_toggle_table_single<'a>(rows: usize, cols: usize, num: usize) -> Statefu
 fn initialize_submenu<'a>(submenu_type: SubMenuType) -> SubMenu<'a> {
     match submenu_type {
         SubMenuType::ToggleSingle => SubMenu {
+            hidden_tail: 0,
             title: "Single Option Menu",
             id: "single_option",
             help_text: "A Single Option",
@@ -40,6 +41,7 @@ fn initialize_submenu<'a>(submenu_type: SubMenuType) -> SubMenu<'a> {
             slider: None,
         },
         SubMenuType::ToggleMultiple => SubMenu {
+            hidden_tail: 0,
             title: "Multi Option Menu",
             id: "multi_option",
             help_text: "Multiple Options",
@@ -48,6 +50,7 @@ fn initialize_submenu<'a>(submenu_type: SubMenuType) -> SubMenu<'a> {
             slider: None,
         },
         SubMenuType::Slider => SubMenu {
+            hidden_tail: 0,
             title: "Slider Menu",
             id: "slider",
             help_text: "A Double-ended Slider",
@@ -496,4 +499,30 @@ fn submenu_slider_on_right() {
     assert_eq!(submenu.slider.unwrap().state, state);
     assert_eq!(submenu.slider.unwrap().lower, 100);
     assert_eq!(submenu.slider.unwrap().upper, 150);
+}
+
+// TAIGA-1-US-223: Arena practice hides Playback Slot 1-5, the last options; they serialize as 0 so the saved
+// settings keep their length, and a value sent for them is ignored.
+#[test]
+fn submenu_hide_tail() {
+    let titles = ["Jump", "Shield", "Playback Slot 1", "Playback Slot 2"];
+    let v: Vec<Toggle> = titles.iter().map(|t| Toggle { title: t, value: 1, max: 1 }).collect();
+    let mut submenu = SubMenu {
+        hidden_tail: 0,
+        title: "Mash Toggles",
+        id: "mash_state",
+        help_text: "",
+        submenu_type: SubMenuType::ToggleMultiple,
+        toggles: StatefulTable::with_items(2, 3, v),
+        slider: None,
+    };
+    assert_eq!(submenu.hide_tail(|t| t.starts_with("Playback Slot")), 2);
+    assert_eq!(submenu.toggles.len(), 2);
+    assert_eq!(serde_json::to_string(&submenu).unwrap(), "[1,1,0,0]");
+    submenu.update_from_vec(vec![0, 1, 1, 1]);
+    assert_eq!(serde_json::to_string(&submenu).unwrap(), "[0,1,0,0]");
+    // Nothing more to hide: the tail stops at the first option it doesn't pick.
+    assert_eq!(submenu.hide_tail(|t| t.starts_with("Playback Slot")), 0);
+    let mut slider = initialize_submenu(SubMenuType::Slider);
+    assert_eq!(slider.hide_tail(|_| true), 0);
 }

@@ -201,6 +201,8 @@ pub unsafe fn draw_native(root:&Pane){
  if let Some(row)=find(root,"set_main_01"){if let Some(t)=find(row,"set_txt_title"){
   const T:[&str;4]=["Player Damage % (P1)","Player Damage % (P2)","Player Damage % (P3)","Player Damage % (P4)"];
   t.as_textbox().set_text_string(T[super::arena_native_menu::edit_entry() as usize&3]);}}
+ // Knockback Mode (TAIGA-1-US-215) in Trajectory Guide's row, as offline Team Training titles it.
+ if let Some(row)=find(root,"set_main_03"){if let Some(t)=find(row,"set_txt_title"){t.as_textbox().set_text_string("Knockback Mode");}}
  // Combo (TAIGA-1-US-195): Do Not Display hides the right-hand numbers, as offline.
  if let Some(p)=find(root,"status_R_numbers"){p.set_visible(super::arena_native_menu::combo_on());}
  // Speed badge (top right), as offline shows it when the speed isn't x1.

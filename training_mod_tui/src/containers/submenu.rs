@@ -11,6 +11,9 @@ pub struct SubMenu<'a> {
     pub submenu_type: SubMenuType,
     pub toggles: StatefulTable<Toggle<'a>>,
     pub slider: Option<StatefulSlider>,
+    /// Options cut off the end of `toggles` and not shown (Arena practice hides Playback Slot 1-5, TAIGA-1-US-223). They
+    /// still serialize, as 0, so the saved settings keep their full length.
+    pub hidden_tail: usize,
 }
 
 impl<'a> Serialize for SubMenu<'a> {
@@ -20,7 +23,12 @@ impl<'a> Serialize for SubMenu<'a> {
     {
         match self.submenu_type {
             SubMenuType::ToggleMultiple | SubMenuType::ToggleSingle => {
-                self.toggles.serialize(serializer)
+                if self.hidden_tail == 0 {
+                    return self.toggles.serialize(serializer);
+                }
+                let mut values: Vec<Toggle<'a>> = self.toggles.as_vec();
+                values.extend((0..self.hidden_tail).map(|_| Toggle { title: "", value: 0, max: 1 }));
+                values.serialize(serializer)
             }
             SubMenuType::Slider => self.slider.serialize(serializer),
         }
@@ -165,4 +173,27 @@ pub enum SubMenuType {
     ToggleSingle,
     ToggleMultiple,
     Slider,
+}
+
+impl<'a> SubMenu<'a> {
+    /// Hide the options at the end of the list whose titles `hide` picks (they stop at the first one it doesn't): they
+    /// aren't shown or selectable, and serialize as 0. Returns how many were hidden.
+    pub fn hide_tail(&mut self, hide: fn(&str) -> bool) -> usize {
+        if !matches!(self.submenu_type, SubMenuType::ToggleMultiple | SubMenuType::ToggleSingle) {
+            return 0;
+        }
+        let mut kept = self.toggles.as_vec();
+        let mut n = 0;
+        while kept.last().map_or(false, |t| hide(t.title)) {
+            kept.pop();
+            n += 1;
+        }
+        if n > 0 && !kept.is_empty() {
+            let (rows, cols) = (self.toggles.rows, self.toggles.cols);
+            self.toggles = StatefulTable::with_items(rows, cols, kept);
+            self.hidden_tail += n;
+            return n;
+        }
+        0
+    }
 }
