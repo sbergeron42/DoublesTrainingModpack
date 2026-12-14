@@ -109,7 +109,8 @@ unsafe fn prepare() {
             put32(dst+0x30,1); // CPU kind
             put32(dst+SLOT_TEAM,cpus); // both CPUs on one team, never the humans' (TAIGA-1-US-199)
             put8(dst+0x48,(byte(src+0x48)+slot as u8-1)%8);
-            put8(dst+0x49,1); // level 1; native AI (not Training Stop)
+            // The CPU's select level (TAIGA-1-US-214; was always 1): its console's CPU panel, Lv. 3 if never chosen.
+            put8(dst+0x49,crate::training::arena::pick_level(pick[(slot-2)*2+1]));
             let (fighter,costume)=(pick[(slot-2)*2] as usize,pick[(slot-2)*2+1]);
             if let Some(name)=fighter.checked_sub(1).and_then(|i|training_mod_consts::ARENA_CPU_FIGHTERS.get(i)) {
                 // The two ui_chara hashes (40 bits each; the upper bytes are the game's tag, kept) and the costume.

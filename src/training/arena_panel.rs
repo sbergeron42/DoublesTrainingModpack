@@ -162,6 +162,14 @@ pub unsafe fn update(scene: usize) {
         return;
     }
     if step != 1 || CPU_PANEL.load(Ordering::Relaxed) != p1 { return; }
+    // The CPU panel's level (panel +0x211, 1-9, as offline's CSS panels; TAIGA-1-US-214): the match would otherwise give
+    // the CPU level 1 (the user's VTM6: Lv. 3 picked, Lv. 1 in practice).
+    let level = r8(p1 + 0x211);
+    let own = OWN.load(Ordering::Relaxed) as usize;
+    if (1..=9).contains(&level) && super::arena_menu::cpu_level(own) != level {
+        super::arena::set_cpu_level(own, level);
+        record(178, own as u32, [level as u64, 0, 0, 0, 0, 0, 0, 0]);
+    }
     // The CPU panel's fighter: taken once it has held STABLE frames.
     let now = (r64(p1 + 0x200) & HASH) | ((r8(p1 + 0x210) & 7) as u64) << 40;
     if SEEN.swap(now, Ordering::Relaxed) != now { HELD.store(0, Ordering::Relaxed); }

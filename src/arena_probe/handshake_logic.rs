@@ -15,6 +15,8 @@ pub const MAGIC: [u8; 4] = *b"DTMH";
 /// 9: TAIGA-1-US-213: the hello also carries the menu catalogue's SCHEMA (arena_wire), which the in-match hello used to
 /// carry: the in-match hello is gone, so a console whose player hasn't touched the controller no longer keeps both
 /// consoles' menus shut. A peer on another SCHEMA isn't agreed, and the match is a normal one.
+/// 9 (also): TAIGA-1-US-214: the pick costume bytes also carry the CPU's select level (bits 3-6); an 8 would read Lv. 3 as a
+/// costume.
 pub const PROTOCOL: u8 = 9;
 /// The start-rows packet (TAIGA-1-US-198).
 pub const START_MAGIC: [u8; 4] = *b"DTMS";
