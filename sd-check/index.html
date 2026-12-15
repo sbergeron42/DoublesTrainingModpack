@@ -29,65 +29,65 @@ button { font: inherit; font-weight: 600; border-radius: 8px; padding: .7rem 1.2
 button.go { background: var(--go); border-color: var(--go); color: var(--go-ink); }
 button:disabled { opacity: .6; cursor: default; }
 :focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
-#drop { background: var(--card); border: 2px dashed var(--line); border-radius: 12px; padding: 1.5rem; margin: 1.5rem 0; }
-#drop.over { border-color: var(--go); }
-#drop p:last-child { margin: .9rem 0 0; }
-#verdict { border-left: 5px solid var(--line); background: var(--card); padding: 1rem 1.25rem; border-radius: 0 10px 10px 0; }
-#verdict strong { display: block; font-size: 1.2rem; }
+#drop { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; margin: 1.5rem 0; border-radius: 10px; }
+#drop.over { outline: 2px dashed var(--go); outline-offset: 8px; }
+#verdict { border-left: 5px solid var(--line); padding: .1rem 0 .1rem 1rem; margin: 2rem 0 1.25rem; }
+#verdict strong { display: block; font-size: 1.3rem; line-height: 1.3; }
 #verdict.bad { border-color: var(--bad); } #verdict.warn { border-color: var(--warn); } #verdict.good { border-color: var(--good); }
+#fixBox { margin-bottom: 1.25rem; }
+#delayRow { display: flex; gap: .6rem; align-items: baseline; margin-bottom: 1rem; }
+#delayRow small { display: block; font-size: .9rem; }
+.row { display: flex; gap: .6rem 1rem; align-items: center; flex-wrap: wrap; margin: 1rem 0; }
+button.link { background: none; border: 0; padding: .4rem 0; color: var(--go); font-weight: 400; text-decoration: underline; }
 ol, ul { margin: 0; padding: 0; list-style: none; }
-.item { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .9rem 1.1rem; margin-bottom: .6rem; }
-.item p { margin: .3rem 0 0; }
+details { border-top: 1px solid var(--line); }
+#planBox { border: 0; }
+summary { cursor: pointer; padding: .7rem 0; }
+#plan { list-style: disc; padding: 0 0 .5rem 1.3rem; }
+.item { padding: 0 0 .9rem; }
+.item p { margin: .1rem 0 0; color: var(--soft); }
 .act { font-weight: 700; } .act.bad { color: var(--bad); } .act.warn { color: var(--warn); }
-table { width: 100%; border-collapse: collapse; background: var(--card); font-size: .95rem; }
-th, td { text-align: left; padding: .5rem .7rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+table { width: 100%; border-collapse: collapse; font-size: .95rem; margin-bottom: 1rem; }
+th, td { text-align: left; padding: .35rem .7rem .35rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .scroll { overflow-x: auto; }
-.row { display: flex; gap: .6rem; flex-wrap: wrap; margin-top: 1.25rem; }
-ul.plan { list-style: disc; padding-left: 1.3rem; margin-bottom: 1rem; }
-#fixBox { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 0 1.1rem 1.1rem; margin-top: 1.25rem; }
-#fixBox h2 { margin-top: 1rem; }
-#delayNote { margin: .3rem 0 0 1.6rem; font-size: .95rem; }
-.foot { margin-top: 2.5rem; font-size: .9rem; }
+.foot { margin-top: 3rem; font-size: .9rem; color: var(--soft); }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Is your SD card ready for online doubles practice?</h1>
-  <p class="soft">Choose your Switch's SD card and this page checks its Smash plugins for the Doubles Training Modpack, then
-    offers to fix what's wrong. It changes nothing until you click Fix, it backs up every file it changes, and nothing from
-    your card is sent anywhere.</p>
+  <h1>Get your SD card ready for online doubles</h1>
+  <p class="soft">Finds Smash plugins that clash with the Doubles Training Modpack and fixes them. Nothing changes until you click Fix.</p>
 
   <div id="drop">
     <button class="go" id="pick">Choose SD card</button>
-    <p class="soft" id="how">Put the SD card in your computer, then select the card itself, for example <code>SD Card (D:)</code>.</p>
+    <span class="soft" id="how">Pick the card itself, like <code>SD Card (D:)</code></span>
   </div>
 
   <section id="out" aria-live="polite" hidden>
     <div id="verdict"><strong id="vtitle"></strong><span id="vtext"></span></div>
-    <div id="fixBox"><h2>Fix it for me</h2>
-      <ul id="plan" class="plan"></ul>
-      <label id="delayRow"><input type="checkbox" id="delay" checked> Keep a delay slider by installing Online Deluxe 2.0.0</label>
-      <p class="soft" id="delayNote">Your current delay mod can't run with online practice. Online Deluxe has the same kind of slider: on the character
-        select, D-pad left and right. The old overclock is turned off, so if LLUltra stutters, switch to LessLag with D-pad up and down.</p>
+    <div id="fixBox">
+      <label id="delayRow"><input type="checkbox" id="delay" checked> <span>Keep a delay slider<small class="soft">Swaps your delay mod for Online Deluxe, without the old overclock</small></span></label>
       <p id="blocked"></p>
-      <div class="row"><button class="go" id="fix">Fix my card</button></div></div>
-    <div id="undoBox"><h2>Undo</h2><p id="undoText"></p><button id="undo">Undo the last fix</button></div>
-    <div id="todoBox"><h2>What's wrong</h2><ol id="todo"></ol>
-      <p class="soft">To do this by hand, copy your plugins folder to your computer first. "Remove" means moving the file out of the plugins folder.</p></div>
-    <div id="noteBox"><h2>Good to know</h2><ul id="notes"></ul></div>
-    <div id="foundBox"><h2>Plugins on this card</h2>
-      <div class="scroll"><table><thead><tr><th>File</th><th>What it is</th><th>Size</th></tr></thead><tbody id="found"></tbody></table></div></div>
-    <div class="row"><button id="copy">Copy report</button><button id="again">Check again</button></div>
+      <div class="row"><button class="go" id="fix">Fix my card</button><span class="soft" id="backup">Backs up every file it changes</span></div>
+      <details id="planBox"><summary id="planSum"></summary><ul id="plan"></ul></details>
+    </div>
+    <div id="undoBox" class="row"><button id="undo">Undo the last fix</button><span class="soft" id="undoText"></span></div>
+    <details id="todoBox"><summary id="todoSum"></summary><ol id="todo"></ol></details>
+    <details id="noteBox"><summary id="noteSum"></summary><ul id="notes"></ul></details>
+    <details id="foundBox"><summary id="foundSum"></summary>
+      <div class="scroll"><table><thead><tr><th>File</th><th>What it is</th><th>Size</th></tr></thead><tbody id="found"></tbody></table></div></details>
+    <div class="row end"><button class="link" id="copy">Copy report</button><button class="link" id="again">Check again</button></div>
   </section>
-  <p class="soft foot">Installs unmodified files from
+  <details class="foot"><summary>Credits</summary>
+    <p>Installs unmodified files from
     <a href="https://github.com/project-ultelier/ssbu-pia-interface">pia-manager</a>,
     <a href="https://github.com/saad-script/ssbu-online-deluxe/tree/v2.0.0">Online Deluxe</a> (<a href="files/ONLINE-DELUXE-LICENSE.txt">AGPL-3.0</a>),
     <a href="https://github.com/project-ultelier/smash-ultelier">ssbusync</a>,
     <a href="https://github.com/ultimate-research/nro-hook-plugin">NRO hook</a>,
     <a href="https://github.com/ultimate-research/params-hook-plugin">Param hook</a>,
     <a href="https://github.com/HDR-Development/smashline">Smashline</a> and
-    <a href="https://github.com/Coolsonickirby/imgui-smash">imgui-smash</a>, with thanks to their authors.</p>
+    <a href="https://github.com/Coolsonickirby/imgui-smash">imgui-smash</a>. Thanks to their authors.</p></details>
 </main>
 
 <script id="engine">
@@ -251,52 +251,53 @@ async function scan(picked, onStep = () => {}) {
 function judge(r) {
   const out = [], add = (level, act, file, why, link, linkText) => out.push({ level, act, file, why, link, linkText });
   const of = k => r.plugins.filter(p => p.kind === k), is = k => of(k).length > 0;
-  if (r.skyline === false) add('bad', 'Add', 'Skyline', 'Smash plugins need Skyline, and its files (exefs/subsdk9 and exefs/main.npdm) aren\'t all in the Smash folder.', LINKS.skyline, 'Get Skyline');
-  if (r.nested) add('bad', 'Move', 'the "sd" folder\'s contents', 'A download was extracted one folder too deep. Move what is inside the "sd" folder to the top of the card, then remove the empty "sd" folder.');
+  if (r.skyline === false) add('bad', 'Add', 'Skyline', 'Smash plugins need it, and its exefs files aren\'t all there.', LINKS.skyline, 'Get Skyline');
+  if (r.nested) add('bad', 'Move', 'the "sd" folder\'s contents', 'A zip was extracted one folder too deep. Move these to the top of the card.');
 
   // The mod itself.
   const dubs = of('dubs');
-  if (!dubs.length) add('bad', 'Add', 'libdubs_training_modpack.nro', 'The Doubles Training Modpack isn\'t in the plugins folder.', LINKS.dubs, 'Get the mod');
-  for (const p of dubs) if (!p.online) add('bad', 'Update', p.file, 'This version is from before online practice. Install the full zip by hand, and say no if the old version offers an update: it would install a different mod.', LINKS.dubs, 'Get the latest version');
+  if (!dubs.length) add('bad', 'Add', 'libdubs_training_modpack.nro', 'The mod isn\'t installed.', LINKS.dubs, 'Get the mod');
+  for (const p of dubs) if (!p.online) add('bad', 'Update', p.file, 'Too old for online. Don\'t accept its own update offer: that installs a different mod.', LINKS.dubs, 'Get the latest version');
 
   // Our 2.0.0 crashes as an Arena's Training loads when jugeeya's plugin is there too (tested 2026-12-15). Drop this rule for the release that fixes it.
-  for (const p of of('utm')) add('bad', 'Remove', p.file, 'With jugeeya\'s Training Modpack on the card too, Smash crashes when online practice starts. The Doubles Training Modpack includes its training tools.');
+  for (const p of of('utm')) add('bad', 'Remove', p.file, 'jugeeya\'s mod crashes online practice when both are installed. Ours includes its tools.');
 
   // pia-manager: the mod needs the version-3 interface (2.0.0).
   const managers = of('manager');
-  if (!managers.length) add('bad', 'Add', 'libssbu_pia_manager.nro (2.0.0)', 'The two consoles can\'t find each other\'s mod without it, so X does nothing on the character select.', LINKS.manager, 'Get pia-manager 2.0.0');
+  if (!managers.length) add('bad', 'Add', 'libssbu_pia_manager.nro (2.0.0)', 'Without it, X does nothing on the character select.', LINKS.manager, 'Get pia-manager 2.0.0');
   for (const p of managers) {
-    if (p.pia < 3) add('bad', 'Replace', p.file, 'This is version ' + p.version + '. Online practice needs 2.0.0; with this one, X does nothing on the character select.', LINKS.manager, 'Get pia-manager 2.0.0');
-    else if (p.pia > 3) add('bad', 'Replace', p.file, 'This is newer than the mod supports. Online practice needs 2.0.0.', LINKS.manager, 'Get pia-manager 2.0.0');
+    if (p.pia < 3) add('bad', 'Replace', p.file, 'With version ' + p.version + ', X does nothing on the character select.', LINKS.manager, 'Get pia-manager 2.0.0');
+    else if (p.pia > 3) add('bad', 'Replace', p.file, 'Newer than the mod supports.', LINKS.manager, 'Get pia-manager 2.0.0');
   }
 
   // Delay mods tied to the old pia-manager.
-  for (const p of of('ultlat')) if (p.wantsPia < 3) add('bad', 'Remove', p.file, 'This version of Ultimate Latency only works with pia-manager 1.x, and Smash crashes at boot with 2.0.0. For a delay slider, use Online Deluxe 2.0.0 and ssbusync 2.0.0 together.', LINKS.deluxe, 'Get Online Deluxe 2.0.0');
-  for (const p of of('present')) if (p.sync < 3) add('bad', 'Remove', p.file, 'It answers as an old ssbusync, which crashes Online Deluxe 2.0.0 at boot. It can also crash Smash at random together with imgui-smash.');
+  for (const p of of('ultlat')) if (p.wantsPia < 3) add('bad', 'Remove', p.file, 'Crashes at boot with pia-manager 2.0.0. Online Deluxe 2.0.0 has a delay slider too.', LINKS.deluxe, 'Get Online Deluxe 2.0.0');
+  for (const p of of('present')) if (p.sync < 3) add('bad', 'Remove', p.file, 'Crashes Online Deluxe 2.0.0 at boot.');
   const deluxe = of('deluxe');
-  for (const p of deluxe) if (p.wantsPia < 3) add('bad', 'Replace', p.file, 'This is an older Online Deluxe' + (p.version ? ' (' + p.version + ')' : '') + ', made for pia-manager 1.x. Replace it with 2.0.0, and ssbusync with 2.0.0 at the same time.', LINKS.deluxe, 'Get Online Deluxe 2.0.0');
+  for (const p of deluxe) if (p.wantsPia < 3) add('bad', 'Replace', p.file, 'Made for pia-manager 1.x. Update ssbusync at the same time.', LINKS.deluxe, 'Get Online Deluxe 2.0.0');
   const syncs = of('sync');
-  for (const p of syncs) if (p.sync < 3) add(deluxe.length ? 'bad' : 'warn', 'Replace', p.file, deluxe.length ? 'Online Deluxe 2.0.0 needs ssbusync 2.0.0, and Smash crashes at boot with this older one.' : 'This is an older ssbusync. Nothing here needs it, but Online Deluxe 2.0.0 would crash with it.', LINKS.sync, 'Get ssbusync 2.0.0');
+  for (const p of syncs) if (p.sync < 3) add(deluxe.length ? 'bad' : 'warn', 'Replace', p.file, deluxe.length ? 'Crashes Online Deluxe 2.0.0 at boot.' : 'Older version. Not needed by anything here.', LINKS.sync, 'Get ssbusync 2.0.0');
   if (deluxe.length && !syncs.length) add('bad', 'Add', 'libssbusync.nro (2.0.0)', 'Online Deluxe 2.0.0 needs it.', LINKS.sync, 'Get ssbusync 2.0.0');
   if (deluxe.length && !is('smashline')) add('warn', 'Add', 'libsmashline_plugin.nro', 'Online Deluxe needs Smashline.', LINKS.deluxe, 'Online Deluxe\'s install guide');
   if (deluxe.length && !is('imgui')) add('warn', 'Add', 'libimgui_smash.nro', 'Online Deluxe draws its window with it.', LINKS.deluxe, 'Online Deluxe\'s install guide');
   const sliders = of('slider');
-  if (sliders.length && (deluxe.length || is('ultlat'))) for (const p of sliders) add('warn', 'Remove', p.file, 'Its author warns that two delay mods at once can crash the game.');
+  if (sliders.length && (deluxe.length || is('ultlat'))) for (const p of sliders) add('warn', 'Remove', p.file, 'Two delay mods at once can crash the game.');
 
   // Helper plugins.
   if (!is('nro')) add('bad', 'Add', 'libnro_hook.nro', 'The mod needs it.', LINKS.nro, 'Get NRO hook');
   if (!is('param')) add('bad', 'Add', 'libparam_hook.nro', 'The mod needs it.', LINKS.param, 'Get Param hook');
 
   // Two files that are the same plugin.
-  for (const k of Object.keys(NAMES)) if (of(k).length > 1) add('bad', 'Keep only one of', of(k).map(p => p.file).join(' and '), 'These are both ' + NAMES[k] + ', and every .nro in the folder gets loaded.');
-  for (const p of r.plugins) if (p.bad) add('warn', 'Check', p.file, 'This file can\'t be read as a plugin. It may be damaged or only partly copied.');
+  for (const k of Object.keys(NAMES)) if (of(k).length > 1) add('bad', 'Keep only one of', of(k).map(p => p.file).join(' and '), 'Both are ' + NAMES[k] + '.');
+  for (const p of r.plugins) if (p.bad) add('warn', 'Check', p.file, 'It may be damaged or only partly copied.');
 
   // Notes.
-  if (r.hurt >= 0 && dubs.length && (r.hurt === 0 || r.kit === 0)) add('warn', 'Add', 'the partner files', 'The Practice Partner needs the files in ultimate/TrainingModpack/partner. They are in the full zip. Online practice works without them.', LINKS.dubs, 'Get the full zip');
-  for (const p of of('arcropolis')) if (p.sha === '92171b2f4dbd7afe') add('note', '', p.file, 'This copy of ARCropolis crashed Smash once, on the first launch after it was installed, every time we tested it. Launching again worked. ARCropolis 4.1.4 didn\'t crash.', LINKS.arc, 'Get ARCropolis');
+  if (r.hurt >= 0 && dubs.length && (r.hurt === 0 || r.kit === 0)) add('warn', 'Add', 'the partner files', 'Only the Practice Partner needs them.', LINKS.dubs, 'Get the full zip');
+  for (const p of of('arcropolis')) if (p.sha === '92171b2f4dbd7afe') add('note', '', p.file, 'Can crash once on the first launch after it\'s installed. Just launch again.', LINKS.arc, 'Get ARCropolis');
+  if (deluxe.some(p => p.wantsPia >= 3) && !is('ocbridge')) add('note', '', 'If online play stutters', 'On the online character select, D-pad up or down changes the display mode. Try LessLag instead of LLUltra.');
   const other = r.plugins.filter(p => !p.kind && !p.bad);
-  if (other.length) add('note', '', other.map(p => p.file).join(', '), 'This page doesn\'t know ' + (other.length > 1 ? 'these plugins' : 'this plugin') + '. If Smash crashes at boot after the changes above, try without ' + (other.length > 1 ? 'them' : 'it') + '.');
-  if (r.partial) add('note', '', '', 'You chose a folder inside the card, so some checks were skipped. Choose the card itself for a full check.');
+  if (other.length) add('note', '', other.map(p => p.file).join(', '), 'Not tested with the mod. If Smash crashes at boot, try without ' + (other.length > 1 ? 'them' : 'it') + '.');
+  if (r.partial) add('note', '', '', 'Some checks were skipped. Choose the card itself for a full check.');
   return out;
 }
 
@@ -333,7 +334,7 @@ function deluxeConfig(old, clock) {
 /** What the Fix button would do: {blocked, offersDelay, ops:[{do:'put'|'text'|'out'|'partner', path, key, content}], say:[text]}. */
 function planFix(r, { delay = true } = {}) {
   const plan = { blocked: '', offersDelay: false, ops: [], say: [] };
-  if (r.error || r.partial) plan.blocked = 'Choose the SD card itself, not a folder inside it, to fix it from here.';
+  if (r.error || r.partial) plan.blocked = 'To fix it from here, choose the card itself.';
   else if (r.nested) plan.blocked = 'Move the "sd" folder\'s contents to the top of the card first, then check again.';
   else if (!r.skyline) plan.blocked = 'Install Skyline first, then check again.';
   if (plan.blocked) return plan;
@@ -353,7 +354,7 @@ function planFix(r, { delay = true } = {}) {
 
   ensure('dubs', p => p.online); ensure('manager', p => p.pia === 3);
   ensure('nro', () => true); ensure('param', () => true);
-  for (const p of of('utm')) out(p, 'Take out jugeeya\'s Training Modpack, whose tools our mod includes');
+  for (const p of of('utm')) out(p, 'Take out jugeeya\'s Training Modpack');
   for (const p of [...of('ultlat').filter(p => p.wantsPia < 3), ...oldPresent]) out(p, 'Take out ' + NAMES[p.kind]);
   if (wantDeluxe) {
     ensure('deluxe', p => p.wantsPia >= 3); ensure('sync', p => p.sync === 3); ensure('smashline', () => true); ensure('imgui', () => true);
@@ -365,13 +366,13 @@ function planFix(r, { delay = true } = {}) {
   const bridge = of('ocbridge').length > 0;
   if (oldDelay.length || oldPresent.length) {
     const helper = of('nxover');
-    if (helper.length || r.oldClock) plan.say.push('Turn off the old delay mod\'s overclock service');
+    if (helper.length || r.oldClock) plan.say.push('Turn off the old overclock');
     for (const p of helper) out(p);
     if (r.oldClock) plan.ops.push({ do: 'out', path: OLD_CLOCK });
   }
   if (wantDeluxe && oldDelay.length && !/^\s*\[render_config[\].]/m.test(r.config.deluxe || '')) {
     plan.ops.push({ do: 'text', path: DELUXE_CONFIG, content: deluxeConfig(oldDelay.some(p => p.kind === 'ultlat') && r.config.ultlat || r.config.deluxe || r.config.ultlat, bridge) });
-    plan.say.push('Carry your delay mod\'s display settings over to Online Deluxe');
+    plan.say.push('Copy your display settings to Online Deluxe');
   }
   if (r.hurt === 0 || r.kit === 0) { plan.ops.push({ do: 'partner' }); plan.say.push('Add the Practice Partner files'); }
   const at = f => PLUGINS + '/' + f;
@@ -515,8 +516,8 @@ const fromEntry = e => e.isDirectory
   : { name: e.name, kind: 'file', size: async () => (await new Promise((y, n) => e.file(y, n))).size, bytes: async () => new Uint8Array(await (await new Promise((y, n) => e.file(y, n))).arrayBuffer()) };
 
 const ERRORS = {
-  'no-atmosphere': ['This doesn\'t look like a modded Switch SD card', 'There is no "atmosphere" folder at the top of what you chose. Choose the card itself, not a folder inside it.'],
-  'nested-only': ['The files are one folder too deep', 'The card has an "sd" folder with "atmosphere" inside it. Move everything inside "sd" to the top of the card, then check again.'],
+  'no-atmosphere': ['This doesn\'t look like a modded Switch SD card', 'There\'s no "atmosphere" folder here. Choose the card itself.'],
+  'nested-only': ['The files are one folder too deep', 'Move everything inside "sd" to the top of the card, then check again.'],
 };
 let last = null, text = '', handle = null, scanned = null, busy = false;
 const el = (tag, cls, txt) => { const n = document.createElement(tag); if (cls) n.className = cls; if (txt) n.textContent = txt; return n; };
@@ -540,17 +541,17 @@ addEventListener('beforeunload', e => { if (busy) e.preventDefault(); });
 
 function showPlan() {
   const plan = planFix(scanned, { delay: $('delay').checked }), here = location.protocol !== 'file:';
-  const why = !handle ? 'Open this page in Chrome or Edge on a computer to fix the card from here.' : !here ? 'This is a saved copy of the page. Open it from the web to fix the card.' : plan.blocked;
+  const why = !handle ? 'To fix it from here, use Chrome or Edge on a computer.' : !here ? 'This is a saved copy. Open the page on the web to fix the card.' : plan.blocked;
   $('plan').replaceChildren(...(why ? [] : plan.say).map(t => el('li', '', t)));
-  $('delayRow').hidden = !!why || !plan.offersDelay; $('delayNote').hidden = !!why || !plan.offersDelay || !$('delay').checked;
-  $('blocked').hidden = !why; $('blocked').textContent = why; $('fix').hidden = !!why;
+  $('delayRow').hidden = !!why || !plan.offersDelay; $('planBox').hidden = !!why; $('planSum').textContent = 'What Fix does (' + plan.say.length + ')';
+  $('blocked').hidden = !why; $('blocked').textContent = why; $('fix').hidden = $('backup').hidden = !!why; if (why) $('todoBox').open = true;
   $('fixBox').hidden = !plan.ops.length && !plan.blocked || (!why && !plan.ops.length);
   return plan;
 }
 async function showUndo() {
   const f = handle && await lastFix(handle);
   $('undoBox').hidden = !f; if (!f) return;
-  $('undoText').textContent = f.log.state === 'started' ? 'A fix on this card was interrupted. Undo puts your files back as they were before it.' : 'This page changed ' + f.log.files.length + ' files on ' + new Date(f.log.made).toLocaleString() + '. Your old files are in ' + f.folder + '.';
+  $('undoText').textContent = f.log.state === 'started' ? 'The last fix was interrupted' : 'From ' + new Date(f.log.made).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
   $('undo').dataset.folder = f.folder;
 }
 async function change(title, work, done) {
@@ -566,6 +567,7 @@ async function change(title, work, done) {
 async function check(node) {
   last = node; $('pick').disabled = true; scanned = null;
   for (const b of ['fixBox', 'undoBox', 'todoBox', 'noteBox', 'foundBox']) $(b).hidden = true;
+  for (const b of ['planBox', 'todoBox', 'noteBox', 'foundBox']) $(b).open = false;
   verdict('', 'Checking…', '');
   try {
     const r = await scan(node, t => { $('vtext').textContent = t; });
@@ -573,14 +575,14 @@ async function check(node) {
     if (r.error) { verdict('bad', ...ERRORS[r.error]); text = 'Doubles Training Modpack SD card check\n\n' + ERRORS[r.error].join(': ') + '\n'; return; }
     const found = judge(r), todo = found.filter(f => f.level !== 'note'), notes = found.filter(f => f.level === 'note'), bad = todo.filter(f => f.level === 'bad').length;
     text = report(r, found);
-    if (bad) verdict('bad', 'Not ready yet', bad === 1 ? 'One thing needs to change first.' : bad + ' things need to change first.');
-    else if (todo.length) verdict('warn', 'Ready for online practice', 'There is something worth fixing below.');
-    else verdict('good', 'Ready for online practice', 'No known conflicts found. The other player needs the same version of the mod.');
-    $('todo').replaceChildren(...todo.map(item)); $('todoBox').hidden = !todo.length;
-    $('notes').replaceChildren(...notes.map(item)); $('noteBox').hidden = !notes.length;
+    if (bad) verdict('bad', 'Not ready yet', bad === 1 ? '1 problem found' : bad + ' problems found');
+    else if (todo.length) verdict('warn', 'Ready for online practice', todo.length + ' small ' + (todo.length === 1 ? 'thing' : 'things') + ' worth fixing');
+    else verdict('good', 'Ready for online practice', 'No known conflicts. Both players need the same mod version.');
+    $('todo').replaceChildren(...todo.map(item)); $('todoBox').hidden = !todo.length; $('todoSum').textContent = 'Problems and how to fix them by hand (' + todo.length + ')';
+    $('notes').replaceChildren(...notes.map(item)); $('noteBox').hidden = !notes.length; $('noteSum').textContent = 'Good to know (' + notes.length + ')';
     $('found').replaceChildren(...r.plugins.map(p => { const tr = el('tr'), c = el('td'); c.append(el('code', '', p.file));
       tr.append(c, el('td', '', (NAMES[p.kind] || (p.bad ? 'Unreadable' : 'Unknown')) + (p.version ? ' ' + p.version : '')), el('td', '', Math.round(p.size / 1024) + ' KB')); return tr; }));
-    $('foundBox').hidden = !r.plugins.length;
+    $('foundBox').hidden = !r.plugins.length; $('foundSum').textContent = 'Plugins on this card (' + r.plugins.length + ')';
     showPlan(); await showUndo();
   } catch (e) {
     verdict('bad', 'The card couldn\'t be read', 'Take it out, put it back in and choose it again. (' + e.message + ')'); text = 'Read error: ' + e.message + '\n';
@@ -589,7 +591,7 @@ async function check(node) {
 
 if (!window.showDirectoryPicker) {
   $('pick').hidden = true;
-  $('how').textContent = 'Drag your SD card\'s "atmosphere" folder here. For a button and a full check, open this page in Chrome or Edge on a computer.';
+  $('how').textContent = 'Drag the card\'s "atmosphere" folder here to check it. To fix it too, use Chrome or Edge on a computer.';
 }
 $('pick').onclick = async () => {
   try { handle = await window.showDirectoryPicker({ id: 'sd', mode: 'read' }); await check(fromHandle(handle)); }
@@ -598,11 +600,11 @@ $('pick').onclick = async () => {
 $('delay').onchange = showPlan;
 $('fix').onclick = () => { const plan = showPlan(); return change('Fixing…', step => applyFix(handle, plan, bytesOf, step), d => {
   const left = judge(scanned).filter(f => f.level === 'bad').length;
-  return left ? ['warn', 'Almost there', 'The fix is done, but something below still needs you.'] : ['good', 'Done. Your card is ready for online practice', 'Eject the card, put it back in and start your Switch. Your old files are in ' + d.folder + '.'];
+  return left ? ['warn', 'Almost there', 'Something below still needs you.'] : ['good', 'Done. Ready for online practice', 'Eject the card, put it in your Switch and turn it on.'];
 }); };
 $('undo').onclick = () => change('Undoing…', step => undoFix(handle, $('undo').dataset.folder, step), d => d.left.length
   ? ['warn', 'Mostly undone', 'These files changed after the fix, so they were left alone: ' + d.left.map(p => p.split('/').pop()).join(', ')]
-  : ['good', 'Undone', 'Your plugins are back as they were before the fix.']);
+  : ['good', 'Undone', 'Your files are back as they were.']);
 $('again').onclick = () => last && check(last);
 $('copy').onclick = async () => {
   try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; } catch (e) { $('copy').textContent = 'Couldn\'t copy'; }

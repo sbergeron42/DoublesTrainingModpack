@@ -47,7 +47,7 @@ await test('fixed sets are ready', async () => {
 await test('MORTALITY\'s folder is ready; its three unknown plugins are only a note', async () => {
   const all = Object.fromEntries(fs.readdirSync(path.join(sets, 'M')).map(x => [x, path.join(sets, 'M', x)]));
   const { f } = await run(card(all));
-  assert.deepEqual(todo(f), []); assert.equal(f.filter(x => x.level === 'note').length, 1);
+  assert.deepEqual(todo(f), []); assert.equal(f.filter(x => /Not tested/.test(x.why)).length, 1);
 });
 await test('a renamed plugin is still recognised', async () =>
   assert.deepEqual(todo((await run(card({ ...base, ...dtm, ...mgr, 'present_fix.nro': L('smash_present') }))).f), ['bad Remove present_fix.nro']));
