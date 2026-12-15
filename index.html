@@ -4,27 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>SD card check for the Doubles Training Modpack</title>
+<title>Install the Doubles Training Modpack</title>
 <style>
 :root {
-  color-scheme: light dark;
-  --bg: #ffffff; --ink: #1b1b1b; --soft: #666666; --line: #e6e6e6; --hover: #f5f5f5;
-  --bad: #b42318; --warn: #8a5300; --good: #1a7340;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #161616; --ink: #ededed; --soft: #a0a0a0; --line: #303030; --hover: #222222; --bad: #ff9a90; --warn: #f0bd66; --good: #7fd0a0; }
+  color-scheme: dark;
+  --bg: #1e1f22; --ink: #d4d5d8; --soft: #9a9ca3; --line: #36383d; --hover: #2a2c30; --go: #c9cbd0; --go-ink: #1e1f22;
+  --bad: #e5988f; --warn: #d9b36c; --good: #8cc4a0;
 }
 * { box-sizing: border-box; min-width: 0; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 main { max-width: 38rem; margin: 0 auto; padding: clamp(2.5rem, 9vh, 6rem) 1.25rem 3rem; }
 h1 { font-size: 1.375rem; font-weight: 600; line-height: 1.3; margin: 0 0 .4rem; }
-p { margin: 0; }
+p { margin: 0; } h1 ~ p.soft + p.soft { margin-top: .6rem; }
 a { color: inherit; text-decoration-color: var(--soft); text-underline-offset: 3px; } a:hover { text-decoration-color: currentColor; }
 code { font: .9em ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
 .soft { color: var(--soft); }
 button { font: inherit; font-weight: 500; min-height: 2.75rem; border-radius: 6px; padding: .5rem 1rem; cursor: pointer; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
 button:hover:enabled { background: var(--hover); }
-button.go, button.go:hover:enabled { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+button.go { background: var(--go); border-color: var(--go); color: var(--go-ink); } button.go:hover:enabled { background: #dcdde1; border-color: #dcdde1; }
 button:disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 .row { display: flex; gap: .6rem .9rem; align-items: center; flex-wrap: wrap; }
@@ -53,14 +50,15 @@ th, td { text-align: left; padding: .35rem .9rem .35rem 0; vertical-align: top; 
 th { color: var(--soft); font-weight: 400; } td:last-child { white-space: nowrap; padding-right: 0; }
 .scroll { overflow-x: auto; }
 .end { border-top: 1px solid var(--line); padding-top: 1.25rem; }
-.foot { margin-top: 3rem; font-size: .9rem; color: var(--soft); } .foot summary { justify-content: start; } .foot summary::after { margin-left: 0; }
+.foot { margin-top: 3rem; font-size: .9rem; color: var(--soft); } .credits { margin-top: .25rem; } .foot summary { justify-content: start; } .foot summary::after { margin-left: 0; }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Doubles Training Modpack SD card check</h1>
-  <p class="soft">Finds and fixes plugins that stop online practice from working. It runs in your browser, uploads nothing, and changes nothing until you click Fix.</p>
+  <h1>Install the Doubles Training Modpack</h1>
+  <p class="soft">Installs or updates the mod, and fixes plugins that clash with it. First time? This adds everything you need to a Switch with Atmosphere.</p>
+  <p class="soft">It runs in your browser and uploads nothing. Choosing a card only checks it.</p>
 
   <div id="drop" class="row">
     <button class="go" id="pick">Choose SD card</button>
@@ -74,21 +72,23 @@ th { color: var(--soft); font-weight: 400; } td:last-child { white-space: nowrap
       <p id="blocked"></p>
       <div class="row"><button class="go" id="fix">Fix my card</button><span class="soft" id="backup">Backs up every file it changes</span></div>
     </div>
-    <div id="undoBox" class="row"><button id="undo">Undo the last fix</button><span class="soft" id="undoText"></span></div>
+    <div id="undoBox" class="row"><button id="undo">Undo the last change</button><span class="soft" id="undoText"></span></div>
   </section>
   <div id="more" hidden>
-    <details id="planBox"><summary>What Fix does</summary><ul id="plan"></ul></details>
+    <details id="planBox"><summary>What this changes</summary><ul id="plan"></ul></details>
     <details id="todoBox"><summary>Problems and how to fix them by hand</summary><ol id="todo"></ol></details>
     <details id="noteBox"><summary>Good to know</summary><ul id="notes"></ul></details>
     <details id="foundBox"><summary>Plugins on this card</summary>
       <div class="scroll"><table><thead><tr><th>File</th><th>What it is</th><th>Size</th></tr></thead><tbody id="found"></tbody></table></div></details>
     <div class="row end"><button id="again">Check again</button><button id="copy">Copy report</button></div>
   </div>
-  <details class="foot"><summary>Credits</summary>
+  <p class="foot">Installs version <span id="version"></span>. <a id="notesLink" target="_blank" rel="noopener">Release notes</a></p>
+  <details class="foot credits"><summary>Credits</summary>
     <p>Installs unmodified files from
     <a href="https://github.com/project-ultelier/ssbu-pia-interface">pia-manager</a>,
     <a href="https://github.com/saad-script/ssbu-online-deluxe/tree/v2.0.0">Online Deluxe</a> (<a href="files/ONLINE-DELUXE-LICENSE.txt">AGPL-3.0</a>),
     <a href="https://github.com/project-ultelier/smash-ultelier">ssbusync</a>,
+    <a href="https://github.com/skyline-dev/skyline">Skyline</a>,
     <a href="https://github.com/ultimate-research/nro-hook-plugin">NRO hook</a>,
     <a href="https://github.com/ultimate-research/params-hook-plugin">Param hook</a>,
     <a href="https://github.com/HDR-Development/smashline">Smashline</a> and
@@ -101,6 +101,7 @@ th { color: var(--soft); font-weight: 400; } td:last-child { white-space: nowrap
 // A folder is {name, kind:'dir', children():Promise<node[]>}, a file {name, kind:'file', size():Promise<n>, bytes():Promise<Uint8Array>}.
 const TITLE = '01006A800016E000';
 const PLUGINS = 'atmosphere/contents/' + TITLE + '/romfs/skyline/plugins';
+const EXEFS = 'atmosphere/contents/' + TITLE + '/exefs';
 const OLD_CLOCK = 'atmosphere/contents/00FF0000A11CE0FF/flags/boot2.flag';   // starts the old delay mods' overclock service
 const ULTLAT_CONFIG = 'ultimate/ultimate_latency/config.toml', DELUXE_CONFIG = 'ultimate/ssbu_online_deluxe/config.toml';
 const PARTNER = 'ultimate/TrainingModpack/partner', BACKUP = 'DoublesModBackup';
@@ -117,7 +118,6 @@ const LINKS = {
 // sha256 (first 16 hex digits) of the official releases, only used to name a version. The rules read the plugin itself.
 const VERSIONS = {
   '51a98fdbc1a82a19': '2.0.0', 'e07aa1bfb9060b8e': '1.3.0', '959af45c1281548d': '1.2.0', 'd37bceb3b3f16d15': '1.1.0', '162b19c2c46fa0fb': '1.0.0',
-  '2ce75baf071ff74c': '2.0.0', '3800993c9ccfa143': '1.1.0', 'f10c167c2b85dabd': '1.0.0',
   '38260daeb8f917c9': '7.1.1', 'b1a597cd5a506e85': '7.1.0', 'cc6573920b2673ef': 'beta', 'a603baac996e7e25': '7.0.0', 'b4fd72151a5c1823': '6.2.0',
   '2f6775e138c8cbf3': '2.0.0', 'a1a652ff751dabf9': '1.4.3', '85f6c85044b1bf76': '1.4.2', '6f6520474cd941c9': '1.4.0', '4bf7d5bfe0eb3bdf': '1.3.0', 'ad3ca6f7dbd49658': '1.2.0',
   '71d06c8d92cec6f9': '2.0.0', '0cb264000c6f8727': 'from Online Deluxe 1.4.3', '973ecbc86a1d4ea7': 'from Online Deluxe 1.4.2',
@@ -125,17 +125,24 @@ const VERSIONS = {
   '350bced701690c9f': '4.1.4', '5f0f0735fd236bcf': '4.1.3', '07a39a9bc6a9633b': '4.1.2',
 };
 
-// Filled in by make_files.py: what the Fix button installs, with its sha256 and source.
+// Filled in by make_files.py: every release of the mod (sha256, first 16 hex digits), and the files the page installs.
+const MOD_RELEASES = {
+  "2ce75baf071ff74c": "2.0.0",
+  "3800993c9ccfa143": "1.1.0",
+  "f10c167c2b85dabd": "1.0.0",
+};
 const FILES = {
-  dubs: {"name": "libdubs_training_modpack.nro", "version": "2.0.0", "size": 5959680, "sha": "2ce75baf071ff74c202a92aee1c39e514659f4c26f0487435cad87c88eaeff83", "source": "https://github.com/sbergeron42/DoublesTrainingModpack/tree/v2.0.0"},
-  manager: {"name": "libssbu_pia_manager.nro", "version": "2.0.0", "size": 106496, "sha": "51a98fdbc1a82a199858131298630f468a7d4addab4fa51537cee353553b5d34", "source": "https://github.com/project-ultelier/ssbu-pia-interface/tree/v2.0.0"},
-  deluxe: {"name": "libssbu_online_deluxe.nro", "version": "2.0.0", "size": 1507328, "sha": "2f6775e138c8cbf33cd41c14a68b1705d4e47417d97662772487e39584aedc43", "source": "https://github.com/saad-script/ssbu-online-deluxe/tree/v2.0.0"},
-  sync: {"name": "libssbusync.nro", "version": "2.0.0", "size": 282624, "sha": "71d06c8d92cec6f9bcccfd3361ffee6e9467c07ce36cb2f86799de6f04d6cd0b", "source": "https://github.com/project-ultelier/smash-ultelier/tree/v2.0.0"},
-  nro: {"name": "libnro_hook.nro", "version": "0.4.0", "size": 53248, "sha": "ca7aec03aee49fea539dcb92569fea5bc5389f77377ba2a30e4d0b7ebd0255e6", "source": "https://github.com/ultimate-research/nro-hook-plugin/tree/v0.4.0"},
-  param: {"name": "libparam_hook.nro", "version": "13.0.5", "size": 53248, "sha": "3ed7a2945084176cbb7742d99878f1e8d3a0992feb0fef74be2cfbc68ac8fb88", "source": "https://github.com/ultimate-research/params-hook-plugin/tree/v13.0.5"},
-  smashline: {"name": "libsmashline_plugin.nro", "version": "1.6.7", "size": 303104, "sha": "d472c596ea7aec692c9daaf22ed995856c8992f1c7f762b04789e5c25b4772be", "source": "https://github.com/HDR-Development/smashline/tree/v1.6.7"},
-  imgui: {"name": "libimgui_smash.nro", "version": "1.0.0", "size": 1261568, "sha": "61e19e1b593826b1216228c6536cf2603b512154a8fecc548203e245bb86ed3e", "source": "https://github.com/Coolsonickirby/imgui-smash/tree/v1.0.0"},
-  partner: {"name": "doubles_partner_kits.zip", "version": "2.0.0", "size": 12374780, "sha": "e8b41280909b0f6048064268b41a961533b58142a85c22709bc34766c8cc0fec", "source": "https://github.com/sbergeron42/DoublesTrainingModpack/tree/v2.0.0"},
+  dubs: {"name": "libdubs_training_modpack.nro", "path": "2ce75baf/libdubs_training_modpack.nro", "version": "2.0.0", "size": 5959680, "sha": "2ce75baf071ff74c202a92aee1c39e514659f4c26f0487435cad87c88eaeff83", "source": "https://github.com/sbergeron42/DoublesTrainingModpack/tree/v2.0.0"},
+  subsdk: {"name": "subsdk9", "path": "9959ecb1/subsdk9", "version": "beta of 2026-04-12", "size": 47841, "sha": "9959ecb13eab6db81a07cee04a789b1905fd605409fc84efeb7ec43da7e29280", "source": "https://github.com/skyline-dev/skyline/tree/beta"},
+  npdm: {"name": "main.npdm", "path": "09538851/main.npdm", "version": "beta of 2026-04-12", "size": 972, "sha": "09538851176328215eb5fd959fb887511b21b31f3d713f0e14caffc75a95c34a", "source": "https://github.com/skyline-dev/skyline/tree/beta"},
+  manager: {"name": "libssbu_pia_manager.nro", "path": "51a98fdb/libssbu_pia_manager.nro", "version": "2.0.0", "size": 106496, "sha": "51a98fdbc1a82a199858131298630f468a7d4addab4fa51537cee353553b5d34", "source": "https://github.com/project-ultelier/ssbu-pia-interface/tree/v2.0.0"},
+  deluxe: {"name": "libssbu_online_deluxe.nro", "path": "2f6775e1/libssbu_online_deluxe.nro", "version": "2.0.0", "size": 1507328, "sha": "2f6775e138c8cbf33cd41c14a68b1705d4e47417d97662772487e39584aedc43", "source": "https://github.com/saad-script/ssbu-online-deluxe/tree/v2.0.0"},
+  sync: {"name": "libssbusync.nro", "path": "71d06c8d/libssbusync.nro", "version": "2.0.0", "size": 282624, "sha": "71d06c8d92cec6f9bcccfd3361ffee6e9467c07ce36cb2f86799de6f04d6cd0b", "source": "https://github.com/project-ultelier/smash-ultelier/tree/v2.0.0"},
+  nro: {"name": "libnro_hook.nro", "path": "ca7aec03/libnro_hook.nro", "version": "0.4.0", "size": 53248, "sha": "ca7aec03aee49fea539dcb92569fea5bc5389f77377ba2a30e4d0b7ebd0255e6", "source": "https://github.com/ultimate-research/nro-hook-plugin/tree/v0.4.0"},
+  param: {"name": "libparam_hook.nro", "path": "3ed7a294/libparam_hook.nro", "version": "13.0.5", "size": 53248, "sha": "3ed7a2945084176cbb7742d99878f1e8d3a0992feb0fef74be2cfbc68ac8fb88", "source": "https://github.com/ultimate-research/params-hook-plugin/tree/v13.0.5"},
+  smashline: {"name": "libsmashline_plugin.nro", "path": "d472c596/libsmashline_plugin.nro", "version": "1.6.7", "size": 303104, "sha": "d472c596ea7aec692c9daaf22ed995856c8992f1c7f762b04789e5c25b4772be", "source": "https://github.com/HDR-Development/smashline/tree/v1.6.7"},
+  imgui: {"name": "libimgui_smash.nro", "path": "61e19e1b/libimgui_smash.nro", "version": "1.0.0", "size": 1261568, "sha": "61e19e1b593826b1216228c6536cf2603b512154a8fecc548203e245bb86ed3e", "source": "https://github.com/Coolsonickirby/imgui-smash/tree/v1.0.0"},
+  partner: {"name": "doubles_partner_kits.zip", "path": "e8b41280/doubles_partner_kits.zip", "version": "2.0.0", "size": 12374780, "sha": "e8b41280909b0f6048064268b41a961533b58142a85c22709bc34766c8cc0fec", "source": "https://github.com/sbergeron42/DoublesTrainingModpack/tree/v2.0.0"},
 };
 
 /** The functions a plugin offers and asks for, and the text in it. Null when the file isn't a readable plugin. */
@@ -244,7 +251,7 @@ async function scan(picked, onStep = () => {}) {
     if (size > 64 * 1024 * 1024) { r.plugins.push({ file: f.name, size, kind: '', version: '', bad: true }); continue; }
     const bytes = await f.bytes(), nro = readNro(bytes), p = identify(f.name, nro);
     const sum = await sha256(bytes);
-    let version = VERSIONS[sum.slice(0, 16)] || '';
+    let version = VERSIONS[sum.slice(0, 16)] || MOD_RELEASES[sum.slice(0, 16)] || '';
     if (!version && p.kind === 'manager') version = p.pia >= 4 ? 'newer than 2.0.0' : p.pia === 3 ? '2.x' : '1.x';
     if (!version && p.kind === 'sync') version = p.sync >= 3 ? '2.x' : '1.x';
     r.plugins.push({ file: f.name, size, sha: sum.slice(0, 16), version, bad: !nro, ...p });
@@ -253,6 +260,9 @@ async function scan(picked, onStep = () => {}) {
 }
 
 /** The rules. Each finding: {level:'bad'|'warn'|'note', act, file, why, link, linkText}. 'bad' stops online practice or the game. */
+// A build that isn't a release (a test build, or a release newer than this page) is never called outdated.
+const outdated = p => p.kind === 'dubs' && !!MOD_RELEASES[p.sha] && p.sha !== FILES.dubs.sha.slice(0, 16);
+
 function judge(r) {
   const out = [], add = (level, act, file, why, link, linkText) => out.push({ level, act, file, why, link, linkText });
   const of = k => r.plugins.filter(p => p.kind === k), is = k => of(k).length > 0;
@@ -263,6 +273,8 @@ function judge(r) {
   const dubs = of('dubs');
   if (!dubs.length) add('bad', 'Add', 'libdubs_training_modpack.nro', 'The mod isn\'t installed.', LINKS.dubs, 'Get the mod');
   for (const p of dubs) if (!p.online) add('bad', 'Update', p.file, 'Too old for online. Don\'t accept its own update offer: that installs a different mod.', LINKS.dubs, 'Get the latest version');
+
+  for (const p of dubs) if (p.online && outdated(p)) add('warn', 'Update', p.file, 'Version ' + FILES.dubs.version + ' is out, and this is ' + p.version + '. Both players need the same version.', LINKS.dubs, 'Get the latest version');
 
   // Our 2.0.0 crashes as an Arena's Training loads when jugeeya's plugin is there too (tested 2026-12-15). Drop this rule for the release that fixes it.
   for (const p of of('utm')) add('bad', 'Remove', p.file, 'jugeeya\'s mod crashes online practice when both are installed. Ours includes its tools.');
@@ -300,6 +312,7 @@ function judge(r) {
   if (r.hurt >= 0 && dubs.length && (r.hurt === 0 || r.kit === 0)) add('warn', 'Add', 'the partner files', 'Only the Practice Partner needs them.', LINKS.dubs, 'Get the full zip');
   for (const p of of('arcropolis')) if (p.sha === '92171b2f4dbd7afe') add('note', '', p.file, 'Can crash once on the first launch after it\'s installed. Just launch again.', LINKS.arc, 'Get ARCropolis');
   if (deluxe.some(p => p.wantsPia >= 3) && !is('ocbridge')) add('note', '', 'If online play stutters', 'On the online character select, D-pad up or down changes the display mode. Try LessLag instead of LLUltra.');
+  for (const p of dubs) if (p.online && !p.version) add('note', '', p.file, 'Not a released version, so it\'s left alone. Both players need the same one.');
   const other = r.plugins.filter(p => !p.kind && !p.bad);
   if (other.length) add('note', '', other.map(p => p.file).join(', '), 'Not tested with the mod. If Smash crashes at boot, try without ' + (other.length > 1 ? 'them' : 'it') + '.');
   if (r.partial) add('note', '', '', 'Some checks were skipped. Choose the card itself for a full check.');
@@ -336,12 +349,12 @@ function deluxeConfig(old, clock) {
   return lines.join('\n') + '\n';
 }
 
-/** What the Fix button would do: {blocked, offersDelay, ops:[{do:'put'|'text'|'out'|'partner', path, key, content}], say:[text]}. */
+/** What the button would do: {goal:'install'|'update'|'fix', blocked, offersDelay, ops:[{do:'put'|'text'|'out'|'partner', path, key, content}], say:[text]}. */
 function planFix(r, { delay = true } = {}) {
-  const plan = { blocked: '', offersDelay: false, ops: [], say: [] };
-  if (r.error || r.partial) plan.blocked = 'To fix it from here, choose the card itself.';
+  const mods = r.plugins.filter(p => p.kind === 'dubs'), current = p => p.online && !outdated(p);
+  const plan = { goal: !mods.length ? 'install' : mods.some(current) ? 'fix' : 'update', blocked: '', offersDelay: false, ops: [], say: [] };
+  if (r.error || r.partial) plan.blocked = 'To change it from here, choose the card itself.';
   else if (r.nested) plan.blocked = 'Move the "sd" folder\'s contents to the top of the card first, then check again.';
-  else if (!r.skyline) plan.blocked = 'Install Skyline first, then check again.';
   if (plan.blocked) return plan;
   const of = k => r.plugins.filter(p => p.kind === k), gone = new Set(), put = new Set();
   const out = (p, why) => { if (!gone.has(p.file)) { gone.add(p.file); if (why) plan.say.push(why); } };
@@ -357,7 +370,9 @@ function planFix(r, { delay = true } = {}) {
   plan.offersDelay = oldDelay.length > 0 && !newDeluxe;
   const wantDeluxe = newDeluxe || (plan.offersDelay && delay);
 
-  ensure('dubs', p => p.online); ensure('manager', p => p.pia === 3);
+  // Skyline loads every plugin. One that's already there is never touched.
+  if (!r.skyline) { plan.ops.push(...['subsdk', 'npdm'].map(key => ({ do: 'put', path: EXEFS + '/' + FILES[key].name, key }))); plan.say.push('Add Skyline, which loads plugins'); }
+  ensure('dubs', current); ensure('manager', p => p.pia === 3);
   ensure('nro', () => true); ensure('param', () => true);
   for (const p of of('utm')) out(p, 'Take out jugeeya\'s Training Modpack');
   for (const p of [...of('ultlat').filter(p => p.wantsPia < 3), ...oldPresent]) out(p, 'Take out ' + NAMES[p.kind]);
@@ -379,7 +394,9 @@ function planFix(r, { delay = true } = {}) {
     plan.ops.push({ do: 'text', path: DELUXE_CONFIG, content: deluxeConfig(oldDelay.some(p => p.kind === 'ultlat') && r.config.ultlat || r.config.deluxe || r.config.ultlat, bridge) });
     plan.say.push('Copy your display settings to Online Deluxe');
   }
-  if (r.hurt === 0 || r.kit === 0) { plan.ops.push({ do: 'partner' }); plan.say.push('Add the Practice Partner files'); }
+  // The partner files belong to one version of the mod. Files that are already right are skipped.
+  const noPartner = r.hurt === 0 || r.kit === 0;
+  if (noPartner || put.has('dubs')) { plan.ops.push({ do: 'partner' }); plan.say.push(noPartner ? 'Add the Practice Partner files' : 'Update the Practice Partner files'); }
   const at = f => PLUGINS + '/' + f;
   plan.ops = [...[...put].map(key => ({ do: 'put', path: at(FILES[key].name), key })), ...plan.ops, ...[...gone].map(f => ({ do: 'out', path: at(f) }))];
   return plan;
@@ -521,7 +538,7 @@ const fromEntry = e => e.isDirectory
   : { name: e.name, kind: 'file', size: async () => (await new Promise((y, n) => e.file(y, n))).size, bytes: async () => new Uint8Array(await (await new Promise((y, n) => e.file(y, n))).arrayBuffer()) };
 
 const ERRORS = {
-  'no-atmosphere': ['This doesn\'t look like a modded Switch SD card', 'There\'s no "atmosphere" folder here. Choose the card itself.'],
+  'no-atmosphere': ['This doesn\'t look like a modded Switch SD card', 'There\'s no "atmosphere" folder here. Choose the card itself. The mod needs a Switch that already runs Atmosphere.'],
   'nested-only': ['The files are one folder too deep', 'Move everything inside "sd" to the top of the card, then check again.'],
 };
 let last = null, text = '', handle = null, scanned = null, busy = false;
@@ -538,18 +555,20 @@ function item(f) {
   li.append(p); return li;
 }
 const bytesOf = async key => {
-  const a = await fetch('files/' + FILES[key].name);
+  const a = await fetch('files/' + FILES[key].path);
   if (!a.ok) throw new Error('Couldn\'t download ' + FILES[key].name + '. Nothing was changed; try again.');
   return new Uint8Array(await a.arrayBuffer());
 };
 const lock = on => { busy = on; for (const b of ['pick', 'fix', 'undo', 'again', 'delay']) $(b).disabled = on; };
 addEventListener('beforeunload', e => { if (busy) e.preventDefault(); });
 
+const GOALS = { install: ['Install', 'Installing…'], update: ['Update to ' + FILES.dubs.version, 'Updating…'], fix: ['Fix my card', 'Fixing…'] };
 function showPlan() {
   const plan = planFix(scanned, { delay: $('delay').checked }), here = location.protocol !== 'file:';
-  const why = !handle ? 'To fix it from here, use Chrome or Edge on a computer.' : !here ? 'This is a saved copy. Open the page on the web to fix the card.' : plan.blocked;
+  const why = !handle ? 'To change the card from here, use Chrome or Edge on a computer.' : !here ? 'This is a saved copy. Open the page on the web to change the card.' : plan.blocked;
   $('plan').replaceChildren(...(why ? [] : plan.say).map(t => el('li', '', t)));
   $('delayRow').hidden = !!why || !plan.offersDelay; $('planBox').hidden = !!why || !plan.ops.length;
+  $('fix').textContent = GOALS[plan.goal][0];
   $('blocked').hidden = !why; $('blocked').textContent = why; $('fix').hidden = $('backup').hidden = !!why; if (why) $('todoBox').open = true;
   $('fixBox').hidden = !plan.ops.length && !plan.blocked || (!why && !plan.ops.length);
   return plan;
@@ -557,7 +576,7 @@ function showPlan() {
 async function showUndo() {
   const f = handle && await lastFix(handle);
   $('undoBox').hidden = !f; if (!f) return;
-  $('undoText').textContent = f.log.state === 'started' ? 'The last fix was interrupted' : 'From ' + new Date(f.log.made).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  $('undoText').textContent = f.log.state === 'started' ? 'The last change was interrupted' : 'From ' + new Date(f.log.made).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
   $('undo').dataset.folder = f.folder;
 }
 async function change(title, work, done) {
@@ -582,7 +601,10 @@ async function check(node) {
     if (r.error) { verdict('bad', ...ERRORS[r.error]); text = 'Doubles Training Modpack SD card check\n\n' + ERRORS[r.error].join(': ') + '\n'; return; }
     const found = judge(r), todo = found.filter(f => f.level !== 'note'), notes = found.filter(f => f.level === 'note'), bad = todo.filter(f => f.level === 'bad').length;
     text = report(r, found);
-    if (bad) verdict('bad', 'Not ready yet', bad === 1 ? '1 problem found' : bad + ' problems found');
+    const goal = planFix(r).goal, clash = todo.filter(f => f.level === 'bad' && f.act !== 'Add' && f.act !== 'Move').length;
+    if (goal === 'install') verdict('', 'Not installed yet', clash ? (clash === 1 ? '1 plugin' : clash + ' plugins') + ' on this card will need changing too' : 'No conflicts found');
+    else if (goal === 'update' && !bad) verdict('warn', 'Update available', 'Version ' + FILES.dubs.version + ' is out. This card has ' + r.plugins.find(outdated).version + '.');
+    else if (bad) verdict('bad', 'Not ready yet', bad === 1 ? '1 problem found' : bad + ' problems found');
     else if (todo.length) verdict('warn', 'Ready for online practice', todo.length + ' small ' + (todo.length === 1 ? 'thing' : 'things') + ' worth fixing');
     else verdict('good', 'Ready for online practice', 'No known conflicts. Both players need the same mod version.');
     $('todo').replaceChildren(...todo.map(item)); $('todoBox').hidden = !todo.length;
@@ -596,21 +618,22 @@ async function check(node) {
   } finally { $('more').hidden = false; $('pick').disabled = false; $('pick').textContent = 'Choose another card'; }
 }
 
+$('version').textContent = FILES.dubs.version; $('notesLink').href = FILES.dubs.source.replace('/tree/', '/releases/tag/');
 if (!window.showDirectoryPicker) {
   $('pick').hidden = true;
-  $('how').textContent = 'Drag the card\'s "atmosphere" folder here to check it. To fix it too, use Chrome or Edge on a computer.';
+  $('how').textContent = 'Drag the card\'s "atmosphere" folder here to check it. To install or fix, use Chrome or Edge on a computer.';
 }
 $('pick').onclick = async () => {
   try { handle = await window.showDirectoryPicker({ id: 'sd', mode: 'read' }); await check(fromHandle(handle)); }
   catch (e) { if (e.name !== 'AbortError') verdict('bad', 'The card couldn\'t be opened', e.message); }
 };
 $('delay').onchange = showPlan;
-$('fix').onclick = () => { const plan = showPlan(); return change('Fixing…', step => applyFix(handle, plan, bytesOf, step), d => {
+$('fix').onclick = () => { const plan = showPlan(); return change(GOALS[plan.goal][1], step => applyFix(handle, plan, bytesOf, step), d => {
   const left = judge(scanned).filter(f => f.level === 'bad').length;
-  return left ? ['warn', 'Almost there', 'Something below still needs you.'] : ['good', 'Done. Ready for online practice', 'Eject the card, put it in your Switch and turn it on.'];
+  return left ? ['warn', 'Almost there', 'Something below still needs you.'] : ['good', 'Done. Ready for online practice', 'Eject the card, put it in your Switch and start Smash.'];
 }); };
 $('undo').onclick = () => change('Undoing…', step => undoFix(handle, $('undo').dataset.folder, step), d => d.left.length
-  ? ['warn', 'Mostly undone', 'These files changed after the fix, so they were left alone: ' + d.left.map(p => p.split('/').pop()).join(', ')]
+  ? ['warn', 'Mostly undone', 'These files changed since then, so they were left alone: ' + d.left.map(p => p.split('/').pop()).join(', ')]
   : ['good', 'Undone', 'Your files are back as they were.']);
 $('again').onclick = () => last && check(last);
 $('copy').onclick = async () => {
