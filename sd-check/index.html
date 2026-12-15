@@ -259,6 +259,9 @@ function judge(r) {
   if (!dubs.length) add('bad', 'Add', 'libdubs_training_modpack.nro', 'The Doubles Training Modpack isn\'t in the plugins folder.', LINKS.dubs, 'Get the mod');
   for (const p of dubs) if (!p.online) add('bad', 'Update', p.file, 'This version is from before online practice. Install the full zip by hand, and say no if the old version offers an update: it would install a different mod.', LINKS.dubs, 'Get the latest version');
 
+  // Our 2.0.0 crashes as an Arena's Training loads when jugeeya's plugin is there too (tested 2026-12-15). Drop this rule for the release that fixes it.
+  for (const p of of('utm')) add('bad', 'Remove', p.file, 'With jugeeya\'s Training Modpack on the card too, Smash crashes when online practice starts. The Doubles Training Modpack includes its training tools.');
+
   // pia-manager: the mod needs the version-3 interface (2.0.0).
   const managers = of('manager');
   if (!managers.length) add('bad', 'Add', 'libssbu_pia_manager.nro (2.0.0)', 'The two consoles can\'t find each other\'s mod without it, so X does nothing on the character select.', LINKS.manager, 'Get pia-manager 2.0.0');
@@ -290,7 +293,6 @@ function judge(r) {
 
   // Notes.
   if (r.hurt >= 0 && dubs.length && (r.hurt === 0 || r.kit === 0)) add('warn', 'Add', 'the partner files', 'The Practice Partner needs the files in ultimate/TrainingModpack/partner. They are in the full zip. Online practice works without them.', LINKS.dubs, 'Get the full zip');
-  for (const p of of('utm')) add('note', '', p.file, 'jugeeya\'s Training Modpack can stay. Version 7.1.1 and our 2.0.0 start together in our tests; 7.1.1 has a bug of its own that sometimes crashes Smash at boot.');
   for (const p of of('arcropolis')) if (p.sha === '92171b2f4dbd7afe') add('note', '', p.file, 'This copy of ARCropolis crashed Smash once, on the first launch after it was installed, every time we tested it. Launching again worked. ARCropolis 4.1.4 didn\'t crash.', LINKS.arc, 'Get ARCropolis');
   const other = r.plugins.filter(p => !p.kind && !p.bad);
   if (other.length) add('note', '', other.map(p => p.file).join(', '), 'This page doesn\'t know ' + (other.length > 1 ? 'these plugins' : 'this plugin') + '. If Smash crashes at boot after the changes above, try without ' + (other.length > 1 ? 'them' : 'it') + '.');
@@ -351,6 +353,7 @@ function planFix(r, { delay = true } = {}) {
 
   ensure('dubs', p => p.online); ensure('manager', p => p.pia === 3);
   ensure('nro', () => true); ensure('param', () => true);
+  for (const p of of('utm')) out(p, 'Take out jugeeya\'s Training Modpack, whose tools our mod includes');
   for (const p of [...of('ultlat').filter(p => p.wantsPia < 3), ...oldPresent]) out(p, 'Take out ' + NAMES[p.kind]);
   if (wantDeluxe) {
     ensure('deluxe', p => p.wantsPia >= 3); ensure('sync', p => p.sync === 3); ensure('smashline', () => true); ensure('imgui', () => true);

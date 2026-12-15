@@ -28,14 +28,14 @@ const pick = (from, ...names) => Object.fromEntries(names.map(n => [n, from(n)])
 const base = { ...pick(L, 'arcropolis', 'imgui_smash', 'nro_hook', 'nx_over', 'param_hook', 'smashline_plugin') };
 const ladder = { ...base, ...pick(L, 'smash_present', 'ssbu_pia_manager', 'training_modpack', 'ultimate_latency') };
 const dtm = pick(M, 'dubs_training_modpack'), mgr = pick(M, 'ssbu_pia_manager'), od = pick(M, 'ssbu_online_deluxe', 'ssbusync');
-const PM = 'libssbu_pia_manager.nro', UL = 'libultimate_latency.nro', SP = 'libsmash_present.nro';
+const PM = 'libssbu_pia_manager.nro', UL = 'libultimate_latency.nro', SP = 'libsmash_present.nro', UTM = 'libtraining_modpack.nro';
 let n = 0;
 const test = async (name, fn) => { await fn(); n++; console.log('ok', name); };
 
 await test('ladder pack alone: add the mod, replace the manager, remove two', async () =>
-  assert.deepEqual(todo((await run(card(ladder))).f), ['bad Add libdubs_training_modpack.nro', `bad Remove ${SP}`, `bad Remove ${UL}`, `bad Replace ${PM}`].sort()));
+  assert.deepEqual(todo((await run(card(ladder))).f), ['bad Add libdubs_training_modpack.nro', `bad Remove ${SP}`, `bad Remove ${UL}`, `bad Remove ${UTM}`, `bad Replace ${PM}`].sort()));
 await test('ladder pack + mod (X did nothing)', async () =>
-  assert.deepEqual(todo((await run(card({ ...ladder, ...dtm }))).f), [`bad Remove ${SP}`, `bad Remove ${UL}`, `bad Replace ${PM}`].sort()));
+  assert.deepEqual(todo((await run(card({ ...ladder, ...dtm }))).f), [`bad Remove ${SP}`, `bad Remove ${UL}`, `bad Remove ${UTM}`, `bad Replace ${PM}`].sort()));
 await test('the set that crashed with left 3 right 2', async () =>
   assert.deepEqual(todo((await run(card({ ...base, ...dtm, ...mgr, ...od, ...pick(L, 'smash_present', 'ultimate_latency') }))).f), [`bad Remove ${SP}`, `bad Remove ${UL}`].sort()));
 await test('the same without Ultimate Latency still flags smash_present', async () =>
@@ -122,7 +122,7 @@ async function fixed(c, opt) {
 await test('fix: the ladder pack becomes ready and keeps a delay slider', async () => {
   const c = full(ladder), { plan, after } = await fixed(c);
   assert.deepEqual(todo(after.f), []); assert.equal(plan.offersDelay, true);
-  assert.deepEqual(names(c), ['arcropolis', 'dubs_training_modpack', 'imgui_smash', 'nro_hook', 'param_hook', 'smashline_plugin', 'ssbu_online_deluxe', 'ssbu_pia_manager', 'ssbusync', 'training_modpack'].map(x => `lib${x}.nro`));
+  assert.deepEqual(names(c), ['arcropolis', 'dubs_training_modpack', 'imgui_smash', 'nro_hook', 'param_hook', 'smashline_plugin', 'ssbu_online_deluxe', 'ssbu_pia_manager', 'ssbusync'].map(x => `lib${x}.nro`));
   const cfg = c.ultimate.ssbu_online_deluxe['config.toml'].toString();
   assert.match(cfg, /^\[render_config\]\noverclocker = false\n\n\[render_config\.render_profile_config\]\n/); assert.match(cfg, /online_match\.singles = "LLUltra"/); assert.match(cfg, /online_match\.doubles = "LLDoubles"/);
   assert.equal(c.atmosphere.contents['00FF0000A11CE0FF'].flags['boot2.flag'], undefined); assert.ok(c.atmosphere.contents['00FF0000A11CE0FF']['exefs.nsp']);
