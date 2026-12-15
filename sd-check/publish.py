@@ -21,7 +21,7 @@ import make_files
 
 HERE = Path(__file__).resolve().parent
 SITE = make_files.SITE
-PAGE = ['index.html', 'install-button.svg']                # the button is the one in the README and the release notes
+PAGE = ['index.html', 'auto-install.svg']                # the button is the one in the README and the release notes
 REPO = 'https://github.com/%s.git' % make_files.MOD
 # Real plugin files for the tests: other projects' files, so they aren't in the repo.
 FIXTURES = Path(os.environ.get('SD_CHECK_FIXTURES', HERE.parent.parent / 'sd-check-fixtures'))
