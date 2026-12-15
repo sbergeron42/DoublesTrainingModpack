@@ -4,143 +4,79 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>SD card setup for the Doubles Training Modpack</title>
+<title>SD card check for the Doubles Training Modpack</title>
 <style>
 :root {
   color-scheme: light dark;
-  --field: #2438d6; --field-2: #1a2aa8; --on: #ffffff; --on-soft: #d6dbff;
-  --bg: #ffffff; --ink: #14151f; --soft: #595c70; --line: #e3e4ec; --tint: #f3f4f9;
-  --go: #2438d6; --bad: #c3172b; --warn: #8a5300; --good: #13703c;
+  --bg: #ffffff; --ink: #1b1b1b; --soft: #666666; --line: #e6e6e6; --hover: #f5f5f5;
+  --bad: #b42318; --warn: #8a5300; --good: #1a7340;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --field: #1c2cab; --field-2: #141f80; --bg: #101118; --ink: #eeeff6; --soft: #a5a8bb; --line: #2b2d3a; --tint: #1a1c26;
-    --go: #a3b0ff; --bad: #ff949c; --warn: #f3bd62; --good: #7fd6a0; }
+  :root { --bg: #161616; --ink: #ededed; --soft: #a0a0a0; --line: #303030; --hover: #222222; --bad: #ff9a90; --warn: #f0bd66; --good: #7fd0a0; }
 }
 * { box-sizing: border-box; min-width: 0; }
-body { margin: 0; background: var(--bg); color: var(--ink); overflow-x: clip;
-  font: 16px/1.5 "Segoe UI Variable Text", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-h1, #verdict strong { font-family: "Segoe UI Variable Display", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-weight: 700; letter-spacing: -.025em; text-wrap: balance; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 38rem; margin: 0 auto; padding: clamp(2.5rem, 9vh, 6rem) 1.25rem 3rem; }
+h1 { font-size: 1.375rem; font-weight: 600; line-height: 1.3; margin: 0 0 .4rem; }
 p { margin: 0; }
-a { color: var(--go); text-underline-offset: 3px; }
-code { font: .9em ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
+a { color: inherit; text-decoration-color: var(--soft); text-underline-offset: 3px; } a:hover { text-decoration-color: currentColor; }
+code { font: .9em ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
 .soft { color: var(--soft); }
-.wrap { max-width: 66rem; margin: 0 auto; padding-inline: max(1.25rem, 4vw); }
-
-/* The top: what to do now on the left, the card on the right. */
-.hero { background: var(--field); color: var(--on); overflow: hidden; }
-.hero .wrap { display: grid; grid-template-columns: minmax(0, 1fr) clamp(15rem, 30vw, 20rem); gap: clamp(2rem, 6vw, 5rem); align-items: center; min-height: 31rem; padding-block: 3rem; }
-.hero .soft { color: var(--on-soft); }
-h1 { font-size: clamp(2.1rem, 5vw, 3.25rem); line-height: 1.06; margin: 0 0 1rem; }
-.intro { font-size: 1.1rem; max-width: 32rem; }
-.checked h1 { font: inherit; font-weight: 600; letter-spacing: 0; color: var(--on-soft); margin: 0; }
-.checked .intro { display: none; }
-#verdict { margin: .5rem 0 1.5rem; font-size: 1.1rem; }
-#verdict strong { display: block; font-size: clamp(2.1rem, 5vw, 3.25rem); line-height: 1.06; margin-bottom: .6rem; }
-#vtext { overflow-wrap: anywhere; }
-
-button { font: inherit; font-weight: 600; min-height: 2.75rem; border-radius: 999px; padding: .6rem 1.3rem; border: 0; cursor: pointer;
-  background: var(--tint); color: var(--ink); transition: background-color .15s, transform .15s; }
-button:active { transform: scale(.98); }
-button:disabled { opacity: .6; cursor: default; transform: none; }
-.hero button { background: var(--field-2); color: var(--on); }
-.hero button.go { background: #fff; color: #1a2aa8; min-height: 3.25rem; padding-inline: 1.75rem; font-size: 1.05rem; }
-.hero button:hover:enabled { background: #12207f; } .hero button.go:hover:enabled { background: #e4e8ff; }
-.list button:hover:enabled { background: var(--line); }
-:focus-visible { outline: 3px solid var(--go); outline-offset: 3px; }
-.hero :focus-visible { outline-color: #fff; }
-.row { display: flex; gap: .75rem 1rem; align-items: center; flex-wrap: wrap; }
-#drop { margin-top: 1.75rem; }
-.checked #drop { margin-top: .75rem; } .checked #how { display: none; }
-.checked #pick { background: var(--field-2); color: var(--on); min-height: 2.75rem; font-size: 1rem; padding-inline: 1.3rem; }
-.checked #pick:hover:enabled { background: #12207f; }
-#undoBox { margin-top: .75rem; }
-
-/* A switch, still a checkbox underneath. */
-#delayRow { display: flex; gap: .9rem; align-items: center; margin-bottom: 1.5rem; cursor: pointer; width: fit-content; font-weight: 600; }
-#delayRow small { display: block; font-size: .9rem; font-weight: 400; }
-#delay { appearance: none; flex: none; width: 3rem; height: 1.75rem; margin: 0; border-radius: 999px; background: var(--field-2); box-shadow: inset 0 0 0 2px #aab4ff; cursor: pointer; position: relative; transition: background-color .15s; }
-#delay::before { content: ""; position: absolute; left: .35rem; top: .35rem; width: 1.05rem; height: 1.05rem; border-radius: 50%; background: #cfd5ff; transition: transform .15s; }
-#delay:checked { background: #fff; } #delay:checked::before { background: var(--field); transform: translateX(1.25rem); }
-
-/* The SD card. Its label has one tile per plugin. */
-#card { position: relative; aspect-ratio: 24 / 32; width: 100%; rotate: 4deg; transition: rotate .3s, translate .3s; }
-.over #card { rotate: 0deg; translate: 0 -10px; }
-#card > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-#label { position: absolute; left: 13%; right: 13%; top: 31%; bottom: 8%; border-radius: 10px; background: #fff; color: #14151f; overflow: hidden; display: flex; flex-direction: column; }
-#label b { display: flex; justify-content: space-between; padding: .55rem .9rem; background: #e2e5f4; font-size: .9rem; }
-#label.bad b { background: #e02840; color: #fff; } #label.warn b { background: #ffc94d; } #label.good b { background: #177a43; color: #fff; }
-#tiles { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: max-content; gap: 8px; padding: .9rem; }
-#tiles.many { grid-template-columns: repeat(6, 1fr); gap: 5px; }
-#tiles i { aspect-ratio: 1; border-radius: 7px; background: #e2e5f4; display: grid; place-items: center; }
-#tiles i svg { width: 58%; fill: none; stroke: #4a54a8; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
-#tiles .bad { background: #e02840; } #tiles .bad svg { stroke: #fff; }
-#tiles .warn { background: #ffc94d; } #tiles .warn svg { stroke: #4b3200; }
-#tiles .add { background: none; box-shadow: inset 0 0 0 2px #9aa0c4; }
-.good #tiles .ok { background: #d5efdf; } .good #tiles .ok svg { stroke: #177a43; }
-.busy #tiles i { animation: wait 1.2s ease-in-out infinite alternate; } .busy #tiles i:nth-child(3n+2) { animation-delay: .25s; } .busy #tiles i:nth-child(3n) { animation-delay: .5s; }
-@keyframes wait { to { opacity: .35; } }
-
-/* Everything else, folded. */
-.list { padding-block: 1.5rem 3rem; }
+button { font: inherit; font-weight: 500; min-height: 2.75rem; border-radius: 6px; padding: .5rem 1rem; cursor: pointer; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+button:hover:enabled { background: var(--hover); }
+button.go, button.go:hover:enabled { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.row { display: flex; gap: .6rem .9rem; align-items: center; flex-wrap: wrap; }
+#drop { margin-top: 1.75rem; border-radius: 6px; } #drop.over { outline: 1px dashed var(--soft); outline-offset: 10px; }
+#out { margin-top: 2rem; }
+#verdict strong { display: block; font-size: 1.125rem; font-weight: 600; }
+#verdict.bad strong { color: var(--bad); } #verdict.warn strong { color: var(--warn); } #verdict.good strong { color: var(--good); }
+#vtext { color: var(--soft); overflow-wrap: anywhere; }
+#fixBox, #undoBox { margin-top: 1.25rem; }
+#delayRow { display: flex; gap: .7rem; align-items: baseline; margin-bottom: 1.25rem; cursor: pointer; width: fit-content; }
+#delayRow small { display: block; font-size: .9rem; }
+#delay { accent-color: var(--ink); width: 1rem; height: 1rem; flex: none; translate: 0 2px; }
+#more { margin-top: 2rem; }
 ol, ul { margin: 0; padding: 0; list-style: none; }
-details { border-bottom: 1px solid var(--line); }
-summary { display: flex; align-items: center; gap: .75rem; min-height: 3.75rem; cursor: pointer; font-weight: 600; font-size: 1.05rem; list-style: none; }
+#more details { border-top: 1px solid var(--line); }
+summary { display: flex; align-items: center; gap: .6rem; min-height: 3rem; cursor: pointer; list-style: none; }
 summary::-webkit-details-marker { display: none; }
-summary::after { content: ""; flex: none; width: .55rem; height: .55rem; margin: -.25rem .4rem 0 auto; border: solid var(--soft); border-width: 0 2px 2px 0; rotate: 45deg; transition: rotate .15s; }
-details[open] > summary::after { rotate: 225deg; margin-top: .25rem; }
-summary:hover { color: var(--go); }
-.n { font-size: .85rem; line-height: 1.6rem; min-width: 1.6rem; padding-inline: .45rem; text-align: center; border-radius: 999px; background: var(--tint); color: var(--soft); }
-#plan { list-style: disc; padding: 0 0 1.25rem 1.2rem; max-width: 44rem; } #plan li { padding: .2rem 0; overflow-wrap: anywhere; } #plan li::marker { color: var(--go); }
-.item { padding: 0 0 1.1rem; max-width: 44rem; }
-.item p { margin: .15rem 0 0; color: var(--soft); }
-.act { font-weight: 700; } .act.bad { color: var(--bad); } .act.warn { color: var(--warn); }
-table { width: 100%; border-collapse: collapse; font-size: .95rem; margin-bottom: 1.25rem; }
-th, td { text-align: left; padding: .5rem .9rem .5rem 0; border-top: 1px solid var(--line); vertical-align: top; }
-th { border: 0; color: var(--soft); font-weight: 400; } td:last-child { white-space: nowrap; padding-right: 0; }
+summary::after { content: ""; flex: none; width: .45rem; height: .45rem; margin: -.2rem .25rem 0 auto; border: solid var(--soft); border-width: 0 1.5px 1.5px 0; rotate: 45deg; }
+details[open] > summary::after { rotate: 225deg; margin-top: .2rem; }
+.n { color: var(--soft); }
+#plan { list-style: disc; padding: 0 0 1rem 1.2rem; } #plan li { padding: .15rem 0; overflow-wrap: anywhere; } #plan li::marker { color: var(--soft); }
+.item { padding: 0 0 1rem; }
+.item p { color: var(--soft); }
+.act { font-weight: 600; }
+table { width: 100%; border-collapse: collapse; font-size: .9rem; margin-bottom: 1rem; }
+th, td { text-align: left; padding: .35rem .9rem .35rem 0; vertical-align: top; }
+th { color: var(--soft); font-weight: 400; } td:last-child { white-space: nowrap; padding-right: 0; }
 .scroll { overflow-x: auto; }
-.end { margin: 1.5rem 0; }
-.foot { border: 0; font-size: .95rem; color: var(--soft); } .foot summary { font-size: .95rem; font-weight: 400; justify-content: start; } .foot summary::after { margin-left: 0; } .foot p { max-width: 44rem; padding-bottom: 1rem; }
+.end { border-top: 1px solid var(--line); padding-top: 1.25rem; }
+.foot { margin-top: 3rem; font-size: .9rem; color: var(--soft); } .foot summary { justify-content: start; } .foot summary::after { margin-left: 0; }
 [hidden] { display: none !important; }
-@media (max-width: 620px) {
-  .hero .wrap { grid-template-columns: minmax(0, 1fr); gap: 2.25rem; padding-block: 2.25rem 0; min-height: 0; }
-  /* The card slides in from the bottom edge, so the buttons stay on the first screen. */
-  #card { width: min(15rem, 70vw); margin: 0 auto -3.5rem; }
-}
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
 <main>
-  <div class="hero"><div class="wrap">
-    <div>
-      <h1>Get your SD card ready for online doubles</h1>
-      <p class="soft intro">Finds Smash plugins that clash with the Doubles Training Modpack and fixes them. Nothing changes until you click Fix.</p>
-      <section id="out" aria-live="polite" hidden>
-        <div id="verdict"><strong id="vtitle"></strong><span id="vtext"></span></div>
-        <div id="fixBox">
-          <label id="delayRow"><input type="checkbox" id="delay" checked> <span>Keep a delay slider<small class="soft">Swaps your delay mod for Online Deluxe, without the old overclock</small></span></label>
-          <p id="blocked"></p>
-          <div class="row"><button class="go" id="fix">Fix my card</button><span class="soft" id="backup">Backs up every file it changes</span></div>
-        </div>
-        <div id="undoBox" class="row"><button id="undo">Undo the last fix</button><span class="soft" id="undoText"></span></div>
-      </section>
-      <div id="drop" class="row">
-        <button class="go" id="pick">Choose SD card</button>
-        <span class="soft" id="how">Pick the card itself, like <code>SD Card (D:)</code></span>
-      </div>
+  <h1>Doubles Training Modpack SD card check</h1>
+  <p class="soft">Finds and fixes plugins that stop online practice from working. It runs in your browser, uploads nothing, and changes nothing until you click Fix.</p>
+
+  <div id="drop" class="row">
+    <button class="go" id="pick">Choose SD card</button>
+    <span class="soft" id="how">Pick the card itself, like <code>SD Card (D:)</code></span>
+  </div>
+
+  <section id="out" aria-live="polite" hidden>
+    <div id="verdict"><strong id="vtitle"></strong><span id="vtext"></span></div>
+    <div id="fixBox">
+      <label id="delayRow"><input type="checkbox" id="delay" checked> <span>Keep a delay slider<small class="soft">Swaps your delay mod for Online Deluxe, without the old overclock</small></span></label>
+      <p id="blocked"></p>
+      <div class="row"><button class="go" id="fix">Fix my card</button><span class="soft" id="backup">Backs up every file it changes</span></div>
     </div>
-    <div id="card" aria-hidden="true">
-      <svg viewBox="0 0 240 320">
-        <path d="M18 6H170L234 70V302a14 14 0 0 1-14 14H20a14 14 0 0 1-14-14V128l8-8V84l-8-8V18A12 12 0 0 1 18 6Z" fill="#0d1263" transform="translate(7 9)" opacity=".55"/>
-        <path d="M18 6H170L234 70V302a14 14 0 0 1-14 14H20a14 14 0 0 1-14-14V128l8-8V84l-8-8V18A12 12 0 0 1 18 6Z" fill="#1b1c26"/>
-        <path d="M18 7.500H169.500L232.500 70.500" fill="none" stroke="#5b5e74" stroke-width="3"/>
-        <path d="M44 28v42M68 28v42M92 28v42M116 28v42M140 28v42M164 34v36" stroke="#32343f" stroke-width="12" stroke-linecap="round"/>
-        <rect x="2" y="86" width="9" height="20" rx="2" fill="#c9cde0"/>
-      </svg>
-      <div id="label"><b><span id="lname">SD card</span><span id="lcount"></span></b><div id="tiles"></div></div>
-    </div>
-  </div></div>
-  <div class="wrap list">
+    <div id="undoBox" class="row"><button id="undo">Undo the last fix</button><span class="soft" id="undoText"></span></div>
+  </section>
   <div id="more" hidden>
     <details id="planBox"><summary id="planSum"></summary><ul id="plan"></ul></details>
     <details id="todoBox"><summary id="todoSum"></summary><ol id="todo"></ol></details>
@@ -158,7 +94,6 @@ th { border: 0; color: var(--soft); font-weight: 400; } td:last-child { white-sp
     <a href="https://github.com/ultimate-research/params-hook-plugin">Param hook</a>,
     <a href="https://github.com/HDR-Development/smashline">Smashline</a> and
     <a href="https://github.com/Coolsonickirby/imgui-smash">imgui-smash</a>. Thanks to their authors.</p></details>
-  </div>
 </main>
 
 <script id="engine">
@@ -593,24 +528,9 @@ const ERRORS = {
 let last = null, text = '', handle = null, scanned = null, busy = false;
 const el = (tag, cls, txt) => { const n = document.createElement(tag); if (cls) n.className = cls; if (txt) n.textContent = txt; return n; };
 
-function verdict(cls, title, body) { $('verdict').className = cls; $('vtitle').textContent = title; $('vtext').textContent = body; $('out').hidden = false; document.body.className = 'checked'; $('label').className = cls; }
+function verdict(cls, title, body) { $('verdict').className = cls; $('vtitle').textContent = title; $('vtext').textContent = body; $('out').hidden = false; $('pick').className = ''; $('how').hidden = !$('pick').hidden; }
 const count = (id, name, n) => $(id).replaceChildren(name, el('span', 'n', String(n)));
-// The picture: one tile per plugin on the card's label, then an outline for each missing one.
-const MARKS = { ok: 'M5 12.500l4.500 4.500L19 7.500', bad: 'M7 7l10 10M17 7L7 17', warn: 'M12 5v8M12 18.500v.01', add: 'M12 6v12M6 12h12' };
-function tiles(kinds) {
-  $('tiles').className = kinds.length > 12 ? 'many' : '';
-  $('tiles').replaceChildren(...kinds.slice(0, 30).map(k => {
-    const i = el('i', k); if (!MARKS[k]) return i;
-    const ns = 'http://www.w3.org/2000/svg', g = document.createElementNS(ns, 'svg'), d = document.createElementNS(ns, 'path');
-    g.setAttribute('viewBox', '0 0 24 24'); d.setAttribute('d', MARKS[k]); g.append(d); i.append(g); return i;
-  }));
-}
-function drawCard(r, todo) {
-  const has = (p, l) => todo.some(f => f.level === l && f.file.split(' and ').includes(p.file));
-  tiles([...r.plugins.map(p => has(p, 'bad') ? 'bad' : has(p, 'warn') ? 'warn' : 'ok'), ...todo.filter(f => f.act === 'Add').map(() => 'add')]);
-  $('lname').textContent = 'Plugins'; $('lcount').textContent = r.plugins.length;
-}
-const blank = () => { tiles(Array(12).fill('')); $('lname').textContent = 'SD card'; $('lcount').textContent = ''; };
+
 function item(f) {
   const li = el('li', 'item');
   if (f.act) li.append(el('span', 'act ' + f.level, f.act), ' ');
@@ -645,7 +565,7 @@ async function showUndo() {
 async function change(title, work, done) {
   // The browser asks for permission to write only now.
   if (await handle.requestPermission({ mode: 'readwrite' }) !== 'granted') { verdict('warn', 'Nothing was changed', 'The browser needs your permission to change the card.'); return; }
-  lock(true); verdict('busy', title, '');
+  lock(true); verdict('', title, '');
   let result, error;
   try { result = await work(t => { $('vtext').textContent = t; }); } catch (e) { error = e; }
   lock(false); await check(last);
@@ -654,10 +574,10 @@ async function change(title, work, done) {
 
 async function check(node) {
   last = node; $('pick').disabled = true; scanned = null;
-  blank(); $('more').hidden = true;
+  $('more').hidden = true;
   for (const b of ['fixBox', 'undoBox', 'planBox', 'todoBox', 'noteBox', 'foundBox']) $(b).hidden = true;
   for (const b of ['planBox', 'todoBox', 'noteBox', 'foundBox']) $(b).open = false;
-  verdict('busy', 'Checking…', '');
+  verdict('', 'Checking…', '');
   try {
     const r = await scan(node, t => { $('vtext').textContent = t; });
     scanned = r;
@@ -671,14 +591,13 @@ async function check(node) {
     $('notes').replaceChildren(...notes.map(item)); $('noteBox').hidden = !notes.length; count('noteSum', 'Good to know', notes.length);
     $('found').replaceChildren(...r.plugins.map(p => { const tr = el('tr'), c = el('td'); c.append(el('code', '', p.file));
       tr.append(c, el('td', '', (NAMES[p.kind] || (p.bad ? 'Unreadable' : 'Unknown')) + (p.version ? ' ' + p.version : '')), el('td', '', Math.round(p.size / 1024) + ' KB')); return tr; }));
-    $('foundBox').hidden = !r.plugins.length; count('foundSum', 'Plugins on this card', r.plugins.length); drawCard(r, todo);
+    $('foundBox').hidden = !r.plugins.length; count('foundSum', 'Plugins on this card', r.plugins.length);
     showPlan(); await showUndo();
   } catch (e) {
     verdict('bad', 'The card couldn\'t be read', 'Take it out, put it back in and choose it again. (' + e.message + ')'); text = 'Read error: ' + e.message + '\n';
   } finally { $('more').hidden = false; $('pick').disabled = false; $('pick').textContent = 'Choose another card'; }
 }
 
-blank();
 if (!window.showDirectoryPicker) {
   $('pick').hidden = true;
   $('how').textContent = 'Drag the card\'s "atmosphere" folder here to check it. To fix it too, use Chrome or Edge on a computer.';
@@ -700,10 +619,10 @@ $('copy').onclick = async () => {
   try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; } catch (e) { $('copy').textContent = 'Couldn\'t copy'; }
   setTimeout(() => { $('copy').textContent = 'Copy report'; }, 1500);
 };
-addEventListener('dragover', e => { e.preventDefault(); document.querySelector('.hero').classList.add('over'); });
-addEventListener('dragleave', () => document.querySelector('.hero').classList.remove('over'));
+addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
+addEventListener('dragleave', () => $('drop').classList.remove('over'));
 addEventListener('drop', e => {
-  e.preventDefault(); document.querySelector('.hero').classList.remove('over');
+  e.preventDefault(); $('drop').classList.remove('over');
   const it = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
   if (busy) return;
   if (it.length === 1 && it[0].isDirectory) { handle = null; check(fromEntry(it[0])); }
