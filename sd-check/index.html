@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>SD card check for the Doubles Training Modpack</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f4f6f8; --card: #ffffff; --ink: #18212b; --soft: #55626f; --line: #d5dce3;
+  --go: #1457b8; --go-ink: #ffffff; --bad: #b3261e; --warn: #8a5300; --good: #17693a;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #12171d; --card: #1b222a; --ink: #e8edf2; --soft: #a3b0bd; --line: #333d48;
+    --go: #7db2ff; --go-ink: #0c1b30; --bad: #ff9c94; --warn: #f3bd62; --good: #7fd6a0; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, "Segoe UI", sans-serif; }
+main { max-width: 46rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+h1 { font-size: 1.75rem; line-height: 1.2; margin: 0 0 .5rem; text-wrap: balance; }
+h2 { font-size: 1.15rem; margin: 2rem 0 .75rem; }
+p { margin: 0 0 1rem; }
+a { color: var(--go); }
+code { font: .9em ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.soft { color: var(--soft); }
+button { font: inherit; font-weight: 600; border-radius: 8px; padding: .7rem 1.2rem; border: 1px solid var(--line);
+  background: var(--card); color: var(--ink); cursor: pointer; }
+button.go { background: var(--go); border-color: var(--go); color: var(--go-ink); }
+button:disabled { opacity: .6; cursor: default; }
+:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+#drop { background: var(--card); border: 2px dashed var(--line); border-radius: 12px; padding: 1.5rem; margin: 1.5rem 0; }
+#drop.over { border-color: var(--go); }
+#drop p:last-child { margin: .9rem 0 0; }
+#verdict { border-left: 5px solid var(--line); background: var(--card); padding: 1rem 1.25rem; border-radius: 0 10px 10px 0; }
+#verdict strong { display: block; font-size: 1.2rem; }
+#verdict.bad { border-color: var(--bad); } #verdict.warn { border-color: var(--warn); } #verdict.good { border-color: var(--good); }
+ol, ul { margin: 0; padding: 0; list-style: none; }
+.item { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .9rem 1.1rem; margin-bottom: .6rem; }
+.item p { margin: .3rem 0 0; }
+.act { font-weight: 700; } .act.bad { color: var(--bad); } .act.warn { color: var(--warn); }
+table { width: 100%; border-collapse: collapse; background: var(--card); font-size: .95rem; }
+th, td { text-align: left; padding: .5rem .7rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.scroll { overflow-x: auto; }
+.row { display: flex; gap: .6rem; flex-wrap: wrap; margin-top: 1.25rem; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Is your SD card ready for online doubles practice?</h1>
+  <p class="soft">Choose your Switch's SD card and this page lists which Smash plugins to replace, remove or add for the
+    Doubles Training Modpack. It only reads the card. It can't change it, and nothing is sent anywhere.</p>
+
+  <div id="drop">
+    <button class="go" id="pick">Choose SD card</button>
+    <p class="soft" id="how">Put the SD card in your computer, then select the card itself, for example <code>SD Card (D:)</code>.</p>
+  </div>
+
+  <section id="out" aria-live="polite" hidden>
+    <div id="verdict"><strong id="vtitle"></strong><span id="vtext"></span></div>
+    <div id="todoBox"><h2>What to change</h2><ol id="todo"></ol>
+      <p class="soft">Copy your plugins folder to your computer first, so you can put it back. "Remove" means moving the file out of the plugins folder.</p></div>
+    <div id="noteBox"><h2>Good to know</h2><ul id="notes"></ul></div>
+    <div id="foundBox"><h2>Plugins on this card</h2>
+      <div class="scroll"><table><thead><tr><th>File</th><th>What it is</th><th>Size</th></tr></thead><tbody id="found"></tbody></table></div></div>
+    <div class="row"><button id="copy">Copy report</button><button id="again">Check again</button></div>
+  </section>
+</main>
+
+<script id="engine">
+'use strict';
+// The scan and the rules, with no page code: sd-check/test.mjs runs this block in Node.
+// A folder is {name, kind:'dir', children():Promise<node[]>}, a file {name, kind:'file', size():Promise<n>, bytes():Promise<Uint8Array>}.
+const TITLE = '01006A800016E000';
+const PLUGINS = 'atmosphere/contents/' + TITLE + '/romfs/skyline/plugins';
+const LINKS = {
+  dubs: 'https://github.com/sbergeron42/DoublesTrainingModpack/releases/latest',
+  manager: 'https://github.com/project-ultelier/ssbu-pia-interface/releases/tag/v2.0.0',
+  deluxe: 'https://github.com/saad-script/ssbu-online-deluxe/releases/tag/v2.0.0',
+  sync: 'https://github.com/project-ultelier/smash-ultelier/releases/tag/v2.0.0',
+  nro: 'https://github.com/ultimate-research/nro-hook-plugin/releases/latest',
+  param: 'https://github.com/ultimate-research/params-hook-plugin/releases/latest',
+  skyline: 'https://github.com/skyline-dev/skyline/releases',
+};
+// sha256 (first 16 hex digits) of the official releases, only used to name a version. The rules read the plugin itself.
+const VERSIONS = {
+  '51a98fdbc1a82a19': '2.0.0', 'e07aa1bfb9060b8e': '1.3.0', '959af45c1281548d': '1.2.0', 'd37bceb3b3f16d15': '1.1.0', '162b19c2c46fa0fb': '1.0.0',
+  '2ce75baf071ff74c': '2.0.0', '3800993c9ccfa143': '1.1.0', 'f10c167c2b85dabd': '1.0.0',
+  '38260daeb8f917c9': '7.1.1', 'b1a597cd5a506e85': '7.1.0', 'cc6573920b2673ef': 'beta', 'a603baac996e7e25': '7.0.0', 'b4fd72151a5c1823': '6.2.0',
+  '2f6775e138c8cbf3': '2.0.0', 'a1a652ff751dabf9': '1.4.3', '85f6c85044b1bf76': '1.4.2', '6f6520474cd941c9': '1.4.0', '4bf7d5bfe0eb3bdf': '1.3.0', 'ad3ca6f7dbd49658': '1.2.0',
+  '71d06c8d92cec6f9': '2.0.0', '0cb264000c6f8727': 'from Online Deluxe 1.4.3', '973ecbc86a1d4ea7': 'from Online Deluxe 1.4.2',
+  'ca7aec03aee49fea': '0.4.0', '3ed7a2945084176c': '13.0.5', '9661635ce4c83ba2': '13.0.4', 'fded9797b31ebccc': '13.0.3',
+  '350bced701690c9f': '4.1.4', '5f0f0735fd236bcf': '4.1.3', '07a39a9bc6a9633b': '4.1.2',
+};
+
+/** The functions a plugin offers and asks for, and the text in it. Null when the file isn't a readable plugin. */
+function readNro(b) {
+  try {
+    const v = new DataView(b.buffer, b.byteOffset, b.byteLength), u32 = a => v.getUint32(a, true), u64 = a => Number(v.getBigUint64(a, true));
+    if (u32(0x10) !== 0x304f524e) return null;                       // "NRO0"
+    const mod = u32(4);
+    if (u32(mod) !== 0x30444f4d) return null;                        // "MOD0"
+    let d = mod + v.getInt32(mod + 4, true), strtab = 0, symtab = 0, hash = 0;
+    for (let i = 0; i < 256; i++, d += 16) {
+      const tag = u64(d);
+      if (tag === 0) break;
+      if (tag === 4) hash = u64(d + 8); else if (tag === 5) strtab = u64(d + 8); else if (tag === 6) symtab = u64(d + 8);
+    }
+    const count = hash ? u32(hash + 4) : Math.floor((strtab - symtab) / 24);
+    if (!(count >= 0 && count < 200000)) return null;
+    const offers = new Map(), asks = new Set(), text = new TextDecoder('latin1');
+    for (let i = 0; i < count; i++) {
+      const s = symtab + 24 * i, n = strtab + u32(s);
+      let e = n; while (b[e]) e++;
+      if (e === n) continue;
+      const name = text.decode(b.subarray(n, e));
+      if (v.getUint16(s + 6, true)) offers.set(name, u64(s + 8)); else asks.add(name);
+    }
+    const all = text.decode(b);
+    // The version function is `mov w0, #n; ret`.
+    const answer = name => {
+      if (!offers.has(name)) return 0;
+      const w = u32(offers.get(name));
+      return (w & 0xffe0001f) >>> 0 === 0x52800000 ? (w >>> 5) & 0xffff : 0;
+    };
+    return { offers, asks, answer, has: t => all.includes(t), match: r => all.match(r) };
+  } catch (e) { return null; }
+}
+
+const NAMES = {
+  dubs: 'Doubles Training Modpack', utm: 'Ultimate Training Modpack (jugeeya)', manager: 'pia-manager', sync: 'ssbusync',
+  present: 'smash_present', ultlat: 'Ultimate Latency', deluxe: 'Online Deluxe', slider: 'Latency Slider DE', nro: 'NRO hook',
+  param: 'Param hook', arcropolis: 'ARCropolis', smashline: 'Smashline', imgui: 'imgui-smash', nxover: 'nx-over (overclock helper)',
+};
+
+/** What a plugin is, from its contents; the file name only decides where contents can't. */
+function identify(name, nro) {
+  const low = name.toLowerCase(), p = { kind: '', pia: 0, sync: 0, wantsPia: 0, wantsSync: 0, needsNro: false, needsParam: false };
+  if (!nro) return p;
+  const { offers, asks } = nro;
+  if (offers.has('ssbu_pia_manager_install')) { p.kind = 'manager'; p.pia = nro.answer('ssbu_pia_manager_api_version'); }
+  if (offers.has('ssbusync_install')) { p.kind = offers.has('smash_present_observer_snapshot') || low.includes('smash_present') ? 'present' : 'sync'; p.sync = nro.answer('ssbusync_api_version'); }
+  if (asks.has('ssbu_pia_manager_install')) {
+    p.wantsPia = asks.has('ssbu_pia_manager_claim_channel') ? 3 : 2;
+    p.kind = offers.has('ultimate_latency_set_render_config') ? 'ultlat' : low.includes('online_deluxe') || offers.has('ssbu_online_deluxe_set_render_config') ? 'deluxe' : p.kind;
+  }
+  if (!offers.has('ssbusync_install') && nro.has('ssbusync_install\0')) p.wantsSync = nro.has('ssbusync_set_overclock_config\0') ? 3 : 2;
+  p.needsNro = asks.has('add_nro_load_hook'); p.needsParam = asks.has('add_param_load_hook');
+  if (!p.kind) {
+    if (offers.has('add_nro_load_hook')) p.kind = 'nro';
+    else if (offers.has('add_param_load_hook')) p.kind = 'param';
+    else if (nro.has('DTM-BUILD commit=') || low.includes('dubs_training_modpack')) p.kind = 'dubs';
+    else if (low.includes('training_modpack')) p.kind = 'utm';
+    else if (low.includes('latency_slider')) p.kind = 'slider';
+    else if (low.includes('arcropolis')) p.kind = 'arcropolis';
+    else if (low.includes('smashline')) p.kind = 'smashline';
+    else if (low.includes('imgui_smash')) p.kind = 'imgui';
+    else if (low.includes('nx_over')) p.kind = 'nxover';
+  }
+  if (p.kind === 'dubs') p.online = nro.has('dubs-training-modpack') && nro.has('ssbu_pia_manager_claim_channel');
+  return p;
+}
+
+const child = async (dir, name) => dir && dir.kind === 'dir' ? (await dir.children()).find(n => n.name.toLowerCase() === name.toLowerCase()) : undefined;
+async function walk(dir, path) { for (const part of path.split('/')) { dir = await child(dir, part); if (!dir) return undefined; } return dir; }
+const visible = n => !n.name.startsWith('.');                        // "._lib….nro": macOS leftovers
+
+/** Reads the chosen folder. onStep(text) reports progress. */
+async function scan(picked, onStep = () => {}) {
+  const r = { error: '', partial: false, nested: false, skyline: null, hurt: -1, kit: -1, plugins: [], folder: PLUGINS };
+  onStep('Looking for the Smash plugins…');
+  let root = picked, dir;
+  if (await child(picked, 'atmosphere')) dir = await walk(picked, PLUGINS);
+  else if (picked.name.toLowerCase() === 'atmosphere' || await child(picked, 'contents')) { r.partial = true; root = null; dir = await walk(picked, PLUGINS.slice('atmosphere/'.length)); }
+  else if (picked.name.toLowerCase() === 'plugins') { r.partial = true; root = null; dir = picked; }
+  else { r.error = await walk(picked, 'sd/atmosphere') ? 'nested-only' : 'no-atmosphere'; return r; }
+
+  const smash = root ? await walk(root, 'atmosphere/contents/' + TITLE) : dir === picked ? null : await walk(picked, 'contents/' + TITLE);
+  if (smash !== null) r.skyline = !!(smash && await walk(smash, 'exefs/subsdk9') && await walk(smash, 'exefs/main.npdm'));
+  if (root) {
+    r.nested = !!await walk(root, 'sd/atmosphere');
+    for (const k of ['hurt', 'kit']) {
+      const d = await walk(root, 'ultimate/TrainingModpack/partner/' + k);
+      r[k] = d ? (await d.children()).filter(n => n.kind === 'file' && visible(n)).length : 0;
+    }
+  }
+  const files = dir ? (await dir.children()).filter(n => n.kind === 'file' && visible(n) && n.name.toLowerCase().endsWith('.nro')) : [];
+  files.sort((a, b) => a.name.localeCompare(b.name));
+  for (const f of files) {
+    onStep('Reading ' + f.name + '…');
+    const size = await f.size();
+    if (size > 64 * 1024 * 1024) { r.plugins.push({ file: f.name, size, kind: '', version: '', bad: true }); continue; }
+    const bytes = await f.bytes(), nro = readNro(bytes), p = identify(f.name, nro);
+    const sum = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(x => x.toString(16).padStart(2, '0')).join('');
+    let version = VERSIONS[sum.slice(0, 16)] || '';
+    if (!version && p.kind === 'manager') version = p.pia >= 4 ? 'newer than 2.0.0' : p.pia === 3 ? '2.x' : '1.x';
+    if (!version && p.kind === 'sync') version = p.sync >= 3 ? '2.x' : '1.x';
+    r.plugins.push({ file: f.name, size, sha: sum.slice(0, 16), version, bad: !nro, ...p });
+  }
+  return r;
+}
+
+/** The rules. Each finding: {level:'bad'|'warn'|'note', act, file, why, link, linkText}. 'bad' stops online practice or the game. */
+function judge(r) {
+  const out = [], add = (level, act, file, why, link, linkText) => out.push({ level, act, file, why, link, linkText });
+  const of = k => r.plugins.filter(p => p.kind === k), is = k => of(k).length > 0;
+  if (r.skyline === false) add('bad', 'Add', 'Skyline', 'Smash plugins need Skyline, and its files (exefs/subsdk9 and exefs/main.npdm) aren\'t all in the Smash folder.', LINKS.skyline, 'Get Skyline');
+  if (r.nested) add('bad', 'Move', 'the "sd" folder\'s contents', 'A download was extracted one folder too deep. Move what is inside the "sd" folder to the top of the card, then remove the empty "sd" folder.');
+
+  // The mod itself.
+  const dubs = of('dubs');
+  if (!dubs.length) add('bad', 'Add', 'libdubs_training_modpack.nro', 'The Doubles Training Modpack isn\'t in the plugins folder.', LINKS.dubs, 'Get the mod');
+  for (const p of dubs) if (!p.online) add('bad', 'Update', p.file, 'This version is from before online practice. Install the full zip by hand, and say no if the old version offers an update: it would install a different mod.', LINKS.dubs, 'Get the latest version');
+
+  // pia-manager: the mod needs the version-3 interface (2.0.0).
+  const managers = of('manager');
+  if (!managers.length) add('bad', 'Add', 'libssbu_pia_manager.nro (2.0.0)', 'The two consoles can\'t find each other\'s mod without it, so X does nothing on the character select.', LINKS.manager, 'Get pia-manager 2.0.0');
+  for (const p of managers) {
+    if (p.pia < 3) add('bad', 'Replace', p.file, 'This is version ' + p.version + '. Online practice needs 2.0.0; with this one, X does nothing on the character select.', LINKS.manager, 'Get pia-manager 2.0.0');
+    else if (p.pia > 3) add('bad', 'Replace', p.file, 'This is newer than the mod supports. Online practice needs 2.0.0.', LINKS.manager, 'Get pia-manager 2.0.0');
+  }
+
+  // Delay mods tied to the old pia-manager.
+  for (const p of of('ultlat')) if (p.wantsPia < 3) add('bad', 'Remove', p.file, 'This version of Ultimate Latency only works with pia-manager 1.x, and Smash crashes at boot with 2.0.0. For a delay slider, use Online Deluxe 2.0.0 and ssbusync 2.0.0 together.', LINKS.deluxe, 'Get Online Deluxe 2.0.0');
+  for (const p of of('present')) if (p.sync < 3) add('bad', 'Remove', p.file, 'It answers as an old ssbusync, which crashes Online Deluxe 2.0.0 at boot. It can also crash Smash at random together with imgui-smash.');
+  const deluxe = of('deluxe'), keepsNew = deluxe.some(p => p.wantsPia >= 3);
+  for (const p of deluxe) if (p.wantsPia < 3) add('bad', 'Replace', p.file, 'This is an older Online Deluxe' + (p.version ? ' (' + p.version + ')' : '') + ', made for pia-manager 1.x. Replace it with 2.0.0, and ssbusync with 2.0.0 at the same time.', LINKS.deluxe, 'Get Online Deluxe 2.0.0');
+  const syncs = of('sync');
+  for (const p of syncs) if (p.sync < 3) add(deluxe.length ? 'bad' : 'warn', 'Replace', p.file, deluxe.length ? 'Online Deluxe 2.0.0 needs ssbusync 2.0.0, and Smash crashes at boot with this older one.' : 'This is an older ssbusync. Nothing here needs it, but Online Deluxe 2.0.0 would crash with it.', LINKS.sync, 'Get ssbusync 2.0.0');
+  if (deluxe.length && !syncs.length) add('bad', 'Add', 'libssbusync.nro (2.0.0)', 'Online Deluxe 2.0.0 needs it.', LINKS.sync, 'Get ssbusync 2.0.0');
+  if (deluxe.length && !is('smashline')) add('warn', 'Add', 'libsmashline_plugin.nro', 'Online Deluxe needs Smashline.', LINKS.deluxe, 'Online Deluxe\'s install guide');
+  const sliders = of('slider');
+  if (sliders.length && (deluxe.length || is('ultlat'))) for (const p of sliders) add('warn', 'Remove', p.file, 'Its author warns that two delay mods at once can crash the game.');
+
+  // Helper plugins.
+  if (!is('nro')) add('bad', 'Add', 'libnro_hook.nro', 'The mod needs it.', LINKS.nro, 'Get NRO hook');
+  if (!is('param')) add('bad', 'Add', 'libparam_hook.nro', 'The mod needs it.', LINKS.param, 'Get Param hook');
+
+  // Two files that are the same plugin.
+  for (const k of Object.keys(NAMES)) if (of(k).length > 1) add('bad', 'Keep only one of', of(k).map(p => p.file).join(' and '), 'These are both ' + NAMES[k] + ', and every .nro in the folder gets loaded.');
+  for (const p of r.plugins) if (p.bad) add('warn', 'Check', p.file, 'This file can\'t be read as a plugin. It may be damaged or only partly copied.');
+
+  // Notes.
+  if (r.hurt >= 0 && dubs.length && (r.hurt === 0 || r.kit === 0)) add('warn', 'Add', 'the partner files', 'The Practice Partner needs the files in ultimate/TrainingModpack/partner. They are in the full zip. Online practice works without them.', LINKS.dubs, 'Get the full zip');
+  for (const p of of('utm')) add('note', '', p.file, 'jugeeya\'s Training Modpack can stay. Version 7.1.1 and our 2.0.0 start together in our tests; 7.1.1 has a bug of its own that sometimes crashes Smash at boot.');
+  const other = r.plugins.filter(p => !p.kind && !p.bad);
+  if (other.length) add('note', '', other.map(p => p.file).join(', '), 'This page doesn\'t know ' + (other.length > 1 ? 'these plugins' : 'this plugin') + '. If Smash crashes at boot after the changes above, try without ' + (other.length > 1 ? 'them' : 'it') + '.');
+  if (r.partial) add('note', '', '', 'You chose a folder inside the card, so some checks were skipped. Choose the card itself for a full check.');
+  return out;
+}
+
+function report(r, found) {
+  const line = f => '- ' + (f.act ? f.act + ' ' : '') + f.file + (f.file ? ': ' : '') + f.why;
+  const part = (t, l) => l.length ? [t, ...l, ''] : [];
+  return ['Doubles Training Modpack SD card check', '',
+    ...part('To change:', found.filter(f => f.level !== 'note').map(line)), ...part('Notes:', found.filter(f => f.level === 'note').map(line)),
+    ...part('Plugins:', r.plugins.map(p => '- ' + p.file + ', ' + p.size + ' bytes, ' + (NAMES[p.kind] || 'unknown') + (p.version ? ' ' + p.version : '') + ', sha256 ' + (p.sha || '?')))].join('\n').trim() + '\n';
+}
+</script>
+
+<script id="page">
+'use strict';
+const $ = id => document.getElementById(id);
+const fromHandle = h => h.kind === 'directory'
+  ? { name: h.name, kind: 'dir', children: async () => { const l = []; for await (const c of h.values()) l.push(fromHandle(c)); return l; } }
+  : { name: h.name, kind: 'file', size: async () => (await h.getFile()).size, bytes: async () => new Uint8Array(await (await h.getFile()).arrayBuffer()) };
+// Dropped folders: Firefox and Safari have no folder chooser that reads only what's needed, but they can do this.
+const fromEntry = e => e.isDirectory
+  ? { name: e.name, kind: 'dir', children: async () => { const rd = e.createReader(), l = []; for (;;) { const b = await new Promise((y, n) => rd.readEntries(y, n)); if (!b.length) return l.map(fromEntry); l.push(...b); } } }
+  : { name: e.name, kind: 'file', size: async () => (await new Promise((y, n) => e.file(y, n))).size, bytes: async () => new Uint8Array(await (await new Promise((y, n) => e.file(y, n))).arrayBuffer()) };
+
+const ERRORS = {
+  'no-atmosphere': ['This doesn\'t look like a modded Switch SD card', 'There is no "atmosphere" folder at the top of what you chose. Choose the card itself, not a folder inside it.'],
+  'nested-only': ['The files are one folder too deep', 'The card has an "sd" folder with "atmosphere" inside it. Move everything inside "sd" to the top of the card, then check again.'],
+};
+let last = null, text = '';
+const el = (tag, cls, txt) => { const n = document.createElement(tag); if (cls) n.className = cls; if (txt) n.textContent = txt; return n; };
+
+function verdict(cls, title, body) { $('verdict').className = cls; $('vtitle').textContent = title; $('vtext').textContent = body; $('out').hidden = false; }
+function item(f) {
+  const li = el('li', 'item');
+  if (f.act) li.append(el('span', 'act ' + f.level, f.act), ' ');
+  if (f.file) li.append(f.act ? el('code', '', f.file) : el('strong', '', f.file));
+  const p = el('p', '', f.why);
+  if (f.link) { const a = el('a', '', f.linkText); a.href = f.link; a.target = '_blank'; a.rel = 'noopener'; p.append(' ', a); }
+  li.append(p); return li;
+}
+async function check(node) {
+  last = node; $('pick').disabled = true;
+  for (const b of ['todoBox', 'noteBox', 'foundBox']) $(b).hidden = true;
+  verdict('', 'Checking…', '');
+  try {
+    const r = await scan(node, t => { $('vtext').textContent = t; });
+    if (r.error) { verdict('bad', ...ERRORS[r.error]); text = 'Doubles Training Modpack SD card check\n\n' + ERRORS[r.error].join(': ') + '\n'; return; }
+    const found = judge(r), todo = found.filter(f => f.level !== 'note'), notes = found.filter(f => f.level === 'note'), bad = todo.filter(f => f.level === 'bad').length;
+    text = report(r, found);
+    if (bad) verdict('bad', 'Not ready yet', bad === 1 ? 'One thing needs to change first.' : bad + ' things need to change first.');
+    else if (todo.length) verdict('warn', 'Ready for online practice', 'There is something worth fixing below.');
+    else verdict('good', 'Ready for online practice', 'No known conflicts found. The other player needs the same version of the mod.');
+    $('todo').replaceChildren(...todo.map(item)); $('todoBox').hidden = !todo.length;
+    $('notes').replaceChildren(...notes.map(item)); $('noteBox').hidden = !notes.length;
+    $('found').replaceChildren(...r.plugins.map(p => { const tr = el('tr'), c = el('td'); c.append(el('code', '', p.file));
+      tr.append(c, el('td', '', (NAMES[p.kind] || (p.bad ? 'Unreadable' : 'Unknown')) + (p.version ? ' ' + p.version : '')), el('td', '', Math.round(p.size / 1024) + ' KB')); return tr; }));
+    $('foundBox').hidden = !r.plugins.length;
+  } catch (e) {
+    verdict('bad', 'The card couldn\'t be read', 'Take it out, put it back in and choose it again. (' + e.message + ')'); text = 'Read error: ' + e.message + '\n';
+  } finally { $('pick').disabled = false; $('pick').textContent = 'Choose another card'; }
+}
+
+if (!window.showDirectoryPicker) {
+  $('pick').hidden = true;
+  $('how').textContent = 'Drag your SD card\'s "atmosphere" folder here. For a button and a full check, open this page in Chrome or Edge on a computer.';
+}
+$('pick').onclick = async () => {
+  try { await check(fromHandle(await window.showDirectoryPicker({ id: 'sd', mode: 'read' }))); }
+  catch (e) { if (e.name !== 'AbortError') verdict('bad', 'The card couldn\'t be opened', e.message); }
+};
+$('again').onclick = () => last && check(last);
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; } catch (e) { $('copy').textContent = 'Couldn\'t copy'; }
+  setTimeout(() => { $('copy').textContent = 'Copy report'; }, 1500);
+};
+addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
+addEventListener('dragleave', () => $('drop').classList.remove('over'));
+addEventListener('drop', e => {
+  e.preventDefault(); $('drop').classList.remove('over');
+  const it = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  if (it.length === 1 && it[0].isDirectory) check(fromEntry(it[0]));
+  else verdict('bad', 'Drop one folder', 'Drop the SD card or its "atmosphere" folder, not separate files.');
+});
+</script>
+</body>
+</html>
