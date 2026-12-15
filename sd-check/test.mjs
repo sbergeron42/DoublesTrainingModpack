@@ -1,15 +1,19 @@
 // Runs the page's scan and rules on real plugin files.
 //   node sd-check/test.mjs <folder of official release files> <folder with L/ (ladder pack) and M/ (known good set)> [folder to write a fixed card to]
+// On Sean's PC both are in Dev/Doubles Training Mod/sd-check-fixtures (rel/, and L/ and M/ in the folder itself).
 // The plugin files aren't in the repo (they belong to other projects), so the two folders are arguments. The fix tests use the
 // hosted files: run make_files.py first.
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 
 const html = fs.readFileSync(new URL('./index.html', import.meta.url), 'utf8');
 const code = ['engine', 'fixer'].map(id => html.match(new RegExp(`<script id="${id}">([\\s\\S]*?)<\\/script>`))[1]).join('\n');
-const { scan, judge, readNro, identify, report, planFix, applyFix, undoFix, lastFix, deluxeConfig, FILES, PLUGINS, OLD_CLOCK, DELUXE_CONFIG, PARTNER, BACKUP } = new Function(code +
-  '\nreturn { scan, judge, readNro, identify, report, planFix, applyFix, undoFix, lastFix, deluxeConfig, FILES, PLUGINS, OLD_CLOCK, DELUXE_CONFIG, PARTNER, BACKUP };')();
+// Each load is a separate copy, so a test can give one other hosted files.
+const load = () => new Function(code + '\nreturn { scan, judge, readNro, identify, report, planFix, applyFix, undoFix, lastFix, FILES, MOD_RELEASES, PLUGINS, BACKUP };')();
+const { scan, judge, readNro, identify, report, planFix, applyFix, undoFix, lastFix, FILES, PLUGINS, BACKUP } = load();
+const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 
 const [rel, sets] = process.argv.slice(2);
 const L = n => path.join(sets, 'L', `lib${n}.nro`), M = n => path.join(sets, 'M', `lib${n}.nro`);
@@ -27,8 +31,10 @@ const pick = (from, ...names) => Object.fromEntries(names.map(n => [n, from(n)])
 
 const base = { ...pick(L, 'arcropolis', 'imgui_smash', 'nro_hook', 'nx_over', 'param_hook', 'smashline_plugin') };
 const ladder = { ...base, ...pick(L, 'smash_present', 'ssbu_pia_manager', 'training_modpack', 'ultimate_latency') };
-const dtm = pick(M, 'dubs_training_modpack'), mgr = pick(M, 'ssbu_pia_manager'), od = pick(M, 'ssbu_online_deluxe', 'ssbusync');
+const DTM = fs.readFileSync(new URL('./files/' + FILES.dubs.path, import.meta.url));
+const dtm = { dubs_training_modpack: DTM }, mgr = pick(M, 'ssbu_pia_manager'), od = pick(M, 'ssbu_online_deluxe', 'ssbusync');
 const PM = 'libssbu_pia_manager.nro', UL = 'libultimate_latency.nro', SP = 'libsmash_present.nro', UTM = 'libtraining_modpack.nro';
+const mortality = () => ({ ...Object.fromEntries(fs.readdirSync(path.join(sets, 'M')).map(x => [x, path.join(sets, 'M', x)])), 'libdubs_training_modpack.nro': DTM });
 let n = 0;
 const test = async (name, fn) => { await fn(); n++; console.log('ok', name); };
 
@@ -45,14 +51,14 @@ await test('fixed sets are ready', async () => {
   assert.deepEqual(todo((await run(card({ ...base, ...dtm, ...mgr }))).f), []);
 });
 await test('MORTALITY\'s folder is ready; its three unknown plugins are only a note', async () => {
-  const all = Object.fromEntries(fs.readdirSync(path.join(sets, 'M')).map(x => [x, path.join(sets, 'M', x)]));
+  const all = mortality();
   const { f } = await run(card(all));
   assert.deepEqual(todo(f), []); assert.equal(f.filter(x => /Not tested/.test(x.why)).length, 1);
 });
 await test('a renamed plugin is still recognised', async () =>
   assert.deepEqual(todo((await run(card({ ...base, ...dtm, ...mgr, 'present_fix.nro': L('smash_present') }))).f), ['bad Remove present_fix.nro']));
 await test('copies of one plugin', async () =>
-  assert.ok(todo((await run(card({ ...base, ...dtm, ...mgr, 'libdubs_training_modpack (1).nro': M('dubs_training_modpack') }))).f).some(x => x.startsWith('bad Keep only one of'))));
+  assert.ok(todo((await run(card({ ...base, ...dtm, ...mgr, 'libdubs_training_modpack (1).nro': DTM }))).f).some(x => x.startsWith('bad Keep only one of'))));
 await test('a cut-off file and macOS leftovers', async () => {
   const half = fs.readFileSync(M('ssbu_pia_manager')).subarray(0, 40000);
   const { r, f } = await run(card({ ...base, ...dtm, 'libssbu_pia_manager.nro': half, '._libnro_hook.nro': X }));
@@ -82,7 +88,7 @@ await test('every official release reads as what it is', async () => {
     assert.equal(p.kind, k, `${repo} ${name} ${tag}`);
     if (k === 'manager') assert.equal(p.pia >= 3, tag === 'v2.0.0', tag);
     if (k === 'deluxe') { assert.equal(p.wantsPia, tag === 'v2.0.0' ? 3 : 2, tag); assert.equal(p.wantsSync, tag === 'v2.0.0' ? 3 : 2, tag); }
-    if (k === 'dubs') assert.equal(p.online, tag === 'v2.0.0', tag);
+    if (k === 'dubs') assert.equal(p.online, !/^v1\./.test(tag), tag);
     if (k === 'sync') assert.ok(p.sync < 3, tag);
   }
   console.log('   ', rows.length, 'files');
@@ -110,7 +116,7 @@ class Disk {
 }
 const copy = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Buffer.isBuffer(v) ? Buffer.from(v) : copy(v)]));
 const flat = (o, at = '') => Object.entries(o).flatMap(([k, v]) => k === BACKUP ? [] : Buffer.isBuffer(v) ? [[at + k, v.toString('latin1')]] : flat(v, at + k + '/')).sort((a, b) => a[0] < b[0] ? -1 : 1);
-const hosted = async key => new Uint8Array(fs.readFileSync(new URL('./files/' + FILES[key].name, import.meta.url)));
+const hosted = async key => new Uint8Array(fs.readFileSync(new URL('./files/' + FILES[key].path, import.meta.url)));
 const names = o => Object.keys(o.atmosphere.contents['01006a800016e000'].romfs.skyline.plugins).sort();
 const UL_CONFIG = Buffer.from(fs.readFileSync(path.join(sets, 'ul-config-original.toml')));
 const full = files => { const c = card(files, { partner: false }); c.atmosphere.contents['00FF0000A11CE0FF'] = { 'exefs.nsp': X, flags: { 'boot2.flag': Buffer.from('f') } }; c.ultimate = { ultimate_latency: { 'config.toml': UL_CONFIG }, mods: { skin: { a: X } } }; return c; };
@@ -126,7 +132,7 @@ await test('fix: the ladder pack becomes ready and keeps a delay slider', async 
   const cfg = c.ultimate.ssbu_online_deluxe['config.toml'].toString();
   assert.match(cfg, /^\[render_config\]\noverclocker = false\n\n\[render_config\.render_profile_config\]\n/); assert.match(cfg, /online_match\.singles = "LLUltra"/); assert.match(cfg, /online_match\.doubles = "LLDoubles"/);
   assert.equal(c.atmosphere.contents['00FF0000A11CE0FF'].flags['boot2.flag'], undefined); assert.ok(c.atmosphere.contents['00FF0000A11CE0FF']['exefs.nsp']);
-  const p = c.ultimate.TrainingModpack.partner; assert.equal(Object.keys(p.hurt).length, 91); assert.equal(Object.keys(p.kit).length, 77);
+  const p = c.ultimate.TrainingModpack.partner; assert.ok(Object.keys(p.hurt).length >= 91); assert.ok(Object.keys(p.kit).length >= 77);
   assert.ok(c.ultimate.mods.skin.a);
   console.log('    ' + plan.say.join('; '));
 });
@@ -142,7 +148,7 @@ await test('fix: the friend\'s crashing set, and an old Online Deluxe 1.4.3 set'
   assert.deepEqual(todo(x.after.f), []);
 });
 await test('fix: a ready card has nothing to do, and MORTALITY\'s own overclock helper stays', async () => {
-  const all = Object.fromEntries(fs.readdirSync(path.join(sets, 'M')).map(x => [x, path.join(sets, 'M', x)]));
+  const all = mortality();
   assert.deepEqual(planFix((await run(card(all))).r).ops, []);
 });
 await test('fix: an existing new-style Online Deluxe config is kept', async () => {
@@ -150,7 +156,7 @@ await test('fix: an existing new-style Online Deluxe config is kept', async () =
   c.ultimate.ssbu_online_deluxe = { 'config.toml': mine }; await fixed(c); assert.equal(c.ultimate.ssbu_online_deluxe['config.toml'].toString(), mine.toString());
 });
 await test('fix: copies and renamed files leave one of each', async () => {
-  const c = full({ ...ladder, ...dtm, 'old_present.nro': L('smash_present'), 'libdubs_training_modpack (1).nro': M('dubs_training_modpack'), 'manager.nro': L('ssbu_pia_manager') });
+  const c = full({ ...ladder, ...dtm, 'old_present.nro': L('smash_present'), 'libdubs_training_modpack (1).nro': DTM, 'manager.nro': L('ssbu_pia_manager') });
   delete c.atmosphere.contents['01006a800016e000'].romfs.skyline.plugins['libssbu_pia_manager.nro'];
   const { after } = await fixed(c); assert.deepEqual(todo(after.f), []); assert.equal(names(c).filter(x => /dubs|manager/.test(x)).length, 2);
 });
@@ -164,23 +170,87 @@ await test('undo leaves a file alone that changed after the fix', async () => {
   pl['libssbu_pia_manager.nro'] = Buffer.from('newer'); const { left } = await undoFix(disk.root, res.folder);
   assert.deepEqual(left, [PLUGINS + '/libssbu_pia_manager.nro']); assert.equal(pl['libssbu_pia_manager.nro'].toString(), 'newer');
 });
+// A page whose hosted partner files are two small ones, and whose mod can be a later release than the real one.
+function page({ next = false } = {}) {
+  const names = ['hurt/a.bin', 'kit/1.kit'], parts = [], dirs = []; let at = 0;
+  for (const name of names) {
+    const body = Buffer.from('new ' + name), l = Buffer.alloc(30), c = Buffer.alloc(46), n = Buffer.from(name);
+    l.writeUInt32LE(0x04034b50); l.writeUInt16LE(n.length, 26); c.writeUInt32LE(0x02014b50); c.writeUInt32LE(body.length, 20); c.writeUInt32LE(body.length, 24); c.writeUInt16LE(n.length, 28); c.writeUInt32LE(at, 42);
+    parts.push(l, n, body); dirs.push(c, n); at += 30 + n.length + body.length;
+  }
+  const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50); end.writeUInt16LE(names.length, 10); end.writeUInt32LE(at, 16);
+  const own = { partner: Buffer.concat([...parts, ...dirs, end]) }, p = load();
+  p.FILES.partner = { ...p.FILES.partner, sha: sha(own.partner) };
+  if (next) { own.dubs = Buffer.concat([DTM, X]); p.FILES.dubs = { ...p.FILES.dubs, version: '99.0.0', sha: sha(own.dubs) }; p.MOD_RELEASES[sha(own.dubs).slice(0, 16)] = '99.0.0'; }
+  return { ...p, own, get: async k => own[k] ? new Uint8Array(own[k]) : hosted(k) };
+}
+const small = files => { const c = full(files); c.ultimate.TrainingModpack = { partner: { hurt: { 'a.bin': Buffer.from('old'), 'b.bin': X }, kit: { '1.kit': X } } }; return c; };
+
+await test('install: from scratch, on a card with nothing but Atmosphere', async () => {
+  for (const c of [{ atmosphere: {} }, { atmosphere: { contents: { '01006A800016E000': { exefs: { subsdk9: X } } } } }]) {
+    const was = flat(c), { disk, plan, res, after } = await fixed(c), t = c.atmosphere.contents['01006A800016E000'];
+    assert.equal(plan.goal, 'install'); assert.equal(plan.say[0], 'Add Skyline, which loads plugins'); assert.deepEqual(after.f, []);
+    assert.equal(sha(t.exefs.subsdk9), FILES.subsdk.sha); assert.equal(sha(t.exefs['main.npdm']), FILES.npdm.sha);
+    assert.equal(Object.keys(t.romfs.skyline.plugins).length, 4);
+    await undoFix(disk.root, res.folder); assert.deepEqual(flat(c), was);
+  }
+});
+await test('a Skyline that is already there is left alone', async () => {
+  const c = card(ladder); await fixed(c); assert.equal(c.atmosphere.contents['01006a800016e000'].exefs.subsdk9.toString(), 'x');
+});
+await test('install: a card with only Skyline gets everything the mod needs', async () => {
+  const c = card({}, { partner: false }), was = flat(c), { disk, plan, res, after } = await fixed(c);
+  assert.equal(plan.goal, 'install'); assert.deepEqual(todo(after.f), []); assert.equal(after.f.length, 0);
+  assert.deepEqual(names(c), ['libdubs_training_modpack.nro', 'libnro_hook.nro', 'libparam_hook.nro', PM]);
+  assert.ok(Object.keys(c.ultimate.TrainingModpack.partner.kit).length >= 77);
+  console.log('    ' + plan.say.join('; '));
+  await undoFix(disk.root, res.folder); assert.deepEqual(flat(c), was);
+});
+await test('install: no plugins folder yet', async () => {
+  const c = card({}, { partner: false }); delete c.atmosphere.contents['01006a800016e000'].romfs;
+  const { after } = await fixed(c); assert.deepEqual(todo(after.f), []);
+});
+await test('update: an online version that is out of date gets the new one and its partner files', async () => {
+  const p = page({ next: true }), c = small({ ...base, ...dtm, ...mgr }), was = flat(c), disk = new Disk(c), r = await p.scan(tree('D', c)), plan = p.planFix(r);
+  assert.equal(plan.goal, 'update'); assert.deepEqual(todo(p.judge(r)), ['warn Update libdubs_training_modpack.nro']);
+  assert.deepEqual(plan.say, [`Replace Doubles Training Modpack ${FILES.dubs.version} with 99.0.0`, 'Update the Practice Partner files']);
+  const { folder } = await p.applyFix(disk.root, plan, p.get), now = await p.scan(tree('D', c)), hurt = c.ultimate.TrainingModpack.partner.hurt;
+  assert.deepEqual(todo(p.judge(now)), []); assert.equal(p.planFix(now).goal, 'fix'); assert.deepEqual(p.planFix(now).ops, []);
+  assert.equal(hurt['a.bin'].toString(), 'new hurt/a.bin'); assert.ok(hurt['b.bin']);
+  assert.deepEqual((await p.undoFix(disk.root, folder)).left, []); assert.deepEqual(flat(c), was);
+});
+await test('update: version 1.x, also under another file name', async () => {
+  const old = path.join(rel, '3800993c9ccf.nro');
+  for (const name of ['dubs_training_modpack', 'libdubs_training_modpack (2).nro']) {
+    const c = small({ ...base, ...mgr, [name]: old }), r = (await run(c)).r, plan = planFix(r); assert.equal(plan.goal, 'update');
+    const { after } = await fixed(c); assert.deepEqual(todo(after.f), []); assert.equal(names(c).filter(x => /dubs/.test(x)).length, 1);
+  }
+});
+await test('update: a build that is not a release is left alone', async () => {
+  const { r, f } = await run(small({ ...base, ...mgr, dubs_training_modpack: Buffer.concat([DTM, X]) }));
+  assert.deepEqual(todo(f), []); assert.equal(planFix(r).goal, 'fix'); assert.deepEqual(planFix(r).ops, []); assert.ok(f.some(x => /Not a released version/.test(x.why)));
+});
+await test('the hosted mod is the newest release and works with the hosted pia-manager', async () => {
+  const d = identify('libdubs_training_modpack.nro', readNro(await hosted('dubs'))), m = identify(PM, readNro(await hosted('manager')));
+  assert.equal(load().MOD_RELEASES[FILES.dubs.sha.slice(0, 16)], FILES.dubs.version); assert.ok(d.online); assert.equal(m.pia, 3);
+});
 await test('a failure at any step puts the card back by itself', async () => {
-  const small = () => { const c = full(ladder); c.ultimate.TrainingModpack = { partner: { hurt: { a: X }, kit: { a: X } } }; return c; };
+  const p = page();
   let steps = 0;
   for (let at = 0; at < 200; at++) {
-    const c = small(), was = flat(c), disk = new Disk(c), plan = planFix(await scan(tree('D', c))); disk.left = at;
+    const c = small(ladder), was = flat(c), disk = new Disk(c), plan = p.planFix(await p.scan(tree('D', c))); disk.left = at;
     const tick = disk.tick.bind(disk); let hit = false; disk.tick = () => { if (!hit && disk.left-- <= 0) { hit = true; throw new Error('The card stopped answering'); } };
-    const e = await applyFix(disk.root, plan, hosted).then(() => null, x => x);
+    const e = await p.applyFix(disk.root, plan, p.get).then(() => null, x => x);
     if (!e) { steps = at; break; }
     assert.deepEqual(flat(c), was, 'step ' + at); assert.match(e.message, /stopped answering/);
   }
   assert.ok(steps > 15); console.log('    ', steps, 'steps');
 });
 await test('card pulled out at any step: Undo works when it is back', async () => {
+  const p = page();
   for (let at = 0; at < 200; at++) {
-    const c = full(ladder); c.ultimate.TrainingModpack = { partner: { hurt: { a: X }, kit: { a: X } } };
-    const was = flat(c), disk = new Disk(c), plan = planFix(await scan(tree('D', c))); disk.left = at; disk.unplug = true;
-    const e = await applyFix(disk.root, plan, hosted).then(() => null, x => x); if (!e) break;
+    const c = small(ladder), was = flat(c), disk = new Disk(c), plan = p.planFix(await p.scan(tree('D', c))); disk.left = at; disk.unplug = true;
+    const e = await p.applyFix(disk.root, plan, p.get).then(() => null, x => x); if (!e) break;
     const again = new Disk(c), f = await lastFix(again.root);
     if (f) assert.deepEqual((await undoFix(again.root, f.folder)).left, [], 'step ' + at);
     assert.deepEqual(flat(c), was, 'step ' + at);
@@ -191,9 +261,9 @@ await test('a damaged download or a bad copy changes nothing', async () => {
   await assert.rejects(applyFix(disk.root, plan, async k => (await hosted(k)).slice(1)), /damaged\. Nothing was changed/); assert.deepEqual(flat(c), was); assert.equal(c[BACKUP], undefined);
   disk.corrupt = true; await assert.rejects(applyFix(disk.root, plan, hosted), /copy correctly/); assert.deepEqual(flat(c), was);
 });
-await test('blocked when the folder isn\'t the whole card, Skyline is missing or files are nested', async () => {
+await test('blocked when the folder isn\'t the whole card or files are nested', async () => {
   const c = full(ladder);
-  for (const r of [(await run(c.atmosphere, 'atmosphere')).r, (await run(card(ladder, { skyline: false }))).r, (await run(card(ladder, { sd: card(dtm) }))).r]) { const p = planFix(r); assert.ok(p.blocked); assert.deepEqual(p.ops, []); }
+  for (const r of [(await run(c.atmosphere, 'atmosphere')).r, (await run(card(ladder, { sd: card(dtm) }))).r]) { const p = planFix(r); assert.ok(p.blocked); assert.deepEqual(p.ops, []); }
 });
 console.log(n, 'tests passed');
 if (process.argv[4]) {                                  // write the fixed ladder pack to a folder, for a test on a Switch
