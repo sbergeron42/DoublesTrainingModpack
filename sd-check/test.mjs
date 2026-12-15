@@ -1,13 +1,15 @@
 // Runs the page's scan and rules on real plugin files.
-//   node sd-check/test.mjs <folder of official release files> <folder with L/ (ladder pack) and M/ (known good set)>
-// The plugin files aren't in the repo (they belong to other projects), so the two folders are arguments.
+//   node sd-check/test.mjs <folder of official release files> <folder with L/ (ladder pack) and M/ (known good set)> [folder to write a fixed card to]
+// The plugin files aren't in the repo (they belong to other projects), so the two folders are arguments. The fix tests use the
+// hosted files: run make_files.py first.
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 
 const html = fs.readFileSync(new URL('./index.html', import.meta.url), 'utf8');
-const code = html.match(/<script id="engine">([\s\S]*?)<\/script>/)[1];
-const { scan, judge, readNro, identify, report } = new Function(code + '\nreturn { scan, judge, readNro, identify, report };')();
+const code = ['engine', 'fixer'].map(id => html.match(new RegExp(`<script id="${id}">([\\s\\S]*?)<\\/script>`))[1]).join('\n');
+const { scan, judge, readNro, identify, report, planFix, applyFix, undoFix, lastFix, deluxeConfig, FILES, PLUGINS, OLD_CLOCK, DELUXE_CONFIG, PARTNER, BACKUP } = new Function(code +
+  '\nreturn { scan, judge, readNro, identify, report, planFix, applyFix, undoFix, lastFix, deluxeConfig, FILES, PLUGINS, OLD_CLOCK, DELUXE_CONFIG, PARTNER, BACKUP };')();
 
 const [rel, sets] = process.argv.slice(2);
 const L = n => path.join(sets, 'L', `lib${n}.nro`), M = n => path.join(sets, 'M', `lib${n}.nro`);
@@ -86,4 +88,116 @@ await test('every official release reads as what it is', async () => {
   console.log('   ', rows.length, 'files');
 });
 await test('report text', async () => { const { r, f } = await run(card({ ...ladder, ...dtm })); const t = report(r, f); assert.match(t, /Remove libsmash_present\.nro/); assert.match(t, /pia-manager 1\.x/); });
+
+// ---- The fix. A card in memory with the browser's file API, which can fail at the nth write or removal.
+class Disk {
+  constructor(o) { this.o = o; this.left = Infinity; this.dead = false; }
+  tick() { if (this.dead || this.left-- <= 0) { if (this.unplug) this.dead = true; throw new Error('The card stopped answering'); } }
+  dir(name, o) {
+    const disk = this;
+    return { kind: 'directory', name,
+      async *values() { if (disk.dead) throw new Error('The card stopped answering'); for (const [k, v] of Object.entries(o)) yield Buffer.isBuffer(v) ? disk.file(k, o) : disk.dir(k, v); },
+      async getDirectoryHandle(k, { create } = {}) { if (!o[k]) { assert.ok(create); o[k] = {}; } return disk.dir(k, o[k]); },
+      async getFileHandle(k, { create } = {}) { if (!o[k]) { assert.ok(create); o[k] = Buffer.alloc(0); } return disk.file(k, o); },
+      async removeEntry(k) { disk.tick(); assert.ok(Buffer.isBuffer(o[k])); delete o[k]; } };
+  }
+  file(k, o) {
+    const disk = this;
+    return { kind: 'file', name: k, async getFile() { if (disk.dead) throw new Error('The card stopped answering'); const b = o[k]; return { size: b.length, async arrayBuffer() { return new Uint8Array(b).buffer; } }; },
+      async createWritable() { let b; return { async write(x) { b = Buffer.from(x); }, async close() { disk.tick(); o[k] = disk.corrupt ? b.subarray(1) : b; }, async abort() {} }; } };
+  }
+  get root() { return this.dir('D', this.o); }
+}
+const copy = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Buffer.isBuffer(v) ? Buffer.from(v) : copy(v)]));
+const flat = (o, at = '') => Object.entries(o).flatMap(([k, v]) => k === BACKUP ? [] : Buffer.isBuffer(v) ? [[at + k, v.toString('latin1')]] : flat(v, at + k + '/')).sort((a, b) => a[0] < b[0] ? -1 : 1);
+const hosted = async key => new Uint8Array(fs.readFileSync(new URL('./files/' + FILES[key].name, import.meta.url)));
+const names = o => Object.keys(o.atmosphere.contents['01006a800016e000'].romfs.skyline.plugins).sort();
+const UL_CONFIG = Buffer.from(fs.readFileSync(path.join(sets, 'ul-config-original.toml')));
+const full = files => { const c = card(files, { partner: false }); c.atmosphere.contents['00FF0000A11CE0FF'] = { 'exefs.nsp': X, flags: { 'boot2.flag': Buffer.from('f') } }; c.ultimate = { ultimate_latency: { 'config.toml': UL_CONFIG }, mods: { skin: { a: X } } }; return c; };
+async function fixed(c, opt) {
+  const disk = new Disk(c), r = await scan(tree('D', c)), plan = planFix(r, opt), res = await applyFix(disk.root, plan, hosted);
+  return { disk, plan, res, after: await run(c) };
+}
+
+await test('fix: the ladder pack becomes ready and keeps a delay slider', async () => {
+  const c = full(ladder), { plan, after } = await fixed(c);
+  assert.deepEqual(todo(after.f), []); assert.equal(plan.offersDelay, true);
+  assert.deepEqual(names(c), ['arcropolis', 'dubs_training_modpack', 'imgui_smash', 'nro_hook', 'param_hook', 'smashline_plugin', 'ssbu_online_deluxe', 'ssbu_pia_manager', 'ssbusync', 'training_modpack'].map(x => `lib${x}.nro`));
+  const cfg = c.ultimate.ssbu_online_deluxe['config.toml'].toString();
+  assert.match(cfg, /^\[render_config\]\noverclocker = false\n\n\[render_config\.render_profile_config\]\n/); assert.match(cfg, /online_match\.singles = "LLUltra"/); assert.match(cfg, /online_match\.doubles = "LLDoubles"/);
+  assert.equal(c.atmosphere.contents['00FF0000A11CE0FF'].flags['boot2.flag'], undefined); assert.ok(c.atmosphere.contents['00FF0000A11CE0FF']['exefs.nsp']);
+  const p = c.ultimate.TrainingModpack.partner; assert.equal(Object.keys(p.hurt).length, 91); assert.equal(Object.keys(p.kit).length, 77);
+  assert.ok(c.ultimate.mods.skin.a);
+  console.log('    ' + plan.say.join('; '));
+});
+await test('fix: without the delay slider', async () => {
+  const c = full(ladder), { after } = await fixed(c, { delay: false });
+  assert.deepEqual(todo(after.f), []); assert.ok(!names(c).some(x => /deluxe|ssbusync/.test(x))); assert.equal(c.ultimate.ssbu_online_deluxe, undefined);
+});
+await test('fix: the friend\'s crashing set, and an old Online Deluxe 1.4.3 set', async () => {
+  let c = full({ ...base, ...dtm, ...mgr, ...od, ...pick(L, 'smash_present', 'ultimate_latency') }), x = await fixed(c);
+  assert.deepEqual(todo(x.after.f), []); assert.equal(x.plan.offersDelay, false); assert.match(c.ultimate.ssbu_online_deluxe['config.toml'].toString(), /LLUltra/);
+  const old = h => path.join(rel, h + '.nro');
+  c = full({ ...base, ...pick(L, 'ssbu_pia_manager'), ssbu_online_deluxe: old('a1a652ff751d'), ssbusync: old('0cb264000c6f') }); x = await fixed(c);
+  assert.deepEqual(todo(x.after.f), []);
+});
+await test('fix: a ready card has nothing to do, and MORTALITY\'s own overclock helper stays', async () => {
+  const all = Object.fromEntries(fs.readdirSync(path.join(sets, 'M')).map(x => [x, path.join(sets, 'M', x)]));
+  assert.deepEqual(planFix((await run(card(all))).r).ops, []);
+});
+await test('fix: an existing new-style Online Deluxe config is kept', async () => {
+  const c = full({ ...base, ...dtm, ...mgr, ...od, ...pick(L, 'ultimate_latency') }), mine = Buffer.from('[render_config]\noverclocker = true\n');
+  c.ultimate.ssbu_online_deluxe = { 'config.toml': mine }; await fixed(c); assert.equal(c.ultimate.ssbu_online_deluxe['config.toml'].toString(), mine.toString());
+});
+await test('fix: copies and renamed files leave one of each', async () => {
+  const c = full({ ...ladder, ...dtm, 'old_present.nro': L('smash_present'), 'libdubs_training_modpack (1).nro': M('dubs_training_modpack'), 'manager.nro': L('ssbu_pia_manager') });
+  delete c.atmosphere.contents['01006a800016e000'].romfs.skyline.plugins['libssbu_pia_manager.nro'];
+  const { after } = await fixed(c); assert.deepEqual(todo(after.f), []); assert.equal(names(c).filter(x => /dubs|manager/.test(x)).length, 2);
+});
+await test('undo puts every file back', async () => {
+  const c = full(ladder), was = flat(c), { disk, res } = await fixed(c); assert.notDeepEqual(flat(c), was);
+  const f = await lastFix(disk.root); assert.equal(f.folder, res.folder);
+  assert.deepEqual((await undoFix(disk.root, f.folder)).left, []); assert.deepEqual(flat(c), was); assert.equal(await lastFix(disk.root), null);
+});
+await test('undo leaves a file alone that changed after the fix', async () => {
+  const c = full(ladder), { disk, res } = await fixed(c), pl = c.atmosphere.contents['01006a800016e000'].romfs.skyline.plugins;
+  pl['libssbu_pia_manager.nro'] = Buffer.from('newer'); const { left } = await undoFix(disk.root, res.folder);
+  assert.deepEqual(left, [PLUGINS + '/libssbu_pia_manager.nro']); assert.equal(pl['libssbu_pia_manager.nro'].toString(), 'newer');
+});
+await test('a failure at any step puts the card back by itself', async () => {
+  const small = () => { const c = full(ladder); c.ultimate.TrainingModpack = { partner: { hurt: { a: X }, kit: { a: X } } }; return c; };
+  let steps = 0;
+  for (let at = 0; at < 200; at++) {
+    const c = small(), was = flat(c), disk = new Disk(c), plan = planFix(await scan(tree('D', c))); disk.left = at;
+    const tick = disk.tick.bind(disk); let hit = false; disk.tick = () => { if (!hit && disk.left-- <= 0) { hit = true; throw new Error('The card stopped answering'); } };
+    const e = await applyFix(disk.root, plan, hosted).then(() => null, x => x);
+    if (!e) { steps = at; break; }
+    assert.deepEqual(flat(c), was, 'step ' + at); assert.match(e.message, /stopped answering/);
+  }
+  assert.ok(steps > 15); console.log('    ', steps, 'steps');
+});
+await test('card pulled out at any step: Undo works when it is back', async () => {
+  for (let at = 0; at < 200; at++) {
+    const c = full(ladder); c.ultimate.TrainingModpack = { partner: { hurt: { a: X }, kit: { a: X } } };
+    const was = flat(c), disk = new Disk(c), plan = planFix(await scan(tree('D', c))); disk.left = at; disk.unplug = true;
+    const e = await applyFix(disk.root, plan, hosted).then(() => null, x => x); if (!e) break;
+    const again = new Disk(c), f = await lastFix(again.root);
+    if (f) assert.deepEqual((await undoFix(again.root, f.folder)).left, [], 'step ' + at);
+    assert.deepEqual(flat(c), was, 'step ' + at);
+  }
+});
+await test('a damaged download or a bad copy changes nothing', async () => {
+  let c = full(ladder), was = flat(c), disk = new Disk(c), plan = planFix(await scan(tree('D', c)));
+  await assert.rejects(applyFix(disk.root, plan, async k => (await hosted(k)).slice(1)), /damaged\. Nothing was changed/); assert.deepEqual(flat(c), was); assert.equal(c[BACKUP], undefined);
+  disk.corrupt = true; await assert.rejects(applyFix(disk.root, plan, hosted), /copy correctly/); assert.deepEqual(flat(c), was);
+});
+await test('blocked when the folder isn\'t the whole card, Skyline is missing or files are nested', async () => {
+  const c = full(ladder);
+  for (const r of [(await run(c.atmosphere, 'atmosphere')).r, (await run(card(ladder, { skyline: false }))).r, (await run(card(ladder, { sd: card(dtm) }))).r]) { const p = planFix(r); assert.ok(p.blocked); assert.deepEqual(p.ops, []); }
+});
 console.log(n, 'tests passed');
+if (process.argv[4]) {                                  // write the fixed ladder pack to a folder, for a test on a Switch
+  const c = full(ladder); await fixed(c);
+  const save = (o, d) => { for (const [k, v] of Object.entries(o)) { const p = path.join(d, k); if (Buffer.isBuffer(v)) fs.writeFileSync(p, v); else { fs.mkdirSync(p, { recursive: true }); save(v, p); } } };
+  fs.mkdirSync(process.argv[4], { recursive: true }); save(c, process.argv[4]); console.log('wrote', process.argv[4]);
+}

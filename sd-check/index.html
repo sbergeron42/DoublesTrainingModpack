@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>SD card check for the Doubles Training Modpack</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>SD card setup for the Doubles Training Modpack</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -43,14 +43,20 @@ table { width: 100%; border-collapse: collapse; background: var(--card); font-si
 th, td { text-align: left; padding: .5rem .7rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 .scroll { overflow-x: auto; }
 .row { display: flex; gap: .6rem; flex-wrap: wrap; margin-top: 1.25rem; }
+ul.plan { list-style: disc; padding-left: 1.3rem; margin-bottom: 1rem; }
+#fixBox { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 0 1.1rem 1.1rem; margin-top: 1.25rem; }
+#fixBox h2 { margin-top: 1rem; }
+#delayNote { margin: .3rem 0 0 1.6rem; font-size: .95rem; }
+.foot { margin-top: 2.5rem; font-size: .9rem; }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
   <h1>Is your SD card ready for online doubles practice?</h1>
-  <p class="soft">Choose your Switch's SD card and this page lists which Smash plugins to replace, remove or add for the
-    Doubles Training Modpack. It only reads the card. It can't change it, and nothing is sent anywhere.</p>
+  <p class="soft">Choose your Switch's SD card and this page checks its Smash plugins for the Doubles Training Modpack, then
+    offers to fix what's wrong. It changes nothing until you click Fix, it backs up every file it changes, and nothing from
+    your card is sent anywhere.</p>
 
   <div id="drop">
     <button class="go" id="pick">Choose SD card</button>
@@ -59,13 +65,29 @@ th, td { text-align: left; padding: .5rem .7rem; border-bottom: 1px solid var(--
 
   <section id="out" aria-live="polite" hidden>
     <div id="verdict"><strong id="vtitle"></strong><span id="vtext"></span></div>
-    <div id="todoBox"><h2>What to change</h2><ol id="todo"></ol>
-      <p class="soft">Copy your plugins folder to your computer first, so you can put it back. "Remove" means moving the file out of the plugins folder.</p></div>
+    <div id="fixBox"><h2>Fix it for me</h2>
+      <ul id="plan" class="plan"></ul>
+      <label id="delayRow"><input type="checkbox" id="delay" checked> Keep a delay slider by installing Online Deluxe 2.0.0</label>
+      <p class="soft" id="delayNote">Your current delay mod can't run with online practice. Online Deluxe has the same kind of slider: on the character
+        select, D-pad left and right. The old overclock is turned off, so if LLUltra stutters, switch to LessLag with D-pad up and down.</p>
+      <p id="blocked"></p>
+      <div class="row"><button class="go" id="fix">Fix my card</button></div></div>
+    <div id="undoBox"><h2>Undo</h2><p id="undoText"></p><button id="undo">Undo the last fix</button></div>
+    <div id="todoBox"><h2>What's wrong</h2><ol id="todo"></ol>
+      <p class="soft">To do this by hand, copy your plugins folder to your computer first. "Remove" means moving the file out of the plugins folder.</p></div>
     <div id="noteBox"><h2>Good to know</h2><ul id="notes"></ul></div>
     <div id="foundBox"><h2>Plugins on this card</h2>
       <div class="scroll"><table><thead><tr><th>File</th><th>What it is</th><th>Size</th></tr></thead><tbody id="found"></tbody></table></div></div>
     <div class="row"><button id="copy">Copy report</button><button id="again">Check again</button></div>
   </section>
+  <p class="soft foot">Installs unmodified files from
+    <a href="https://github.com/project-ultelier/ssbu-pia-interface">pia-manager</a>,
+    <a href="https://github.com/saad-script/ssbu-online-deluxe/tree/v2.0.0">Online Deluxe</a> (<a href="files/ONLINE-DELUXE-LICENSE.txt">AGPL-3.0</a>),
+    <a href="https://github.com/project-ultelier/smash-ultelier">ssbusync</a>,
+    <a href="https://github.com/ultimate-research/nro-hook-plugin">NRO hook</a>,
+    <a href="https://github.com/ultimate-research/params-hook-plugin">Param hook</a>,
+    <a href="https://github.com/HDR-Development/smashline">Smashline</a> and
+    <a href="https://github.com/Coolsonickirby/imgui-smash">imgui-smash</a>, with thanks to their authors.</p>
 </main>
 
 <script id="engine">
@@ -74,6 +96,9 @@ th, td { text-align: left; padding: .5rem .7rem; border-bottom: 1px solid var(--
 // A folder is {name, kind:'dir', children():Promise<node[]>}, a file {name, kind:'file', size():Promise<n>, bytes():Promise<Uint8Array>}.
 const TITLE = '01006A800016E000';
 const PLUGINS = 'atmosphere/contents/' + TITLE + '/romfs/skyline/plugins';
+const OLD_CLOCK = 'atmosphere/contents/00FF0000A11CE0FF/flags/boot2.flag';   // starts the old delay mods' overclock service
+const ULTLAT_CONFIG = 'ultimate/ultimate_latency/config.toml', DELUXE_CONFIG = 'ultimate/ssbu_online_deluxe/config.toml';
+const PARTNER = 'ultimate/TrainingModpack/partner', BACKUP = 'DoublesModBackup';
 const LINKS = {
   dubs: 'https://github.com/sbergeron42/DoublesTrainingModpack/releases/latest',
   manager: 'https://github.com/project-ultelier/ssbu-pia-interface/releases/tag/v2.0.0',
@@ -93,6 +118,19 @@ const VERSIONS = {
   '71d06c8d92cec6f9': '2.0.0', '0cb264000c6f8727': 'from Online Deluxe 1.4.3', '973ecbc86a1d4ea7': 'from Online Deluxe 1.4.2',
   'ca7aec03aee49fea': '0.4.0', '3ed7a2945084176c': '13.0.5', '9661635ce4c83ba2': '13.0.4', 'fded9797b31ebccc': '13.0.3',
   '350bced701690c9f': '4.1.4', '5f0f0735fd236bcf': '4.1.3', '07a39a9bc6a9633b': '4.1.2',
+};
+
+// Filled in by make_files.py: what the Fix button installs, with its sha256 and source.
+const FILES = {
+  dubs: {"name": "libdubs_training_modpack.nro", "version": "2.0.0", "size": 5959680, "sha": "2ce75baf071ff74c202a92aee1c39e514659f4c26f0487435cad87c88eaeff83", "source": "https://github.com/sbergeron42/DoublesTrainingModpack/tree/v2.0.0"},
+  manager: {"name": "libssbu_pia_manager.nro", "version": "2.0.0", "size": 106496, "sha": "51a98fdbc1a82a199858131298630f468a7d4addab4fa51537cee353553b5d34", "source": "https://github.com/project-ultelier/ssbu-pia-interface/tree/v2.0.0"},
+  deluxe: {"name": "libssbu_online_deluxe.nro", "version": "2.0.0", "size": 1507328, "sha": "2f6775e138c8cbf33cd41c14a68b1705d4e47417d97662772487e39584aedc43", "source": "https://github.com/saad-script/ssbu-online-deluxe/tree/v2.0.0"},
+  sync: {"name": "libssbusync.nro", "version": "2.0.0", "size": 282624, "sha": "71d06c8d92cec6f9bcccfd3361ffee6e9467c07ce36cb2f86799de6f04d6cd0b", "source": "https://github.com/project-ultelier/smash-ultelier/tree/v2.0.0"},
+  nro: {"name": "libnro_hook.nro", "version": "0.4.0", "size": 53248, "sha": "ca7aec03aee49fea539dcb92569fea5bc5389f77377ba2a30e4d0b7ebd0255e6", "source": "https://github.com/ultimate-research/nro-hook-plugin/tree/v0.4.0"},
+  param: {"name": "libparam_hook.nro", "version": "13.0.5", "size": 53248, "sha": "3ed7a2945084176cbb7742d99878f1e8d3a0992feb0fef74be2cfbc68ac8fb88", "source": "https://github.com/ultimate-research/params-hook-plugin/tree/v13.0.5"},
+  smashline: {"name": "libsmashline_plugin.nro", "version": "1.6.7", "size": 303104, "sha": "d472c596ea7aec692c9daaf22ed995856c8992f1c7f762b04789e5c25b4772be", "source": "https://github.com/HDR-Development/smashline/tree/v1.6.7"},
+  imgui: {"name": "libimgui_smash.nro", "version": "1.0.0", "size": 1261568, "sha": "61e19e1b593826b1216228c6536cf2603b512154a8fecc548203e245bb86ed3e", "source": "https://github.com/Coolsonickirby/imgui-smash/tree/v1.0.0"},
+  partner: {"name": "doubles_partner_kits.zip", "version": "2.0.0", "size": 12374780, "sha": "e8b41280909b0f6048064268b41a961533b58142a85c22709bc34766c8cc0fec", "source": "https://github.com/sbergeron42/DoublesTrainingModpack/tree/v2.0.0"},
 };
 
 /** The functions a plugin offers and asks for, and the text in it. Null when the file isn't a readable plugin. */
@@ -132,7 +170,7 @@ function readNro(b) {
 const NAMES = {
   dubs: 'Doubles Training Modpack', utm: 'Ultimate Training Modpack (jugeeya)', manager: 'pia-manager', sync: 'ssbusync',
   present: 'smash_present', ultlat: 'Ultimate Latency', deluxe: 'Online Deluxe', slider: 'Latency Slider DE', nro: 'NRO hook',
-  param: 'Param hook', arcropolis: 'ARCropolis', smashline: 'Smashline', imgui: 'imgui-smash', nxover: 'nx-over (overclock helper)',
+  param: 'Param hook', arcropolis: 'ARCropolis', smashline: 'Smashline', imgui: 'imgui-smash', nxover: 'nx-over (overclock helper)', ocbridge: 'ssbu_oc_bridge (Horizon-OC)',
 };
 
 /** What a plugin is, from its contents; the file name only decides where contents can't. */
@@ -158,6 +196,7 @@ function identify(name, nro) {
     else if (low.includes('smashline')) p.kind = 'smashline';
     else if (low.includes('imgui_smash')) p.kind = 'imgui';
     else if (low.includes('nx_over')) p.kind = 'nxover';
+    else if (low.includes('oc_bridge')) p.kind = 'ocbridge';
   }
   if (p.kind === 'dubs') p.online = nro.has('dubs-training-modpack') && nro.has('ssbu_pia_manager_claim_channel');
   return p;
@@ -165,11 +204,12 @@ function identify(name, nro) {
 
 const child = async (dir, name) => dir && dir.kind === 'dir' ? (await dir.children()).find(n => n.name.toLowerCase() === name.toLowerCase()) : undefined;
 async function walk(dir, path) { for (const part of path.split('/')) { dir = await child(dir, part); if (!dir) return undefined; } return dir; }
+const sha256 = async b => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map(x => x.toString(16).padStart(2, '0')).join('');
 const visible = n => !n.name.startsWith('.');                        // "._lib….nro": macOS leftovers
 
 /** Reads the chosen folder. onStep(text) reports progress. */
 async function scan(picked, onStep = () => {}) {
-  const r = { error: '', partial: false, nested: false, skyline: null, hurt: -1, kit: -1, plugins: [], folder: PLUGINS };
+  const r = { error: '', partial: false, nested: false, skyline: null, hurt: -1, kit: -1, oldClock: false, config: {}, plugins: [], folder: PLUGINS };
   onStep('Looking for the Smash plugins…');
   let root = picked, dir;
   if (await child(picked, 'atmosphere')) dir = await walk(picked, PLUGINS);
@@ -181,6 +221,11 @@ async function scan(picked, onStep = () => {}) {
   if (smash !== null) r.skyline = !!(smash && await walk(smash, 'exefs/subsdk9') && await walk(smash, 'exefs/main.npdm'));
   if (root) {
     r.nested = !!await walk(root, 'sd/atmosphere');
+    r.oldClock = !!await walk(root, OLD_CLOCK);
+    for (const [k, path] of [['ultlat', ULTLAT_CONFIG], ['deluxe', DELUXE_CONFIG]]) {
+      const f = await walk(root, path);
+      if (f && f.kind === 'file') r.config[k] = new TextDecoder().decode(await f.bytes());
+    }
     for (const k of ['hurt', 'kit']) {
       const d = await walk(root, 'ultimate/TrainingModpack/partner/' + k);
       r[k] = d ? (await d.children()).filter(n => n.kind === 'file' && visible(n)).length : 0;
@@ -193,7 +238,7 @@ async function scan(picked, onStep = () => {}) {
     const size = await f.size();
     if (size > 64 * 1024 * 1024) { r.plugins.push({ file: f.name, size, kind: '', version: '', bad: true }); continue; }
     const bytes = await f.bytes(), nro = readNro(bytes), p = identify(f.name, nro);
-    const sum = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(x => x.toString(16).padStart(2, '0')).join('');
+    const sum = await sha256(bytes);
     let version = VERSIONS[sum.slice(0, 16)] || '';
     if (!version && p.kind === 'manager') version = p.pia >= 4 ? 'newer than 2.0.0' : p.pia === 3 ? '2.x' : '1.x';
     if (!version && p.kind === 'sync') version = p.sync >= 3 ? '2.x' : '1.x';
@@ -225,12 +270,13 @@ function judge(r) {
   // Delay mods tied to the old pia-manager.
   for (const p of of('ultlat')) if (p.wantsPia < 3) add('bad', 'Remove', p.file, 'This version of Ultimate Latency only works with pia-manager 1.x, and Smash crashes at boot with 2.0.0. For a delay slider, use Online Deluxe 2.0.0 and ssbusync 2.0.0 together.', LINKS.deluxe, 'Get Online Deluxe 2.0.0');
   for (const p of of('present')) if (p.sync < 3) add('bad', 'Remove', p.file, 'It answers as an old ssbusync, which crashes Online Deluxe 2.0.0 at boot. It can also crash Smash at random together with imgui-smash.');
-  const deluxe = of('deluxe'), keepsNew = deluxe.some(p => p.wantsPia >= 3);
+  const deluxe = of('deluxe');
   for (const p of deluxe) if (p.wantsPia < 3) add('bad', 'Replace', p.file, 'This is an older Online Deluxe' + (p.version ? ' (' + p.version + ')' : '') + ', made for pia-manager 1.x. Replace it with 2.0.0, and ssbusync with 2.0.0 at the same time.', LINKS.deluxe, 'Get Online Deluxe 2.0.0');
   const syncs = of('sync');
   for (const p of syncs) if (p.sync < 3) add(deluxe.length ? 'bad' : 'warn', 'Replace', p.file, deluxe.length ? 'Online Deluxe 2.0.0 needs ssbusync 2.0.0, and Smash crashes at boot with this older one.' : 'This is an older ssbusync. Nothing here needs it, but Online Deluxe 2.0.0 would crash with it.', LINKS.sync, 'Get ssbusync 2.0.0');
   if (deluxe.length && !syncs.length) add('bad', 'Add', 'libssbusync.nro (2.0.0)', 'Online Deluxe 2.0.0 needs it.', LINKS.sync, 'Get ssbusync 2.0.0');
   if (deluxe.length && !is('smashline')) add('warn', 'Add', 'libsmashline_plugin.nro', 'Online Deluxe needs Smashline.', LINKS.deluxe, 'Online Deluxe\'s install guide');
+  if (deluxe.length && !is('imgui')) add('warn', 'Add', 'libimgui_smash.nro', 'Online Deluxe draws its window with it.', LINKS.deluxe, 'Online Deluxe\'s install guide');
   const sliders = of('slider');
   if (sliders.length && (deluxe.length || is('ultlat'))) for (const p of sliders) add('warn', 'Remove', p.file, 'Its author warns that two delay mods at once can crash the game.');
 
@@ -261,6 +307,199 @@ function report(r, found) {
 }
 </script>
 
+<script id="fixer">
+'use strict';
+// Changes a card. Nothing is deleted: a file is copied to DoublesModBackup/<time>/ and read back before it is replaced or moved out.
+// test.mjs runs this block too, on a fake card that can fail on purpose.
+
+/** Render profile choices from an older config, for Online Deluxe 2.0.0, which ignores the old layout. */
+function deluxeConfig(old, clock) {
+  const keep = {}; let section = '';
+  for (const raw of (old || '').split(/\r?\n/)) {
+    const line = raw.trim(), head = line.match(/^\[([\w.]+)\]/), kv = line.match(/^([\w.]+)\s*=\s*"([^"]*)"/);
+    if (head) section = head[1];
+    else if (kv && section.endsWith('render_profile_config') && /^(menu|(offline|online)_match\.(singles|doubles))$/.test(kv[1])) {
+      const name = kv[2].replace(/\++$/, '');
+      if (/^(Vanilla|LessLag|LLUltra|LessLagUltra|LLDoubles|LessLagDoubles)$/.test(name)) keep[kv[1]] = name;
+    }
+  }
+  const lines = ['[render_config]', 'overclocker = ' + (clock ? 'true' : 'false')], names = Object.keys(keep);
+  if (names.length) lines.push('', '[render_config.render_profile_config]', ...names.map(k => k + ' = "' + keep[k] + '"'));
+  return lines.join('\n') + '\n';
+}
+
+/** What the Fix button would do: {blocked, offersDelay, ops:[{do:'put'|'text'|'out'|'partner', path, key, content}], say:[text]}. */
+function planFix(r, { delay = true } = {}) {
+  const plan = { blocked: '', offersDelay: false, ops: [], say: [] };
+  if (r.error || r.partial) plan.blocked = 'Choose the SD card itself, not a folder inside it, to fix it from here.';
+  else if (r.nested) plan.blocked = 'Move the "sd" folder\'s contents to the top of the card first, then check again.';
+  else if (!r.skyline) plan.blocked = 'Install Skyline first, then check again.';
+  if (plan.blocked) return plan;
+  const of = k => r.plugins.filter(p => p.kind === k), gone = new Set(), put = new Set();
+  const out = (p, why) => { if (!gone.has(p.file)) { gone.add(p.file); if (why) plan.say.push(why); } };
+  // Puts the right version of one plugin in place, and takes out any other file that is the same plugin.
+  const ensure = (key, good, verb = 'Add') => {
+    const have = of(key), right = have.filter(good), name = FILES[key].name.toLowerCase();
+    const stay = right.find(p => p.file.toLowerCase() === name) || right[0];
+    if (!stay) { put.add(key); plan.say.push((have.length ? 'Replace ' : verb + ' ') + NAMES[key] + (have.length && have[0].version ? ' ' + have[0].version : '') + (have.length ? ' with ' : ' ') + FILES[key].version); }
+    for (const p of have) if (p !== stay && !(put.has(key) && p.file.toLowerCase() === name)) out(p, stay ? 'Take out the extra copy ' + p.file : '');
+  };
+  const oldDelay = [...of('ultlat'), ...of('deluxe')].filter(p => p.wantsPia < 3), oldPresent = of('present').filter(p => p.sync < 3);
+  const newDeluxe = of('deluxe').some(p => p.wantsPia >= 3);
+  plan.offersDelay = oldDelay.length > 0 && !newDeluxe;
+  const wantDeluxe = newDeluxe || (plan.offersDelay && delay);
+
+  ensure('dubs', p => p.online); ensure('manager', p => p.pia === 3);
+  ensure('nro', () => true); ensure('param', () => true);
+  for (const p of [...of('ultlat').filter(p => p.wantsPia < 3), ...oldPresent]) out(p, 'Take out ' + NAMES[p.kind]);
+  if (wantDeluxe) {
+    ensure('deluxe', p => p.wantsPia >= 3); ensure('sync', p => p.sync === 3); ensure('smashline', () => true); ensure('imgui', () => true);
+    for (const p of of('slider')) out(p, 'Take out ' + p.file + ', a second delay mod');
+  } else {
+    for (const p of of('deluxe')) out(p, 'Take out Online Deluxe' + (p.version ? ' ' + p.version : ''));
+    for (const p of of('sync')) if (p.sync < 3) out(p, 'Take out the older ssbusync');
+  }
+  const bridge = of('ocbridge').length > 0;
+  if (oldDelay.length || oldPresent.length) {
+    const helper = of('nxover');
+    if (helper.length || r.oldClock) plan.say.push('Turn off the old delay mod\'s overclock service');
+    for (const p of helper) out(p);
+    if (r.oldClock) plan.ops.push({ do: 'out', path: OLD_CLOCK });
+  }
+  if (wantDeluxe && oldDelay.length && !/^\s*\[render_config[\].]/m.test(r.config.deluxe || '')) {
+    plan.ops.push({ do: 'text', path: DELUXE_CONFIG, content: deluxeConfig(oldDelay.some(p => p.kind === 'ultlat') && r.config.ultlat || r.config.deluxe || r.config.ultlat, bridge) });
+    plan.say.push('Carry your delay mod\'s display settings over to Online Deluxe');
+  }
+  if (r.hurt === 0 || r.kit === 0) { plan.ops.push({ do: 'partner' }); plan.say.push('Add the Practice Partner files'); }
+  const at = f => PLUGINS + '/' + f;
+  plan.ops = [...[...put].map(key => ({ do: 'put', path: at(FILES[key].name), key })), ...plan.ops, ...[...gone].map(f => ({ do: 'out', path: at(f) }))];
+  return plan;
+}
+
+/** File access by path on the chosen card. Names match in any case, as on the card itself. */
+class Card {
+  constructor(root) { this.root = root; }
+  async entry(dir, name) { for await (const h of dir.values()) if (h.name.toLowerCase() === name.toLowerCase()) return h; return null; }
+  async folder(path, make) {
+    let dir = this.root;
+    for (const part of path.split('/').filter(Boolean)) {
+      const h = await this.entry(dir, part);
+      if (h && h.kind !== 'directory') throw new Error(part + ' is a file, not a folder');
+      if (!h && !make) return null;
+      dir = h || await dir.getDirectoryHandle(part, { create: true });
+    }
+    return dir;
+  }
+  split(path) { const i = path.lastIndexOf('/'); return [path.slice(0, Math.max(i, 0)), path.slice(i + 1)]; }
+  async read(path) {
+    const [d, n] = this.split(path), dir = await this.folder(d), h = dir && await this.entry(dir, n);
+    return h && h.kind === 'file' ? new Uint8Array(await (await h.getFile()).arrayBuffer()) : null;
+  }
+  async hash(path) { const b = await this.read(path); return b && await sha256(b); }
+  /** Writes, then reads back what landed on the card. */
+  async write(path, bytes) {
+    const [d, n] = this.split(path), dir = await this.folder(d, true), old = await this.entry(dir, n);
+    const h = old || await dir.getFileHandle(n, { create: true }), w = await h.createWritable();
+    try { await w.write(bytes); await w.close(); } catch (e) { try { await w.abort(); } catch (_) { /* already closed */ } throw e; }
+    if (await this.hash(path) !== await sha256(bytes)) throw new Error(n + ' didn\'t copy correctly');
+  }
+  async remove(path) { const [d, n] = this.split(path), dir = await this.folder(d), h = dir && await this.entry(dir, n); if (h) await dir.removeEntry(h.name); }
+}
+
+/** The files in a zip: [{name, bytes}]. */
+async function unzip(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength), td = new TextDecoder(), out = [];
+  let e = b.length - 22; while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('The partner files download is damaged');
+  let at = v.getUint32(e + 16, true);
+  for (let n = v.getUint16(e + 10, true); n; n--) {
+    const method = v.getUint16(at + 10, true), packed = v.getUint32(at + 20, true), size = v.getUint32(at + 24, true), nl = v.getUint16(at + 28, true), lh = v.getUint32(at + 42, true);
+    const name = td.decode(b.subarray(at + 46, at + 46 + nl)), from = lh + 30 + v.getUint16(lh + 26, true) + v.getUint16(lh + 28, true), raw = b.slice(from, from + packed);
+    at += 46 + nl + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
+    if (name.endsWith('/')) continue;
+    if (!/^(hurt|kit)\/[\w.-]+$/.test(name)) throw new Error('Unexpected file in the partner files: ' + name);
+    const bytes = method === 0 ? raw : new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    if (bytes.length !== size) throw new Error('The partner files download is damaged');
+    out.push({ name, bytes });
+  }
+  return out;
+}
+
+const stampOf = d => d.getFullYear() + '-' + [d.getMonth() + 1, d.getDate()].map(x => String(x).padStart(2, '0')).join('-') + '_' + [d.getHours(), d.getMinutes(), d.getSeconds()].map(x => String(x).padStart(2, '0')).join('');
+const putJson = (card, path, o) => card.write(path, new TextEncoder().encode(JSON.stringify(o, null, 1)));
+
+/** Carries out a plan. get(key) returns a hosted file's bytes. On any failure the card is put back as it was. */
+async function applyFix(root, plan, get, onStep = () => {}, when = new Date()) {
+  const card = new Card(root), todo = [];
+  // 1. Everything to install is downloaded and checked before the card is touched.
+  for (const op of plan.ops) {
+    if (op.do === 'out') { todo.push({ path: op.path, bytes: null }); continue; }
+    if (op.do === 'text') { todo.push({ path: op.path, bytes: new TextEncoder().encode(op.content) }); continue; }
+    const f = FILES[op.do === 'partner' ? 'partner' : op.key];
+    onStep('Downloading ' + f.name + '…');
+    const bytes = await get(op.do === 'partner' ? 'partner' : op.key);
+    if (await sha256(bytes) !== f.sha) throw new Error('The download of ' + f.name + ' is damaged. Nothing was changed; try again.');
+    if (op.do === 'put') todo.push({ path: op.path, bytes });
+    else for (const x of await unzip(bytes)) todo.push({ path: PARTNER + '/' + x.name, bytes: x.bytes });
+  }
+  // 2. Back up every file that is there now, reading each copy back.
+  const folder = BACKUP + '/' + stampOf(when), log = { tool: 'Doubles Training Modpack SD card setup', made: when.toISOString(), state: 'started', files: [] };
+  for (const t of todo) {
+    const now = await card.read(t.path), before = now && await sha256(now), after = t.bytes && await sha256(t.bytes);
+    if (before === after) { t.skip = true; continue; }
+    onStep('Backing up ' + t.path.split('/').pop() + '…');
+    if (now) await card.write(folder + '/' + t.path, now);
+    log.files.push({ path: t.path, before, after });
+  }
+  await putJson(card, folder + '/undo.json', log);
+  // 3. Change the card. New files go in first, old ones come out last.
+  try {
+    for (const t of todo) if (!t.skip && t.bytes) { onStep('Installing ' + t.path.split('/').pop() + '…'); await card.write(t.path, t.bytes); }
+    for (const t of todo) if (!t.skip && !t.bytes) { onStep('Taking out ' + t.path.split('/').pop() + '…'); await card.remove(t.path); if (await card.read(t.path)) throw new Error(t.path.split('/').pop() + ' is still there'); }
+    await putJson(card, folder + '/undo.json', { ...log, state: 'done' });
+  } catch (e) {
+    onStep('Something went wrong. Putting the card back…');
+    let back;
+    try { back = await undoFix(root, folder, onStep, true); } catch (e2) { throw new Error(e.message + '. The card couldn\'t be put back yet. Your files are safe in ' + folder + ': choose the card again and use Undo.'); }
+    throw new Error(e.message + '. ' + (back.left.length ? 'Some files couldn\'t be put back; they are in ' + folder + '.' : 'The card is back as it was.'));
+  }
+  return { folder, changed: log.files.length };
+}
+
+/** The newest fix on this card that hasn't been undone, or null. */
+async function lastFix(root) {
+  const card = new Card(root), dir = await card.folder(BACKUP);
+  if (!dir) return null;
+  const names = []; for await (const h of dir.values()) if (h.kind === 'directory') names.push(h.name);
+  for (const n of names.sort().reverse()) {
+    const b = await card.read(BACKUP + '/' + n + '/undo.json');
+    if (!b) continue;
+    try { const log = JSON.parse(new TextDecoder().decode(b)); if (Array.isArray(log.files) && log.state !== 'undone') return { folder: BACKUP + '/' + n, log }; } catch (e) { /* damaged: skip */ }
+  }
+  return null;
+}
+
+/** Puts back what a fix changed. A file that has changed since then is left alone and listed, unless this is the fix's own roll-back. */
+async function undoFix(root, folder, onStep = () => {}, rollback = false) {
+  const card = new Card(root), log = JSON.parse(new TextDecoder().decode(await card.read(folder + '/undo.json'))), left = [];
+  const safe = p => /^(atmosphere|ultimate)\//.test(p) && !p.split('/').includes('..');
+  for (const f of [...log.files].reverse()) {
+    if (!safe(f.path)) { left.push(f.path); continue; }
+    const bytes = await card.read(f.path), now = bytes && await sha256(bytes);
+    if (now === f.before) continue;
+    // An interrupted fix can leave a file missing or empty; anything else unexpected is someone else's change.
+    if (now !== f.after && !(rollback || (log.state === 'started' && !(bytes && bytes.length)))) { left.push(f.path); continue; }
+    onStep('Putting back ' + f.path.split('/').pop() + '…');
+    if (f.before === null) { await card.remove(f.path); continue; }
+    const b = await card.read(folder + '/' + f.path);
+    if (!b || await sha256(b) !== f.before) { left.push(f.path); continue; }
+    await card.write(f.path, b);
+  }
+  await putJson(card, folder + '/undo.json', { ...log, state: left.length ? 'done' : 'undone' });
+  return { left };
+}
+</script>
+
 <script id="page">
 'use strict';
 const $ = id => document.getElementById(id);
@@ -276,7 +515,7 @@ const ERRORS = {
   'no-atmosphere': ['This doesn\'t look like a modded Switch SD card', 'There is no "atmosphere" folder at the top of what you chose. Choose the card itself, not a folder inside it.'],
   'nested-only': ['The files are one folder too deep', 'The card has an "sd" folder with "atmosphere" inside it. Move everything inside "sd" to the top of the card, then check again.'],
 };
-let last = null, text = '';
+let last = null, text = '', handle = null, scanned = null, busy = false;
 const el = (tag, cls, txt) => { const n = document.createElement(tag); if (cls) n.className = cls; if (txt) n.textContent = txt; return n; };
 
 function verdict(cls, title, body) { $('verdict').className = cls; $('vtitle').textContent = title; $('vtext').textContent = body; $('out').hidden = false; }
@@ -288,12 +527,46 @@ function item(f) {
   if (f.link) { const a = el('a', '', f.linkText); a.href = f.link; a.target = '_blank'; a.rel = 'noopener'; p.append(' ', a); }
   li.append(p); return li;
 }
+const bytesOf = async key => {
+  const a = await fetch('files/' + FILES[key].name);
+  if (!a.ok) throw new Error('Couldn\'t download ' + FILES[key].name + '. Nothing was changed; try again.');
+  return new Uint8Array(await a.arrayBuffer());
+};
+const lock = on => { busy = on; for (const b of ['pick', 'fix', 'undo', 'again', 'delay']) $(b).disabled = on; };
+addEventListener('beforeunload', e => { if (busy) e.preventDefault(); });
+
+function showPlan() {
+  const plan = planFix(scanned, { delay: $('delay').checked }), here = location.protocol !== 'file:';
+  const why = !handle ? 'Open this page in Chrome or Edge on a computer to fix the card from here.' : !here ? 'This is a saved copy of the page. Open it from the web to fix the card.' : plan.blocked;
+  $('plan').replaceChildren(...(why ? [] : plan.say).map(t => el('li', '', t)));
+  $('delayRow').hidden = !!why || !plan.offersDelay; $('delayNote').hidden = !!why || !plan.offersDelay || !$('delay').checked;
+  $('blocked').hidden = !why; $('blocked').textContent = why; $('fix').hidden = !!why;
+  $('fixBox').hidden = !plan.ops.length && !plan.blocked || (!why && !plan.ops.length);
+  return plan;
+}
+async function showUndo() {
+  const f = handle && await lastFix(handle);
+  $('undoBox').hidden = !f; if (!f) return;
+  $('undoText').textContent = f.log.state === 'started' ? 'A fix on this card was interrupted. Undo puts your files back as they were before it.' : 'This page changed ' + f.log.files.length + ' files on ' + new Date(f.log.made).toLocaleString() + '. Your old files are in ' + f.folder + '.';
+  $('undo').dataset.folder = f.folder;
+}
+async function change(title, work, done) {
+  // The browser asks for permission to write only now.
+  if (await handle.requestPermission({ mode: 'readwrite' }) !== 'granted') { verdict('warn', 'Nothing was changed', 'The browser needs your permission to change the card.'); return; }
+  lock(true); verdict('', title, '');
+  let result, error;
+  try { result = await work(t => { $('vtext').textContent = t; }); } catch (e) { error = e; }
+  lock(false); await check(last);
+  if (scanned) verdict(...(error ? ['bad', 'That didn\'t work', error.message] : done(result)));
+}
+
 async function check(node) {
-  last = node; $('pick').disabled = true;
-  for (const b of ['todoBox', 'noteBox', 'foundBox']) $(b).hidden = true;
+  last = node; $('pick').disabled = true; scanned = null;
+  for (const b of ['fixBox', 'undoBox', 'todoBox', 'noteBox', 'foundBox']) $(b).hidden = true;
   verdict('', 'Checking…', '');
   try {
     const r = await scan(node, t => { $('vtext').textContent = t; });
+    scanned = r;
     if (r.error) { verdict('bad', ...ERRORS[r.error]); text = 'Doubles Training Modpack SD card check\n\n' + ERRORS[r.error].join(': ') + '\n'; return; }
     const found = judge(r), todo = found.filter(f => f.level !== 'note'), notes = found.filter(f => f.level === 'note'), bad = todo.filter(f => f.level === 'bad').length;
     text = report(r, found);
@@ -305,6 +578,7 @@ async function check(node) {
     $('found').replaceChildren(...r.plugins.map(p => { const tr = el('tr'), c = el('td'); c.append(el('code', '', p.file));
       tr.append(c, el('td', '', (NAMES[p.kind] || (p.bad ? 'Unreadable' : 'Unknown')) + (p.version ? ' ' + p.version : '')), el('td', '', Math.round(p.size / 1024) + ' KB')); return tr; }));
     $('foundBox').hidden = !r.plugins.length;
+    showPlan(); await showUndo();
   } catch (e) {
     verdict('bad', 'The card couldn\'t be read', 'Take it out, put it back in and choose it again. (' + e.message + ')'); text = 'Read error: ' + e.message + '\n';
   } finally { $('pick').disabled = false; $('pick').textContent = 'Choose another card'; }
@@ -315,9 +589,17 @@ if (!window.showDirectoryPicker) {
   $('how').textContent = 'Drag your SD card\'s "atmosphere" folder here. For a button and a full check, open this page in Chrome or Edge on a computer.';
 }
 $('pick').onclick = async () => {
-  try { await check(fromHandle(await window.showDirectoryPicker({ id: 'sd', mode: 'read' }))); }
+  try { handle = await window.showDirectoryPicker({ id: 'sd', mode: 'read' }); await check(fromHandle(handle)); }
   catch (e) { if (e.name !== 'AbortError') verdict('bad', 'The card couldn\'t be opened', e.message); }
 };
+$('delay').onchange = showPlan;
+$('fix').onclick = () => { const plan = showPlan(); return change('Fixing…', step => applyFix(handle, plan, bytesOf, step), d => {
+  const left = judge(scanned).filter(f => f.level === 'bad').length;
+  return left ? ['warn', 'Almost there', 'The fix is done, but something below still needs you.'] : ['good', 'Done. Your card is ready for online practice', 'Eject the card, put it back in and start your Switch. Your old files are in ' + d.folder + '.'];
+}); };
+$('undo').onclick = () => change('Undoing…', step => undoFix(handle, $('undo').dataset.folder, step), d => d.left.length
+  ? ['warn', 'Mostly undone', 'These files changed after the fix, so they were left alone: ' + d.left.map(p => p.split('/').pop()).join(', ')]
+  : ['good', 'Undone', 'Your plugins are back as they were before the fix.']);
 $('again').onclick = () => last && check(last);
 $('copy').onclick = async () => {
   try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; } catch (e) { $('copy').textContent = 'Couldn\'t copy'; }
@@ -328,7 +610,8 @@ addEventListener('dragleave', () => $('drop').classList.remove('over'));
 addEventListener('drop', e => {
   e.preventDefault(); $('drop').classList.remove('over');
   const it = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
-  if (it.length === 1 && it[0].isDirectory) check(fromEntry(it[0]));
+  if (busy) return;
+  if (it.length === 1 && it[0].isDirectory) { handle = null; check(fromEntry(it[0])); }
   else verdict('bad', 'Drop one folder', 'Drop the SD card or its "atmosphere" folder, not separate files.');
 });
 </script>
