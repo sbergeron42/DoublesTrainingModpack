@@ -1,11 +1,23 @@
 # Doubles Training Modpack
 
+<p align="center">
+<a href="https://sbergeron42.github.io/DoublesTrainingModpack/"><img src="https://sbergeron42.github.io/DoublesTrainingModpack/install-button.svg" width="360" alt="Install or update the mod"></a>
+</p>
+
+
 A fork of the [Ultimate Training Modpack](https://github.com/jugeeya/UltimateTrainingModpack) that turns Smash
 Ultimate's Training mode into a doubles lab: up to 4 humans and up to 3 CPUs.
 Credit to jugeeya and other contributors, who made the menus,
 save states and CPU options this mod builds on.
 
-Download the **[latest release here](https://github.com/sbergeron42/DoublesTrainingModpack/releases/latest).**
+# Install
+
+**First time? Start here.** Open the [installer](https://sbergeron42.github.io/DoublesTrainingModpack/) in Chrome or Edge on a
+computer, choose your Switch's SD card and click Install. It adds everything the mod needs to a Switch that runs
+[Atmosphère](https://github.com/Atmosphere-NX/Atmosphere/releases). It also updates the mod and fixes plugins that
+clash with it.
+
+To install by hand, get the [latest release](https://github.com/sbergeron42/DoublesTrainingModpack/releases/latest).
 
 <p align="center">
 <img src="./photos/doubles/doubles-match.gif" width="640">
@@ -108,12 +120,15 @@ player brings one CPU, and the Training tools work for both players.
 Both players need all of this. Each console checks the other at the start of every match. If anything is missing or
 different, the match is a normal online Arena match: no CPUs and no Training tools.
 
+**The easy way: each player runs the [installer](https://sbergeron42.github.io/DoublesTrainingModpack/).** It sets up everything
+below except the game, Atmosphère and Nintendo Switch Online.
+
 - **Smash Ultimate 13.0.5**, with [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere/releases) and
   [Skyline](https://github.com/skyline-dev/skyline/releases).
 - **This mod, v2.0.0, on both consoles.** Copy the `sd` folder of
   [DoublesTrainingMod-v2.0.0.zip](https://github.com/sbergeron42/DoublesTrainingModpack/releases/latest) to the root of
   the SD card. Remove `libtraining_modpack.nro` (the regular Training Modpack) from the plugins folder if it's there:
-  Smash crashes at boot with both.
+  online practice crashes with both.
 - **Two helper plugins** in `atmosphere/contents/01006A800016E000/romfs/skyline/plugins/`, which the zip doesn't
   include. They're the same two that the Ultimate Training Modpack's own zip ships:
   - `libnro_hook.nro`: [nro-hook-plugin v0.4.0](https://github.com/ultimate-research/nro-hook-plugin/releases/tag/v0.4.0)
@@ -279,6 +294,8 @@ ring first (step 3).</i></p>
 
 # Build
 
+The installer page is in `sd-check/`; `python sd-check/publish.py` puts the latest release on it.
+
 Needs nightly Rust (see `rust-toolchain.toml`) and [cargo-skyline](https://github.com/jam1garner/cargo-skyline).
 
 ```bash
@@ -292,6 +309,6 @@ cargo skyline build --release
 # Compatibility + WIP
 
 - **Tested on patch 13.0.5.**
-- Fully compatible with Ultimate Training Modpack.
+- Offline, it runs next to the Ultimate Training Modpack. Online practice crashes with both installed.
 - Some features haven't been tested/scaled to 4 players, like character items.
 - Experimental/doubles-native features TBD, e.g. solo dubs practice (open to feedback!)
