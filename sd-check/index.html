@@ -44,7 +44,6 @@ summary { display: flex; align-items: center; gap: .6rem; min-height: 3rem; curs
 summary::-webkit-details-marker { display: none; }
 summary::after { content: ""; flex: none; width: .45rem; height: .45rem; margin: -.2rem .25rem 0 auto; border: solid var(--soft); border-width: 0 1.5px 1.5px 0; rotate: 45deg; }
 details[open] > summary::after { rotate: 225deg; margin-top: .2rem; }
-.n { color: var(--soft); }
 #plan { list-style: disc; padding: 0 0 1rem 1.2rem; } #plan li { padding: .15rem 0; overflow-wrap: anywhere; } #plan li::marker { color: var(--soft); }
 .item { padding: 0 0 1rem; }
 .item p { color: var(--soft); }
@@ -78,10 +77,10 @@ th { color: var(--soft); font-weight: 400; } td:last-child { white-space: nowrap
     <div id="undoBox" class="row"><button id="undo">Undo the last fix</button><span class="soft" id="undoText"></span></div>
   </section>
   <div id="more" hidden>
-    <details id="planBox"><summary id="planSum"></summary><ul id="plan"></ul></details>
-    <details id="todoBox"><summary id="todoSum"></summary><ol id="todo"></ol></details>
-    <details id="noteBox"><summary id="noteSum"></summary><ul id="notes"></ul></details>
-    <details id="foundBox"><summary id="foundSum"></summary>
+    <details id="planBox"><summary>What Fix does</summary><ul id="plan"></ul></details>
+    <details id="todoBox"><summary>Problems and how to fix them by hand</summary><ol id="todo"></ol></details>
+    <details id="noteBox"><summary>Good to know</summary><ul id="notes"></ul></details>
+    <details id="foundBox"><summary>Plugins on this card</summary>
       <div class="scroll"><table><thead><tr><th>File</th><th>What it is</th><th>Size</th></tr></thead><tbody id="found"></tbody></table></div></details>
     <div class="row end"><button id="again">Check again</button><button id="copy">Copy report</button></div>
   </div>
@@ -529,7 +528,6 @@ let last = null, text = '', handle = null, scanned = null, busy = false;
 const el = (tag, cls, txt) => { const n = document.createElement(tag); if (cls) n.className = cls; if (txt) n.textContent = txt; return n; };
 
 function verdict(cls, title, body) { $('verdict').className = cls; $('vtitle').textContent = title; $('vtext').textContent = body; $('out').hidden = false; $('pick').className = ''; $('how').hidden = !$('pick').hidden; }
-const count = (id, name, n) => $(id).replaceChildren(name, el('span', 'n', String(n)));
 
 function item(f) {
   const li = el('li', 'item');
@@ -551,7 +549,7 @@ function showPlan() {
   const plan = planFix(scanned, { delay: $('delay').checked }), here = location.protocol !== 'file:';
   const why = !handle ? 'To fix it from here, use Chrome or Edge on a computer.' : !here ? 'This is a saved copy. Open the page on the web to fix the card.' : plan.blocked;
   $('plan').replaceChildren(...(why ? [] : plan.say).map(t => el('li', '', t)));
-  $('delayRow').hidden = !!why || !plan.offersDelay; $('planBox').hidden = !!why || !plan.ops.length; count('planSum', 'What Fix does', plan.say.length);
+  $('delayRow').hidden = !!why || !plan.offersDelay; $('planBox').hidden = !!why || !plan.ops.length;
   $('blocked').hidden = !why; $('blocked').textContent = why; $('fix').hidden = $('backup').hidden = !!why; if (why) $('todoBox').open = true;
   $('fixBox').hidden = !plan.ops.length && !plan.blocked || (!why && !plan.ops.length);
   return plan;
@@ -587,11 +585,11 @@ async function check(node) {
     if (bad) verdict('bad', 'Not ready yet', bad === 1 ? '1 problem found' : bad + ' problems found');
     else if (todo.length) verdict('warn', 'Ready for online practice', todo.length + ' small ' + (todo.length === 1 ? 'thing' : 'things') + ' worth fixing');
     else verdict('good', 'Ready for online practice', 'No known conflicts. Both players need the same mod version.');
-    $('todo').replaceChildren(...todo.map(item)); $('todoBox').hidden = !todo.length; count('todoSum', 'Problems and how to fix them by hand', todo.length);
-    $('notes').replaceChildren(...notes.map(item)); $('noteBox').hidden = !notes.length; count('noteSum', 'Good to know', notes.length);
+    $('todo').replaceChildren(...todo.map(item)); $('todoBox').hidden = !todo.length;
+    $('notes').replaceChildren(...notes.map(item)); $('noteBox').hidden = !notes.length;
     $('found').replaceChildren(...r.plugins.map(p => { const tr = el('tr'), c = el('td'); c.append(el('code', '', p.file));
       tr.append(c, el('td', '', (NAMES[p.kind] || (p.bad ? 'Unreadable' : 'Unknown')) + (p.version ? ' ' + p.version : '')), el('td', '', Math.round(p.size / 1024) + ' KB')); return tr; }));
-    $('foundBox').hidden = !r.plugins.length; count('foundSum', 'Plugins on this card', r.plugins.length);
+    $('foundBox').hidden = !r.plugins.length;
     showPlan(); await showUndo();
   } catch (e) {
     verdict('bad', 'The card couldn\'t be read', 'Take it out, put it back in and choose it again. (' + e.message + ')'); text = 'Read error: ' + e.message + '\n';
