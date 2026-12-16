@@ -169,6 +169,13 @@ pub fn parse(packet: &[u8], schema: u16) -> Option<(bool, [u8; 4], u8, u32, u32)
     Some((packet[5] != 0, [packet[6], packet[7], packet[8], packet[9]], packet[10], u(11), u(15)))
 }
 
+/// A packet of ours from a version that doesn't pair with this one: our magic with another PROTOCOL, or a hello with
+/// another SCHEMA (TAIGA-1-US-286). Reads only what every version sends; the packets themselves are unchanged.
+pub fn other_version(packet: &[u8], schema: u16) -> bool {
+    if packet.len() < 5 || (packet[..4] != MAGIC && packet[..4] != START_MAGIC) { return false; }
+    packet[4] != PROTOCOL || (packet[..4] == MAGIC && packet.len() >= 21 && packet[19..21] != schema.to_le_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +206,19 @@ mod tests {
         assert_eq!(parse(&eight[..19], 29), None, "protocol 8 (Build 8) never pairs");
         assert_eq!(parse(b"XXXX\x06\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 29), None);
         assert_eq!(parse(b"DTM", 29), None);
+    }
+    #[test]
+    fn tells_another_version_from_no_mod() {
+        let ours = packet(true, [0; 4], 1, 9, 8, 29);
+        assert!(!other_version(&ours, 29));
+        assert!(other_version(&ours, 30), "another SCHEMA");
+        let mut old = ours; old[4] = PROTOCOL - 1;
+        assert!(other_version(&old, 29), "another PROTOCOL");
+        assert!(other_version(b"DTMH\x02\x01\0\0\0\0", 29), "protocol 2's short hello");
+        let start = start_packet(&[(1, 0, 1)], 64).unwrap();
+        assert!(!other_version(&start, 30), "start rows carry no SCHEMA");
+        assert!(!other_version(b"XXXX\x02\x01", 29));
+        assert!(!other_version(b"DTM", 29));
     }
     fn peer(pick: [u8; 4], pick_since: u64, last_rx: u64, index: u8, my_index: u8) -> [Peer; 1] {
         [Peer { id: 7, last_rx, peer_heard: true, since: 0, pick, pick_since, index, my_index, ..Default::default() }]

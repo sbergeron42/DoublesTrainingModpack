@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize};
 #[path = "handshake_logic.rs"]
 mod logic;
 use logic::*;
+use super::status::{self, Link, Manager};
 
 const CHANNEL: &str = "dubs-training-modpack";
 const API_VERSION: u32 = 3;
@@ -62,6 +63,8 @@ static COUNTS: AtomicU32 = AtomicU32::new(0);
 /// This console's own CPU (0 = CPU 1, 1 = CPU 2) while every station is agreed and there is exactly one; NO_INDEX
 /// otherwise (TAIGA-1-US-184).
 static OWN_CPU: AtomicU32 = AtomicU32::new(NO_INDEX as u32);
+/// How far the handshake is with the one other console (`status::Link`), while it isn't agreed (TAIGA-1-US-286).
+static LINK: AtomicU32 = AtomicU32::new(Link::Connecting as u32);
 /// TAIGA-1-US-198: this console's own start rows and their digest (`dtm_start_rows`), the rows held from the peer, the
 /// start rows the session would use now (`start_source`), and this match's latched copy.
 static OWN_ROWS: std::sync::Mutex<Option<(u32, Vec<StartRow>)>> = std::sync::Mutex::new(None);
@@ -166,6 +169,8 @@ unsafe fn run() {
     let mut own_since = 0u64;
     let mut round = 0u32;
     let mut last_source = u32::MAX;
+    // Every station seen: its id, since when, and whether its last packet of ours was of another version.
+    let mut seen: Vec<(i64, u64, bool)> = Vec::with_capacity(8);
     loop {
         round = round.wrapping_add(1);
         let own_rows = OWN_ROWS.lock().map(|g| g.clone()).unwrap_or(None);
@@ -184,6 +189,10 @@ unsafe fn run() {
             PICK.store(0, Ordering::Relaxed);
             PICK_OK.store(false, Ordering::Relaxed);
             OWN_CPU.store(NO_INDEX as u32, Ordering::Relaxed);
+            // Also without any modded peer, which the block below doesn't cover (TAIGA-1-US-286).
+            COUNTS.store(0, Ordering::Relaxed);
+            LINK.store(Link::Connecting as u32, Ordering::Relaxed);
+            seen.clear();
             if !peers.is_empty() || AGREED.load(Ordering::Relaxed) {
                 peers.clear();
                 AGREED.store(false, Ordering::Relaxed);
@@ -205,12 +214,14 @@ unsafe fn run() {
             let in_mesh = mesh >= 0;
             let index = if (0..NO_INDEX as i32).contains(&mesh) { mesh as u8 } else { NO_INDEX };
             stations.push((id, modded, in_mesh));
+            let at = seen.iter().position(|s| s.0 == id).unwrap_or_else(|| { seen.push((id, now, false)); seen.len() - 1 });
             if modded {
                 // Read everything this station sent; keep the newest answer.
                 loop {
                     let len = (api.recv)(station, channel, buffer.as_mut_ptr(), buffer.len());
                     if len < 0 { break; }
                     let data = &buffer[..(len as usize).min(buffer.len())];
+                    if other_version(data, crate::training::arena_wire::SCHEMA) { seen[at].2 = true; continue; }
                     if let Some((digest, rows)) = parse_start(data) {
                         if let Ok(mut held) = HELD_ROWS.lock() {
                             if held.as_ref().map_or(true, |h| h.0 != digest) {
@@ -221,6 +232,7 @@ unsafe fn run() {
                         continue;
                     }
                     if let Some((heard, pick, my_index, their_own, their_held)) = parse(data, crate::training::arena_wire::SCHEMA) {
+                        seen[at].2 = false;
                         match peers.iter_mut().find(|p| p.id == id) {
                             Some(p) => {
                                 if now.saturating_sub(p.last_rx) > FRESH_MS || (heard && !p.peer_heard) { p.since = now; }
@@ -254,6 +266,12 @@ unsafe fn run() {
             (api.release)(station);
         }
         peers.retain(|p| stations.iter().any(|s| s.0 == p.id));
+        seen.retain(|s| stations.iter().any(|t| t.0 == s.0));
+        let link = match seen.as_slice() {
+            [(id, since, other)] => status::link(peers.iter().any(|p| p.id == *id), *other, now.saturating_sub(*since)),
+            _ => Link::Connecting,
+        };
+        LINK.store(link as u32, Ordering::Relaxed);
         let (agreed, counts) = evaluate(&peers, &stations, now);
         COUNTS.store(counts, Ordering::Relaxed);
         let mine = if agreed && counts & 0xff == 1 { own_cpu(&peers).map_or(NO_INDEX as u32, |c| c as u32) } else { NO_INDEX as u32 };
@@ -361,4 +379,17 @@ pub fn latched_start() -> Option<Vec<(u16, u8, u8)>> { LATCHED_START.lock().map(
 pub fn own_cpu_now() -> Option<usize> {
     let c = OWN_CPU.load(Ordering::Relaxed);
     if c < 2 { Some(c as usize) } else { None }
+}
+
+/// What the room's answer (`status::decide`) needs from here: the worker's state, the other consoles in the Arena, and the
+/// link with the one other console (TAIGA-1-US-286).
+pub fn room_inputs() -> (Manager, u32, Link) {
+    let manager = match STATE.load(Ordering::Relaxed) {
+        1 => Manager::Missing,
+        2 => Manager::WrongApi,
+        5 => Manager::NoChannel,
+        6 => Manager::Running,
+        _ => Manager::Starting,
+    };
+    (manager, COUNTS.load(Ordering::Relaxed) & 0xff, Link::from_u8(LINK.load(Ordering::Relaxed) as u8))
 }

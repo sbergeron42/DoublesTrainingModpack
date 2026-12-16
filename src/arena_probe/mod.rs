@@ -45,6 +45,7 @@ impl Event {
         mode:0, selector:0, callback:0, sim:0, thread:0, event:[0;32], values:[0;8] };
 }
 mod queue;
+pub mod status;
 mod teams;
 static QUEUE: queue::Queue<Event, CAPACITY> = queue::Queue::new();
 static DROPPED: AtomicU64 = AtomicU64::new(0);
@@ -252,9 +253,16 @@ pub fn arena_active() -> bool { cpu::active() }
 /// Team Battle Arena where every console runs the mod (handshake agreed) and there are exactly two consoles.
 pub fn arena_select_own_cpu() -> Option<usize> {
     // The handshake first: the room pointers are read only while a modded peer is connected.
-    let own = handshake::own_cpu_now()?;
-    if unsafe { cpu::room_format() } != Some(cpu::TEAM_BATTLE) { return None; }
-    Some(own)
+    handshake::own_cpu_now()?;
+    match room_status() { status::Room::Ready { own_cpu } => Some(own_cpu), _ => None }
+}
+/// Whether the Arena this console is in can start Team Training now, and the first thing missing if not
+/// (TAIGA-1-US-286). It reads the room's Format through the room pointers: call it only where a room exists (the
+/// Arena's lobby, its select, its match setup), or after `handshake::own_cpu_now` said a peer is connected.
+pub fn room_status() -> status::Room {
+    let (manager, others, link) = handshake::room_inputs();
+    let team_battle = unsafe { cpu::room_format() } == Some(cpu::TEAM_BATTLE);
+    status::decide(manager, team_battle, others, handshake::own_cpu_now(), link)
 }
 /// Online with exactly one other console, both running the mod (handshake agreed): the Arena select's CPU pick may
 /// apply (TAIGA-1-US-184). An atomic load, cheap enough for every draw.
