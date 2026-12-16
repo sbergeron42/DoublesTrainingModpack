@@ -43,7 +43,7 @@ fn line(room: Room) -> (String, [u8; 4]) {
     const WAIT: [u8; 4] = [255, 255, 255, 255];
     const MISSING: [u8; 4] = [255, 205, 90, 255];
     let (text, color) = match room {
-        Room::Ready { .. } => ("\u{2713} Team Training ready: pick the same color", READY),
+        Room::Ready { .. } => ("Team Training ready: pick the same color", READY),
         Room::Connecting => ("Team Training: connecting...", WAIT),
         Room::Alone => ("Team Training: waiting for a second player", WAIT),
         Room::TooMany(n) => return (format!("Team Training: {} players here (needs 2)", n), MISSING),
