@@ -159,6 +159,28 @@ unsafe fn prepare() {
     }
 }
 
+/// Puts this match's fighter records in the order of a plain two-player room: the players at 0 and 1, the CPUs at 2 and 3
+/// (TAIGA-1-US-287). The battle scene makes fighter entry N from record N (0x71014d91a0), so with the players in slots 0
+/// and 3 the guest was entry 3 and a CPU entry 1, and the whole mod expects the players at 0 and 1. The records are plain
+/// memory: the game copies all eight with one memcpy. Run right after the game filled them and before it loads fighters
+/// from them. `+0x14` and `+0xa7` are the record's own number; `+0xc`, the player order the game reads inputs by, moves
+/// along (the host 0, the guest 1, the CPUs 2 and 3).
+unsafe fn seat_players_first(seats:[usize;4]) {
+    const SIZE: usize = 0x260;
+    let at=base()+0x52c5730;
+    let mut old=[0u8;SIZE*8];
+    core::ptr::copy_nonoverlapping(at as *const u8,old.as_mut_ptr(),SIZE*8);
+    let rest=(0..8usize).filter(|s|!seats.contains(s));
+    for (n,from) in seats.iter().copied().chain(rest).enumerate() {
+        let p=at+n*SIZE;
+        core::ptr::copy_nonoverlapping(old.as_ptr().add(from*SIZE),p as *mut u8,SIZE);
+        put32(p+0x14,n as u32);
+        put8(p+0xa7,n as u8);
+        if n<4 {note(21,n as u32,[from as u64,byte(p+10) as u64,byte(p+8) as u64,word(p+0xc) as u64,word(p+0x10) as u64,
+            word(p+0x1c) as u64,word(p+0x24) as u64,0]);}
+    }
+}
+
 #[skyline::hook(offset=0x1789230)]
 unsafe fn finalize() {
     let [h0,h1,c0,c1]=seats();
@@ -170,14 +192,10 @@ unsafe fn finalize() {
         && word(base()+0x5314494)==1<<h0|1<<h1;
     original!()();
     if eligible {
-        // The humans' fighter entries are 0 and 1 and the CPUs' 2 and 3 whatever their slots (TAIGA-1-US-287): +0x14 is
-        // the fighter manager's index, the slot's own number by default, and everything else here and in the game goes
-        // from slot to entry through it. The whole mod expects the players at 0 and 1.
         for (n,slot) in [h0,h1].iter().copied().enumerate() {
             let p=info(slot);
             note(13,slot as u32,[word(p+0xc) as u64,word(p+0x10) as u64,word(p+0x14) as u64,word(p+0x1c) as u64,
                 word(p+0x24) as u64,n as u64,word(base()+0x5314494) as u64,SEATS.load(Ordering::Relaxed) as u64]);
-            if word(p+0x14)!=n as u32 {put32(p+0x14,n as u32);}
         }
         for (n,slot) in [c0,c1].iter().copied().enumerate() {
         let entry=n as u32+2;
@@ -194,6 +212,7 @@ unsafe fn finalize() {
         note(14,slot as u32,[1,after as u64,word(base()+0x5314494) as u64,
             byte(p+10) as u64,word(p+0xc) as u64,word(p+0x1c) as u64,0,0]);
         }
+        if [h0,h1,c0,c1]!=[0,1,2,3] {seat_players_first([h0,h1,c0,c1]);}
     }
 }
 
