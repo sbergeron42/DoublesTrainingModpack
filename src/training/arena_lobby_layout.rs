@@ -1,0 +1,202 @@
+//! Adds the Team Training line's panes to the Arena lobby's layout archive, in place (TAIGA-1-US-286). No game access here,
+//! so the host can test it on the real archive (DTM_ONLINE_BUDDY = its path).
+//!
+//! The archive is 23 MB, nearly all textures, so it isn't copied (as arena_ui's graft does with info_melee's): the new
+//! panes go into `blyt/online_buddy.bflyt`, and the small files between it and the textures move up by SHIFT bytes into
+//! the unused bytes before the textures' aligned start. The archive keeps its size and every file its alignment.
+//!
+//! The panes are copies of the lobby's own "The Ring" label: its pill, in three parts so a wider one keeps its round ends,
+//! and its text. They take the label's materials, so the game draws them as any label of this screen.
+
+pub const ROOT: &str = "DtmLobby";
+pub const TEXT: &str = "DtmLobbyText";
+pub const LAYOUT: &str = "blyt/online_buddy.bflyt";
+/// A multiple of 256: no moved file loses an alignment it has.
+const SHIFT: usize = 0x300;
+/// The line's place, from the screen's centre: over the ring, under the header bar, left of Online Deluxe's text.
+const X: f32 = -58.0;
+const Y: f32 = 427.0;
+const WIDTH: f32 = 600.0;
+const HEIGHT: f32 = 36.0;
+const CAP: f32 = 56.0;
+/// The part of the label's picture each cap shows (62 of its 248 pixels: the round end and some of the flat part).
+const CAP_U: f32 = 0.25;
+/// Bytes of text the pane can hold.
+const TEXT_BYTES: u16 = 256;
+
+fn u16at(b: &[u8], o: usize) -> Option<usize> { Some(u16::from_le_bytes(b.get(o..o + 2)?.try_into().ok()?) as usize) }
+fn u32at(b: &[u8], o: usize) -> Option<usize> { Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?) as usize) }
+fn p16(b: &mut [u8], o: usize, v: u16) { b[o..o + 2].copy_from_slice(&v.to_le_bytes()); }
+fn p32(b: &mut [u8], o: usize, v: u32) { b[o..o + 4].copy_from_slice(&v.to_le_bytes()); }
+fn pf(b: &mut [u8], o: usize, v: f32) { p32(b, o, v.to_bits()); }
+fn name(s: &[u8]) -> &[u8] { let n = &s[12..36]; &n[..n.iter().position(|c| *c == 0).unwrap_or(24)] }
+fn rename(s: &mut [u8], n: &str) { s[12..36].fill(0); s[12..12 + n.len()].copy_from_slice(n.as_bytes()); }
+fn place(s: &mut [u8], x: f32, y: f32, w: f32, h: f32) { pf(s, 44, x); pf(s, 48, y); pf(s, 76, w); pf(s, 80, h); }
+
+/// A file of the SARC: its node's offset, and its data's start and end in the archive.
+fn node(b: &[u8], path: &str) -> Option<(usize, usize, usize)> {
+    let hash = path.bytes().fold(0u32, |h, c| h.wrapping_mul(0x65).wrapping_add(c as u32)) as usize;
+    let data = u32at(b, 0xc)?;
+    (0..u16at(b, 0x1a)?).map(|i| 0x20 + i * 16).find(|n| u32at(b, *n) == Some(hash))
+        .and_then(|n| Some((n, data + u32at(b, n + 8)?, data + u32at(b, n + 12)?)))
+}
+
+/// Whether the archive is the Arena lobby's. Cheap: a header check and one pass over the file table.
+pub fn is_lobby(b: &[u8]) -> bool { b.get(..4) == Some(b"SARC") && node(b, LAYOUT).is_some() }
+
+/// The new panes, from the layout's own label sections.
+fn panes(picture: &[u8], text: &[u8], parent: &[u8]) -> Option<Vec<u8>> {
+    // One set of texture coordinates, and the text's name right after its fixed part (as this layout stores them).
+    if picture.len() != 136 || picture[0x66] != 1 || text.len() < 0xac || u32at(text, 0x64)? != 0xa8 || parent.len() != 84 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(SHIFT);
+    let mut root = parent.to_vec();
+    rename(&mut root, ROOT);
+    root[8] = 2; // hidden until `arena_lobby::draw` shows it; alpha reaches the children
+    place(&mut root, X, Y, WIDTH, HEIGHT);
+    out.extend(root);
+    out.extend(b"pas1\x08\0\0\0");
+    let middle = WIDTH - 2.0 * CAP;
+    for (i, (x, w, u0, u1)) in [(-(middle + CAP) / 2.0, CAP, 0.0, CAP_U), (0.0, middle, CAP_U, 1.0 - CAP_U),
+        ((middle + CAP) / 2.0, CAP, 1.0 - CAP_U, 1.0)].into_iter().enumerate() {
+        let mut p = picture.to_vec();
+        rename(&mut p, ["DtmLobbyL", "DtmLobbyM", "DtmLobbyR"][i]);
+        place(&mut p, x, 0.0, w, HEIGHT);
+        // Four corners: left top, right top, left bottom, right bottom.
+        for (c, u) in [u0, u1, u0, u1].into_iter().enumerate() { pf(&mut p, 0x68 + c * 8, u); }
+        out.extend(p);
+    }
+    let mut t = text[..0xac].to_vec();
+    rename(&mut t, TEXT);
+    p32(&mut t, 4, 0xac);
+    place(&mut t, 0.0, 0.0, WIDTH - 20.0, HEIGHT - 10.0);
+    p16(&mut t, 0x54, TEXT_BYTES);
+    p16(&mut t, 0x56, 2);
+    p32(&mut t, 0x80, 0); // no message id: the game would fill the text in from it
+    pf(&mut t, 0x70, 21.5);
+    pf(&mut t, 0x74, 36.0);
+    t[0xa8..0xac].fill(0);
+    out.extend(t);
+    out.extend(b"pae1\x08\0\0\0");
+    Some(out)
+}
+
+/// Adds the panes. False, with the archive untouched, if it isn't laid out as expected or already has them.
+pub fn patch(b: &mut [u8]) -> bool { plan(b).map(|p| apply(b, p)).is_some() }
+
+struct Plan { node: usize, file: usize, end: usize, at: usize, new: Vec<u8>, count: usize, moved_end: usize }
+
+fn plan(b: &[u8]) -> Option<Plan> {
+    let (node, file, end) = node(b, LAYOUT)?;
+    let f = b.get(file..end)?;
+    if f.get(..4)? != b"FLYT" { return None; }
+    let count = u16at(f, 16)?;
+    let mut o = u16at(f, 6)?;
+    let (mut picture, mut text, mut parent, mut at) = (None, None, None, None);
+    let mut depth = 0i32;
+    let mut inside = None;
+    for _ in 0..count {
+        let n = u32at(f, o + 4)?;
+        let s = f.get(o..o + n)?;
+        if n < 8 { return None; }
+        match &s[..4] {
+            b"pas1" => depth += 1,
+            b"pae1" => { depth -= 1; if inside == Some(depth) { at = Some(o); inside = None; } }
+            b"pan1" if name(s) == b"label" => { parent = Some(s); inside = Some(depth); }
+            b"pan1" if name(s) == ROOT.as_bytes() => return None,
+            b"pic1" if name(s) == b"label_c" => picture = Some(s),
+            b"txt1" if name(s) == b"txt_label_c" => text = Some(s),
+            _ => {}
+        }
+        o += n;
+    }
+    let new = panes(picture?, text?, parent?)?;
+    if new.len() > SHIFT { return None; }
+    // Every file up to the next 4 KiB-aligned one (the textures) moves; there must be room for it before that one.
+    let data = u32at(b, 0xc)?;
+    let mut files = Vec::new();
+    for i in 0..u16at(b, 0x1a)? {
+        let n = 0x20 + i * 16;
+        files.push((data + u32at(b, n + 8)?, data + u32at(b, n + 12)?));
+    }
+    files.sort_unstable();
+    let next = files.iter().position(|f| f.0 == file)? + 1;
+    let wall = next + files[next..].iter().position(|f| f.0 % 0x1000 == 0)?;
+    let moved_end = files[wall - 1].1;
+    if moved_end + SHIFT > files[wall].0 || files[wall].0 > b.len() { return None; }
+    Some(Plan { node, file, end, at: file + at?, new, count, moved_end })
+}
+
+fn apply(b: &mut [u8], p: Plan) {
+    let data = u32at(b, 0xc).unwrap_or(0);
+    for i in 0..u16at(b, 0x1a).unwrap_or(0) {
+        let n = 0x20 + i * 16;
+        let (s, e) = (u32at(b, n + 8).unwrap_or(0), u32at(b, n + 12).unwrap_or(0));
+        if data + s >= p.end && data + e <= p.moved_end {
+            p32(b, n + 8, (s + SHIFT) as u32);
+            p32(b, n + 12, (e + SHIFT) as u32);
+        }
+    }
+    b.copy_within(p.end..p.moved_end, p.end + SHIFT);
+    let n = p.new.len();
+    b.copy_within(p.at..p.end, p.at + n);
+    b[p.at..p.at + n].copy_from_slice(&p.new);
+    b[p.end + n..p.end + SHIFT].fill(0);
+    let size = p.end - p.file + n;
+    p32(b, p.node + 12, (p.file - data + size) as u32);
+    p32(b, p.file + 12, size as u32);
+    p16(b, p.file + 16, (p.count + 7) as u16); // pan1, pas1, three pic1, txt1, pae1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn files(b: &[u8]) -> Vec<(usize, Vec<u8>)> {
+        let data = u32at(b, 0xc).unwrap();
+        (0..u16at(b, 0x1a).unwrap()).map(|i| 0x20 + i * 16)
+            .map(|n| (u32at(b, n).unwrap(), b[data + u32at(b, n + 8).unwrap()..data + u32at(b, n + 12).unwrap()].to_vec())).collect()
+    }
+    #[test]
+    fn the_real_archive() {
+        let Ok(path) = std::env::var("DTM_ONLINE_BUDDY") else { panic!("set DTM_ONLINE_BUDDY to the lobby's layout.arc") };
+        let old = std::fs::read(path).unwrap();
+        let mut new = old.clone();
+        assert!(is_lobby(&old));
+        assert!(patch(&mut new));
+        assert_eq!(old.len(), new.len());
+        let (a, b) = (files(&old), files(&new));
+        let lobby = LAYOUT.bytes().fold(0u32, |h, c| h.wrapping_mul(0x65).wrapping_add(c as u32)) as usize;
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(x.0, y.0);
+            if x.0 != lobby { assert!(x.1 == y.1, "another file changed"); }
+        }
+        // The layout still walks to its end, its panes balance, and ours are in it once.
+        let f = &b.iter().find(|f| f.0 == lobby).unwrap().1;
+        assert_eq!(u32at(f, 12).unwrap(), f.len());
+        let (mut o, mut depth, mut ours) = (u16at(f, 6).unwrap(), 0, Vec::new());
+        for _ in 0..u16at(f, 16).unwrap() {
+            let s = &f[o..o + u32at(f, o + 4).unwrap()];
+            match &s[..4] { b"pas1" => depth += 1, b"pae1" => depth -= 1, _ => {} }
+            if s.len() >= 84 && name(s).starts_with(b"Dtm") { ours.push((depth, String::from_utf8(name(s).to_vec()).unwrap())); }
+            o += s.len();
+        }
+        assert_eq!((o, depth), (f.len(), 0));
+        let names: Vec<&str> = ours.iter().map(|x| x.1.as_str()).collect();
+        assert_eq!(names, [ROOT, "DtmLobbyL", "DtmLobbyM", "DtmLobbyR", TEXT]);
+        assert!(ours[1..].iter().all(|x| x.0 == ours[0].0 + 1));
+        // A second pass leaves it alone.
+        let again = new.clone();
+        assert!(!patch(&mut new));
+        assert!(again == new);
+    }
+    #[test]
+    fn leaves_other_data_alone() {
+        for bad in [&b""[..], b"SARC", b"Yaz0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &[0u8; 64]] {
+            let mut b = bad.to_vec();
+            assert!(!is_lobby(&b));
+            assert!(!patch(&mut b));
+            assert_eq!(b, bad);
+        }
+    }
+}

@@ -206,6 +206,9 @@ unsafe fn run() {
     let mut own_since = 0u64;
     let mut round = 0u32;
     let mut last_source = u32::MAX;
+    // Lab only (TAIGA-1-US-286): phantom stations without the mod, as many as the file says, read once a second.
+    #[cfg(feature = "partner_test")]
+    let mut phantoms = 0i64;
     // Every station seen: its id, since when, and whether its last packet of ours was of another version.
     let mut seen: Vec<(i64, u64, bool)> = Vec::with_capacity(8);
     loop {
@@ -248,6 +251,15 @@ unsafe fn run() {
         let panel = PANEL_YES.load(Ordering::Relaxed);
         let frozen = panel != 0 && now.saturating_sub(panel) < FREEZE_MS && peers.iter().any(|p| p.held);
         let mut stations: Vec<(i64, bool, bool)> = Vec::with_capacity(count);
+        #[cfg(feature = "partner_test")]
+        {
+            if round % 20 == 0 {
+                let n = std::fs::read_to_string("sd:/ultimate/arena-training-probe/lobby_phantoms").ok()
+                    .and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0).clamp(0, 6);
+                if n != phantoms { record(232, n as u32, [0; 8]); phantoms = n; }
+            }
+            for i in 0..phantoms { stations.push((-1000 - i, false, true)); }
+        }
         for &station in raw.iter().take(count) {
             if station.is_null() { continue; }
             let id = (api.get_id)(station);

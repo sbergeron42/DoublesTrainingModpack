@@ -50,6 +50,8 @@ pub mod input_delay;
 mod input_record;
 mod mash;
 pub(crate) mod arena;
+pub(crate) mod arena_lobby;
+mod arena_lobby_layout;
 pub(crate) mod arena_panel;
 pub(crate) mod dlc_owned;
 pub(crate) mod arena_pause;

@@ -168,6 +168,8 @@ pub const DISPLAY:[&str;3]=["hitbox_vis","hud","frame_advantage"];
 /// damage rows are profile rows (PROFILES). The slots are the session's own (`save_states::arena_begin`).
 pub const SAVE:[&str;9]=["save_state_enable","save_state_slot","save_state_autoload","save_state_mirroring","randomize_slots",
  "save_damage_player","save_damage_limits_player","save_state_save","save_state_load"];
+/// Rows about this console's own screen outside the match (TAIGA-1-US-286): not in the catalogue, and hidden online.
+pub const LOCAL_ROWS:[&str;1]=["arena_lobby_status"];
 pub const SAVE_CPU:[&str;2]=["save_damage_cpu","save_damage_limits_cpu"];
 /// Online, a row is shown and works, or isn't shown (TAIGA-1-US-181). Shown: the CPU settings Arena runs (`GAMEPLAY`),
 /// the display rows (`DISPLAY`) and the save state rows (`SAVE`, `SAVE_CPU`). The Arena CPU fighters are picked on the
@@ -207,9 +209,12 @@ fn sync_display(app:&training_mod_tui::App<'static>){
 
 /// Every setting of the TUI, in an order both consoles build alike: root tabs, then group pages by name, then the
 /// profile tabs for profile 1 and profile 2. A slider is two rows (its ends). Rows beyond the wire's 256 are left out.
+/// `LOCAL_ROWS` stay out: each console's own, never sent, and leaving them out keeps every Row id, so a new one needs
+/// no SCHEMA bump (TAIGA-1-US-286).
 fn build_catalogue(app:&training_mod_tui::App<'static>)->Vec<Entry>{
  let mut out=Vec::new();
  let mut push=|target:u8,s:&SubMenu<'static>|{
+  if LOCAL_ROWS.contains(&s.id){return;}
   if matches!(s.submenu_type,SubMenuType::Slider){for end in 0..2{out.push(Entry{target,id:s.id,single:false,slider_end:Some(end)});}return;}
   let count=s.toggles.iter().count();
   if count==0||count>32||s.toggles.iter().any(|t|t.max>7){return;}

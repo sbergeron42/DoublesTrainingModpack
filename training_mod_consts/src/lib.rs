@@ -101,6 +101,8 @@ pub struct TrainingModpackMenu {
     pub lra_reset: OnOff,
     pub team_outlines: OnOff,
     pub team_attack: OnOff,
+    // The Arena lobby's Team Training line (TAIGA-1-US-286). A new key: older settings files load with it ON.
+    pub arena_lobby_status: OnOff,
     // Arena practice CPU fighters (TAIGA-1-US-183): each CPU's fighter is three rows (the TUI's 32-option limit) plus a
     // costume row. New keys: a settings file without them loads with Same as P1, costume 1.
     pub arena_cpu1_fighter_a: ArenaFighterA,
@@ -302,6 +304,7 @@ pub static BASE_MENU: TrainingModpackMenu = TrainingModpackMenu {
     lra_reset: OnOff::ON,
     team_outlines: OnOff::ON,
     team_attack: OnOff::ON,
+    arena_lobby_status: OnOff::ON,
     arena_cpu1_fighter_a: ArenaFighterA::SAME_AS_P1,
     arena_cpu1_fighter_b: ArenaFighterB::empty(),
     arena_cpu1_fighter_c: ArenaFighterC::empty(),
@@ -1246,6 +1249,13 @@ pub unsafe fn create_app<'a>() -> App<'a> {
         "Team Attack",
         "team_attack",
         "Teammates can hit each other in team mode, as in competitive doubles.\nOff: attacks pass through teammates.",
+        ToggleSingle,
+        false,
+    ));
+    doubles_tab_submenus.push(OnOff::to_submenu(
+        "Arena Lobby Status",
+        "arena_lobby_status",
+        "In a Battle Arena's lobby, show whether Team Training can start, or what is missing.",
         ToggleSingle,
         false,
     ));

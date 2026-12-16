@@ -67,6 +67,7 @@ pub unsafe fn dtm_handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u
     crate::common::nav::on_draw(layout_name, root_pane as *const Pane);
     if crate::arena_probe::arena_active() { super::arena::observe_layout(layout_name); }
     if crate::arena_probe::online() || super::arena_panel::active() { super::arena_panel::draw(root_pane, layout_name); }
+    if layout_name == "online_buddy" { super::arena_lobby::draw(root_pane); }
     if layout_name == "info_melee" && crate::arena_probe::arena_active() { super::arena_ui::draw(root_pane); }
     // Arena practice starts with no 3, 2, 1 (TAIGA-1-US-169): the start layout's number panes, hidden as it draws.
     if crate::arena_probe::arena_active() && super::arena_ui::is_countdown_layout(layout_name) {
@@ -286,7 +287,7 @@ static mut LAYOUT_ARC: &mut [u8; LAYOUT_ARC_SIZE] = &mut [0u8; LAYOUT_ARC_SIZE];
 /// ```
 #[skyline::hook(offset = *OFFSET_LAYOUT_ARC_MALLOC, inline)]
 unsafe fn dtm_handle_layout_arc_malloc(ctx: &mut skyline::hooks::InlineCtx) {
-    if super::arena_ui::inject(ctx) {
+    if super::arena_ui::inject(ctx) || super::arena_lobby::inject(ctx) {
         return;
     }
     if !is_training_mode() && !crate::arena_probe::arena_active() {
