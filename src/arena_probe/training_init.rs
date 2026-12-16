@@ -45,15 +45,20 @@ unsafe fn init_rules(config:usize) {
     // One handshake answer per match, taken here and reused by the CPU setup (cpu::prepare), TAIGA-1-US-177.
     let peer=super::handshake::latch();
     let slots=base()+0x5308770;
-    let valid=word(slots+0x30)==0 && word(slots+0x1c8+0x30)==0
-        && (2..8).all(|i|word(slots+i*0x1c8+0x30)==3)
-        && pointer(slots+0x40)>>56==0xc1;
+    // The two humans in any slots (TAIGA-1-US-287): a slot is the player's station number in the room. A v2.0.0 console
+    // starts only from 0 and 1.
+    let humans=super::cpu::humans();
+    let valid=humans.map_or(false,|h|pointer(slots+h[0]*0x1c8+0x40)>>56==0xc1
+        && (h==[0,1] || super::handshake::peer_any_slots()));
     // Same gate as the CPUs (cpu::prepare): practice rules only in a Team Battle Arena (TAIGA-1-US-175).
     let format=super::cpu::room_format();
     // Both humans on the same team color, picked on the ready panel (TAIGA-1-US-199).
     let team=super::cpu::practice_team();
+    // v7: the eight slots' kinds, one hex digit each, slot 0 lowest (0 human, 1 CPU, 3 empty).
+    let h=humans.unwrap_or([0,1]);
+    let kinds=(0..8).fold(0u64,|v,i|v|(word(slots+i*0x1c8+0x30) as u64&0xf)<<(i*4));
     record(48,0,[format.map_or(u64::MAX,|f|f as u64),valid as u64,peer as u64,
-        word(slots+0x34) as u64,word(slots+0x1c8+0x34) as u64,team.is_some() as u64,byte(base()+0x52c51e8) as u64,0]);
+        word(slots+h[0]*0x1c8+0x34) as u64,word(slots+h[1]*0x1c8+0x34) as u64,team.is_some() as u64,byte(base()+0x52c51e8) as u64,kinds]);
     // Practice only when every console in the Arena answered the handshake; otherwise a vanilla match.
     if !valid || format!=Some(super::cpu::TEAM_BATTLE) || !peer || team.is_none() {return;}
     // Both consoles start this practice match from the same CPU rows: the agreed picks, each CPU from its owner
@@ -151,9 +156,12 @@ unsafe fn panel_closes_on_one_color(_ctx:&mut InlineCtx) {ONE_COLOR.store(true,O
 #[skyline::hook(offset=0x18961c0)]
 unsafe fn ring_order_colors(panel:u64) {
     if !ONE_COLOR.swap(false,Ordering::Relaxed) {return original!()(panel);}
-    let keep=super::handshake::own_cpu_now().is_some() && super::cpu::room_format()==Some(super::cpu::TEAM_BATTLE);
+    let keep=super::arena_select_own_cpu().is_some();
+    if keep {super::handshake::panel_said_yes();}
     let slots=base()+0x5308770;
-    record(200,0,[keep as u64,word(slots+0x34) as u64,word(slots+0x1c8+0x34) as u64,0,0,0,0,0]);
+    // v3: the eight slots' kinds, as in operation 48.
+    let kinds=(0..8).fold(0u64,|v,i|v|(word(slots+i*0x1c8+0x30) as u64&0xf)<<(i*4));
+    record(200,0,[keep as u64,word(slots+0x34) as u64,word(slots+0x1c8+0x34) as u64,kinds,0,0,0,0]);
     if !keep {original!()(panel);}
 }
 pub fn install(){skyline::install_hooks!(init_rules,make_controller,training_constructor,end_battle,appearance_update,narration_start,panel_closes_on_one_color,ring_order_colors);}

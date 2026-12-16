@@ -26,6 +26,9 @@ pub enum Room {
     NoMod,
     /// The other player runs this mod in a version that doesn't pair with this one.
     OtherVersion,
+    /// The other player's mod pairs with this one, but it's a v2.0.0, which starts Team Training only with the players in the
+    /// Arena's first two places, and here other players left (TAIGA-1-US-287). A new Arena or an update on their side fixes it.
+    OldSeats,
     /// The other player isn't settled yet: just joined, or not heard for a moment.
     Connecting,
 }
@@ -33,9 +36,9 @@ pub enum Room {
 /// How far the handshake is with the one other console. Meaningful only with exactly one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
-pub enum Link { Connecting = 0, NoMod = 1, OtherVersion = 2 }
+pub enum Link { Connecting = 0, NoMod = 1, OtherVersion = 2, OldSeats = 3 }
 impl Link {
-    pub fn from_u8(v: u8) -> Link { match v { 1 => Link::NoMod, 2 => Link::OtherVersion, _ => Link::Connecting } }
+    pub fn from_u8(v: u8) -> Link { match v { 1 => Link::NoMod, 2 => Link::OtherVersion, 3 => Link::OldSeats, _ => Link::Connecting } }
 }
 
 /// The handshake worker's state (`handshake::STATE`), as this decision needs it.
@@ -72,6 +75,7 @@ pub fn decide(manager: Manager, team_battle: bool, others: u32, own_cpu: Option<
             Link::Connecting => Room::Connecting,
             Link::NoMod => Room::NoMod,
             Link::OtherVersion => Room::OtherVersion,
+            Link::OldSeats => Room::OldSeats,
         },
         (n, _) => Room::TooMany(n + 1),
     }
@@ -85,7 +89,7 @@ mod tests {
     #[test]
     fn ready_only_with_everything() {
         for m in ALL { for tb in [false, true] { for n in 0..9 { for own in [None, Some(0), Some(1)] {
-            for l in [Link::Connecting, Link::NoMod, Link::OtherVersion] {
+            for l in [Link::Connecting, Link::NoMod, Link::OtherVersion, Link::OldSeats] {
                 let ready = matches!(decide(m, tb, n, own, l), Room::Ready { .. });
                 assert_eq!(ready, m == Manager::Running && tb && n == 1 && own.is_some(), "{m:?} {tb} {n} {own:?} {l:?}");
             }
@@ -103,6 +107,7 @@ mod tests {
         assert_eq!(run(true, 3, None, Link::NoMod), Room::TooMany(4));
         assert_eq!(run(true, 1, None, Link::NoMod), Room::NoMod);
         assert_eq!(run(true, 1, None, Link::OtherVersion), Room::OtherVersion);
+        assert_eq!(run(true, 1, None, Link::OldSeats), Room::OldSeats);
         assert_eq!(run(true, 1, None, Link::Connecting), Room::Connecting);
         assert_eq!(run(true, 1, Some(1), Link::NoMod), Room::Ready { own_cpu: 1 }, "agreed wins over an old link");
     }
@@ -117,6 +122,6 @@ mod tests {
     }
     #[test]
     fn link_survives_its_byte() {
-        for l in [Link::Connecting, Link::NoMod, Link::OtherVersion] { assert_eq!(Link::from_u8(l as u8), l); }
+        for l in [Link::Connecting, Link::NoMod, Link::OtherVersion, Link::OldSeats] { assert_eq!(Link::from_u8(l as u8), l); }
     }
 }

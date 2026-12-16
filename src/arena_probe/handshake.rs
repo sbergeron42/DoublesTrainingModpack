@@ -129,6 +129,43 @@ unsafe fn resolve() -> Option<Api> {
 
 fn now_ms() -> u64 { tick() / 19_200 }
 
+/// TAIGA-1-US-287: when the ready panel closed with practice on (ms), 0 otherwise. For FREEZE_MS after it, or until the
+/// match's rules step (`latch`), a station that joins doesn't change this console's answer: both consoles closed the panel
+/// together, but each would see the newcomer at its own moment.
+static PANEL_YES: AtomicU64 = AtomicU64::new(0);
+/// Whether the peer's latest hello says its own answer is yes too (`both_ready`).
+static PEER_READY: AtomicBool = AtomicBool::new(false);
+/// Whether the peer also starts practice from any two match slots (`CAP_SLOTS`).
+static PEER_SLOTS: AtomicBool = AtomicBool::new(false);
+
+/// The ready panel closed with everyone on one color and practice on (training_init::ring_order_colors).
+pub fn panel_said_yes() { PANEL_YES.store(now_ms().max(1), Ordering::Relaxed); }
+/// Whether the peer starts practice from any two match slots.
+pub fn peer_any_slots() -> bool { PEER_SLOTS.load(Ordering::Relaxed) }
+
+/// Lab only: `inject-drop` in the probe folder holds "silent period" in ms, and this console neither sends nor hears for the
+/// first `silent` ms of every `period` (TAIGA-1-US-287's check that both consoles still decide the same).
+#[cfg(feature = "partner_test")]
+fn injected_silence(now: u64) -> bool {
+    static SILENT: AtomicU32 = AtomicU32::new(0);
+    static PERIOD: AtomicU32 = AtomicU32::new(0);
+    static READ_AT: AtomicU64 = AtomicU64::new(0);
+    static WAS: AtomicBool = AtomicBool::new(false);
+    if now.saturating_sub(READ_AT.load(Ordering::Relaxed)) > 2000 {
+        READ_AT.store(now, Ordering::Relaxed);
+        let text = std::fs::read_to_string(format!("{}/inject-drop", DIRECTORY)).unwrap_or_default();
+        let mut n = text.split_whitespace().filter_map(|w| w.parse::<u32>().ok());
+        SILENT.store(n.next().unwrap_or(0), Ordering::Relaxed);
+        PERIOD.store(n.next().unwrap_or(0), Ordering::Relaxed);
+    }
+    let period = PERIOD.load(Ordering::Relaxed) as u64;
+    let silent = period > 0 && now % period < SILENT.load(Ordering::Relaxed) as u64;
+    if WAS.swap(silent, Ordering::Relaxed) != silent { record(201, silent as u32, [silent as u64, now, 0, 0, 0, 0, 0, 0]); }
+    silent
+}
+#[cfg(not(feature = "partner_test"))]
+fn injected_silence(_now: u64) -> bool { false }
+
 unsafe fn installed_elsewhere() -> bool {
     HOOK_SITES.iter().any(|(offset, original)| word(base() + offset) != *original)
 }
@@ -189,6 +226,8 @@ unsafe fn run() {
             PICK.store(0, Ordering::Relaxed);
             PICK_OK.store(false, Ordering::Relaxed);
             OWN_CPU.store(NO_INDEX as u32, Ordering::Relaxed);
+            PEER_READY.store(false, Ordering::Relaxed);
+            PEER_SLOTS.store(false, Ordering::Relaxed);
             // Also without any modded peer, which the block below doesn't cover (TAIGA-1-US-286).
             COUNTS.store(0, Ordering::Relaxed);
             LINK.store(Link::Connecting as u32, Ordering::Relaxed);
@@ -205,6 +244,9 @@ unsafe fn run() {
         }
         let count = (api.get_stations)(raw.as_mut_ptr(), raw.len()).min(raw.len());
         let now = now_ms();
+        let deaf = injected_silence(now);
+        let panel = PANEL_YES.load(Ordering::Relaxed);
+        let frozen = panel != 0 && now.saturating_sub(panel) < FREEZE_MS && peers.iter().any(|p| p.held);
         let mut stations: Vec<(i64, bool, bool)> = Vec::with_capacity(count);
         for &station in raw.iter().take(count) {
             if station.is_null() { continue; }
@@ -213,6 +255,8 @@ unsafe fn run() {
             let mesh = (api.mesh_index)(station);
             let in_mesh = mesh >= 0;
             let index = if (0..NO_INDEX as i32).contains(&mesh) { mesh as u8 } else { NO_INDEX };
+            // Between the panel's yes and the match, a newcomer doesn't count (TAIGA-1-US-287).
+            if frozen && !peers.iter().any(|p| p.id == id) { (api.release)(station); continue; }
             stations.push((id, modded, in_mesh));
             let at = seen.iter().position(|s| s.0 == id).unwrap_or_else(|| { seen.push((id, now, false)); seen.len() - 1 });
             if modded {
@@ -220,6 +264,7 @@ unsafe fn run() {
                 loop {
                     let len = (api.recv)(station, channel, buffer.as_mut_ptr(), buffer.len());
                     if len < 0 { break; }
+                    if deaf { continue; }
                     let data = &buffer[..(len as usize).min(buffer.len())];
                     if other_version(data, crate::training::arena_wire::SCHEMA) { seen[at].2 = true; continue; }
                     if let Some((digest, rows)) = parse_start(data) {
@@ -231,7 +276,7 @@ unsafe fn run() {
                         }
                         continue;
                     }
-                    if let Some((heard, pick, my_index, their_own, their_held)) = parse(data, crate::training::arena_wire::SCHEMA) {
+                    if let Some((heard, pick, my_index, their_own, their_held, caps)) = parse(data, crate::training::arena_wire::SCHEMA) {
                         seen[at].2 = false;
                         match peers.iter_mut().find(|p| p.id == id) {
                             Some(p) => {
@@ -247,16 +292,20 @@ unsafe fn run() {
                                 p.my_index = my_index;
                                 p.own_digest = their_own;
                                 p.held_digest = their_held;
+                                p.caps = caps;
+                                if heard { p.last_heard = now; }
                             }
                             None => peers.push(Peer { id, last_rx: now, peer_heard: heard, since: now, pick, pick_since: now,
-                                index, my_index, own_digest: their_own, held_digest: their_held, digest_since: now }),
+                                index, my_index, own_digest: their_own, held_digest: their_held, digest_since: now,
+                                caps, last_heard: if heard { now } else { 0 }, held: false }),
                         }
                     }
                 }
-                if in_mesh {
+                if in_mesh && !deaf {
                     let hearing = peers.iter().any(|p| p.id == id && now.saturating_sub(p.last_rx) <= FRESH_MS);
                     let held_digest = HELD_ROWS.lock().map_or(0, |h| h.as_ref().map_or(0, |h| h.0));
-                    let packet = packet(hearing, own, index, own_digest, held_digest, crate::training::arena_wire::SCHEMA);
+                    let packet = packet(hearing, own, index, own_digest, held_digest, crate::training::arena_wire::SCHEMA,
+                        OWN_CAPS | if AGREED.load(Ordering::Relaxed) { CAP_READY } else { 0 });
                     (api.send)(station, channel, packet.as_ptr(), packet.len());
                     if let Some(bytes) = &start_bytes {
                         (api.send)(station, channel, bytes.as_ptr(), bytes.len());
@@ -266,13 +315,17 @@ unsafe fn run() {
             (api.release)(station);
         }
         peers.retain(|p| stations.iter().any(|s| s.0 == p.id));
+        update_holds(&mut peers, &stations, now);
         seen.retain(|s| stations.iter().any(|t| t.0 == s.0));
         let link = match seen.as_slice() {
+            [(id, ..)] if peers.iter().any(|p| p.id == *id && seats_blocked(p)) => Link::OldSeats,
             [(id, since, other)] => status::link(peers.iter().any(|p| p.id == *id), *other, now.saturating_sub(*since)),
             _ => Link::Connecting,
         };
         LINK.store(link as u32, Ordering::Relaxed);
         let (agreed, counts) = evaluate(&peers, &stations, now);
+        PEER_READY.store(both_ready(agreed, &peers), Ordering::Relaxed);
+        PEER_SLOTS.store(!peers.is_empty() && peers.iter().all(|p| p.caps & CAP_SLOTS != 0), Ordering::Relaxed);
         COUNTS.store(counts, Ordering::Relaxed);
         let mine = if agreed && counts & 0xff == 1 { own_cpu(&peers).map_or(NO_INDEX as u32, |c| c as u32) } else { NO_INDEX as u32 };
         if OWN_CPU.swap(mine, Ordering::Relaxed) != mine {
@@ -341,8 +394,11 @@ fn start_rows_worker() {
 
 /// Takes this match's decision (called where the match's rules are set up) and logs it as op 16.
 pub fn latch() -> bool {
-    let agreed = AGREED.load(Ordering::Relaxed);
+    // Both consoles' answers (TAIGA-1-US-287): the peer's comes with each of its hellos.
+    let own = AGREED.load(Ordering::Relaxed);
+    let agreed = own && PEER_READY.load(Ordering::Relaxed);
     LATCHED.store(agreed, Ordering::Relaxed);
+    let panel = PANEL_YES.swap(0, Ordering::Relaxed);
     let ok = agreed && PICK_OK.load(Ordering::Relaxed);
     let pick = if ok { PICK.load(Ordering::Relaxed) } else { 0 };
     LATCHED_PICK.store(pick, Ordering::Relaxed);
@@ -356,7 +412,7 @@ pub fn latch() -> bool {
     if let Ok(mut l) = LATCHED_START.lock() { *l = start.map(|s| s.1); }
     let counts = COUNTS.load(Ordering::Relaxed) as u64;
     record(16, agreed as u32, [agreed as u64, STATE.load(Ordering::Relaxed) as u64, counts & 0xff, counts >> 8 & 0xff,
-        counts >> 16 & 0xff, counts >> 24, 0, 0]);
+        counts >> 16 & 0xff, counts >> 24, own as u64, if panel == 0 { 0 } else { now_ms().saturating_sub(panel) }]);
     agreed
 }
 

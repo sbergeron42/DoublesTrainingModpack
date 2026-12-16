@@ -26,6 +26,21 @@ pub const START_MAGIC: [u8; 4] = *b"DTMS";
 pub const NO_INDEX: u8 = 0xff;
 pub const FRESH_MS: u64 = 1000;
 pub const STABLE_MS: u64 = 1000;
+/// TAIGA-1-US-287: an agreed station stays agreed through a silence this long while it is still in the Arena, so one late
+/// packet can't give the two consoles different answers for a match. Only between builds with `CAP_HOLD`.
+pub const HOLD_MS: u64 = 10_000;
+/// TAIGA-1-US-287: how long the answer given as the ready panel closes ignores stations that join after it. The match's
+/// rules step came 0.9 to 1.2 s after the panel in 491 logged matches.
+pub const FREEZE_MS: u64 = 5000;
+/// TAIGA-1-US-287: one more hello byte after the v2.0.0 fields, which a v2.0.0 reads past (`parse` there checks only the
+/// least length). 0 or absent: a v2.0.0 console.
+/// `CAP_SLOTS`: practice starts with the players in any two match slots, not only 0 and 1 (a room that had other players).
+pub const CAP_SLOTS: u8 = 1;
+/// `CAP_HOLD`: keeps its answer through `HOLD_MS` and sends `CAP_READY`.
+pub const CAP_HOLD: u8 = 2;
+/// `CAP_READY`: the sender's own answer now. Practice needs both consoles' answers to be yes.
+pub const CAP_READY: u8 = 4;
+pub const OWN_CAPS: u8 = CAP_SLOTS | CAP_HOLD;
 
 #[derive(Clone, Copy, Default)]
 pub struct Peer {
@@ -35,6 +50,40 @@ pub struct Peer {
     /// TAIGA-1-US-198: the digest of the peer's own start rows, the digest of the start rows it holds from us, and when
     /// either last changed.
     pub own_digest: u32, pub held_digest: u32, pub digest_since: u64,
+    /// TAIGA-1-US-287: the peer's capability byte, when it last said it hears us, and whether it's agreed and held.
+    pub caps: u8, pub last_heard: u64, pub held: bool,
+}
+
+/// Whether two stations can't practice because of where they sit (TAIGA-1-US-287): a match slot is the player's station
+/// number, and a v2.0.0 console starts practice only with the players in slots 0 and 1. After other players leave, the two
+/// who stay keep their numbers. A room like that needs `CAP_SLOTS` on both, else the match is a normal one on both.
+pub fn seats_blocked(p: &Peer) -> bool {
+    if p.caps & CAP_SLOTS != 0 || p.index == NO_INDEX || p.my_index == NO_INDEX { return false; }
+    p.index.max(p.my_index) > 1
+}
+
+/// Marks the peers `evaluate` keeps through a silence (TAIGA-1-US-287): set once a station is agreed by the plain rule,
+/// cleared after HOLD_MS without a hello that says it hears us. Both sides measure the same silence: the one that hears
+/// nothing, and the one whose hellos aren't arriving (the other's say "not heard").
+pub fn update_holds(peers: &mut [Peer], stations: &[(i64, bool, bool)], now: u64) {
+    for p in peers.iter_mut() {
+        let strict = stations.iter().any(|s| s.0 == p.id && plainly_agreed(p, s, now));
+        if p.caps & CAP_HOLD == 0 || now.saturating_sub(p.last_heard) > HOLD_MS { p.held = false; }
+        else if strict { p.held = true; }
+    }
+}
+
+fn plainly_agreed(p: &Peer, (_, is_modded, in_mesh): &(i64, bool, bool), now: u64) -> bool {
+    *is_modded && *in_mesh && p.peer_heard && now.saturating_sub(p.last_rx) <= FRESH_MS
+        && now.saturating_sub(p.since) >= STABLE_MS
+}
+
+/// How long a peer may be silent before its picks and start rows stop counting: as long as it stays agreed.
+fn silence_ok(p: &Peer, now: u64) -> bool { p.held || now.saturating_sub(p.last_rx) <= FRESH_MS }
+
+/// Both consoles' answers for this match (TAIGA-1-US-287): ours, and the peer's latest one if its build sends it.
+pub fn both_ready(agreed: bool, peers: &[Peer]) -> bool {
+    agreed && peers.iter().all(|p| p.caps & CAP_HOLD == 0 || p.caps & CAP_READY != 0)
 }
 
 /// Which CPU is this console's own (TAIGA-1-US-184): the console with the lower mesh index picks CPU 1, the other CPU 2.
@@ -70,7 +119,7 @@ pub fn owned_change(old: [u8; 4], new: [u8; 4], cpu: Option<usize>) -> bool {
 /// Otherwise None: both CPUs as P1 (all zero), the old default, the same on both consoles.
 pub fn agreed_pick(own: [u8; 4], own_since: u64, peers: &[Peer], agreed: bool, now: u64) -> Option<[u8; 4]> {
     let (Some(mine), [p]) = (own_cpu(peers), peers) else { return None };
-    if !agreed || now.saturating_sub(p.last_rx) > FRESH_MS || now.saturating_sub(p.pick_since.max(own_since)) < STABLE_MS {
+    if !agreed || !silence_ok(p, now) || now.saturating_sub(p.pick_since.max(own_since)) < STABLE_MS {
         return None;
     }
     Some(if mine == 0 { [own[0], own[1], p.pick[2], p.pick[3]] } else { [p.pick[0], p.pick[1], own[2], own[3]] })
@@ -78,11 +127,11 @@ pub fn agreed_pick(own: [u8; 4], own_since: u64, peers: &[Peer], agreed: bool, n
 
 /// A hello: magic, protocol, whether we hear the station, our four pick bytes, the station's mesh index as we see it,
 /// the digest of our own start rows and the digest of the start rows we hold from the station (TAIGA-1-US-198), and the
-/// menu catalogue's SCHEMA (TAIGA-1-US-213).
-pub fn packet(hearing: bool, pick: [u8; 4], your_index: u8, own_digest: u32, held_digest: u32, schema: u16) -> [u8; 21] {
+/// menu catalogue's SCHEMA (TAIGA-1-US-213), and the capability byte (TAIGA-1-US-287).
+pub fn packet(hearing: bool, pick: [u8; 4], your_index: u8, own_digest: u32, held_digest: u32, schema: u16, caps: u8) -> [u8; 22] {
     let (o, h, c) = (own_digest.to_le_bytes(), held_digest.to_le_bytes(), schema.to_le_bytes());
     [MAGIC[0], MAGIC[1], MAGIC[2], MAGIC[3], PROTOCOL, hearing as u8, pick[0], pick[1], pick[2], pick[3], your_index,
-        o[0], o[1], o[2], o[3], h[0], h[1], h[2], h[3], c[0], c[1]]
+        o[0], o[1], o[2], o[3], h[0], h[1], h[2], h[3], c[0], c[1], caps]
 }
 
 /// One start row: the session catalogue's row number, the toggle (or slider byte) and the value, as `send_start`
@@ -132,7 +181,7 @@ pub fn parse_start(packet: &[u8]) -> Option<(u32, Vec<StartRow>)> {
 /// Some(true) = use own rows, Some(false) = use the held rows, None = the old path (Row commands in the match).
 pub fn start_source(peers: &[Peer], agreed: bool, own_digest: u32, held_digest: u32, now: u64) -> Option<bool> {
     let (Some(cpu), [p]) = (own_cpu(peers), peers) else { return None };
-    if !agreed || now.saturating_sub(p.last_rx) > FRESH_MS { return None; }
+    if !agreed || !silence_ok(p, now) { return None; }
     if cpu == 0 {
         (own_digest != 0 && p.held_digest == own_digest && now.saturating_sub(p.digest_since) >= STABLE_MS).then_some(true)
     } else {
@@ -140,19 +189,17 @@ pub fn start_source(peers: &[Peer], agreed: bool, own_digest: u32, held_digest: 
     }
 }
 
-/// Every connected station agreed: modded, in the mesh, heard within FRESH_MS, hearing us, for STABLE_MS.
+/// Every connected station agreed: modded, in the mesh, heard within FRESH_MS, hearing us, for STABLE_MS; or agreed before
+/// and held through a silence (`update_holds`). Never while the seats are blocked (`seats_blocked`).
 pub fn evaluate(peers: &[Peer], stations: &[(i64, bool, bool)], now: u64) -> (bool, u32) {
     let mut modded = 0u32;
     let mut mesh = 0u32;
     let mut agreed = 0u32;
-    for (id, is_modded, in_mesh) in stations {
-        modded += *is_modded as u32;
-        mesh += *in_mesh as u32;
-        if let Some(p) = peers.iter().find(|p| p.id == *id) {
-            if *is_modded && *in_mesh && p.peer_heard && now.saturating_sub(p.last_rx) <= FRESH_MS
-                && now.saturating_sub(p.since) >= STABLE_MS {
-                agreed += 1;
-            }
+    for s in stations {
+        modded += s.1 as u32;
+        mesh += s.2 as u32;
+        if let Some(p) = peers.iter().find(|p| p.id == s.0) {
+            if (p.held || plainly_agreed(p, s, now)) && !seats_blocked(p) { agreed += 1; }
         }
     }
     let n = stations.len() as u32;
@@ -160,13 +207,15 @@ pub fn evaluate(peers: &[Peer], stations: &[(i64, bool, bool)], now: u64) -> (bo
 }
 
 /// A hello's fields: heard, the sender's picks, our mesh index as the sender sees it, the sender's own start-rows
-/// digest, and the digest of the start rows it holds from us. None also when its SCHEMA isn't ours (TAIGA-1-US-213).
-pub fn parse(packet: &[u8], schema: u16) -> Option<(bool, [u8; 4], u8, u32, u32)> {
+/// digest, the digest of the start rows it holds from us, and its capability byte (0 from a v2.0.0, TAIGA-1-US-287). None
+/// also when its SCHEMA isn't ours (TAIGA-1-US-213).
+pub fn parse(packet: &[u8], schema: u16) -> Option<(bool, [u8; 4], u8, u32, u32, u8)> {
     if packet.len() < 21 || packet[..4] != MAGIC || packet[4] != PROTOCOL || packet[19..21] != schema.to_le_bytes() {
         return None;
     }
     let u = |i: usize| u32::from_le_bytes([packet[i], packet[i + 1], packet[i + 2], packet[i + 3]]);
-    Some((packet[5] != 0, [packet[6], packet[7], packet[8], packet[9]], packet[10], u(11), u(15)))
+    Some((packet[5] != 0, [packet[6], packet[7], packet[8], packet[9]], packet[10], u(11), u(15),
+        packet.get(21).copied().unwrap_or(0)))
 }
 
 /// A packet of ours from a version that doesn't pair with this one: our magic with another PROTOCOL, or a hello with
@@ -196,20 +245,20 @@ mod tests {
     }
     #[test]
     fn parses_only_our_packets() {
-        assert_eq!(parse(&packet(true, [3, 1, 70, 7], 1, 9, 8, 29), 29), Some((true, [3, 1, 70, 7], 1, 9, 8)));
-        assert_eq!(parse(&packet(false, [0; 4], NO_INDEX, 0, 0, 29), 29), Some((false, [0; 4], NO_INDEX, 0, 0)));
-        assert_eq!(parse(&packet(true, [0; 4], 1, 9, 8, 26), 29), None, "another SCHEMA never pairs");
+        assert_eq!(parse(&packet(true, [3, 1, 70, 7], 1, 9, 8, 29, 0), 29), Some((true, [3, 1, 70, 7], 1, 9, 8, 0)));
+        assert_eq!(parse(&packet(false, [0; 4], NO_INDEX, 0, 0, 29, 0), 29), Some((false, [0; 4], NO_INDEX, 0, 0, 0)));
+        assert_eq!(parse(&packet(true, [0; 4], 1, 9, 8, 26, 0), 29), None, "another SCHEMA never pairs");
         assert_eq!(parse(b"DTMH\x02\x01\0\0\0\0", 29), None, "protocol 2 (#81) never pairs");
         assert_eq!(parse(b"DTMH\x05\x01\0\0\0\0\0", 29), None, "protocol 5 (#87) never pairs");
-        assert_eq!(parse(&packet(true, [0; 4], 1, 9, 8, 29)[..20], 29), None, "too short for the SCHEMA");
-        let mut eight = packet(true, [0; 4], 1, 9, 8, 29); eight[4] = 8;
+        assert_eq!(parse(&packet(true, [0; 4], 1, 9, 8, 29, 0)[..20], 29), None, "too short for the SCHEMA");
+        let mut eight = packet(true, [0; 4], 1, 9, 8, 29, 0); eight[4] = 8;
         assert_eq!(parse(&eight[..19], 29), None, "protocol 8 (Build 8) never pairs");
         assert_eq!(parse(b"XXXX\x06\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 29), None);
         assert_eq!(parse(b"DTM", 29), None);
     }
     #[test]
     fn tells_another_version_from_no_mod() {
-        let ours = packet(true, [0; 4], 1, 9, 8, 29);
+        let ours = packet(true, [0; 4], 1, 9, 8, 29, OWN_CAPS);
         assert!(!other_version(&ours, 29));
         assert!(other_version(&ours, 30), "another SCHEMA");
         let mut old = ours; old[4] = PROTOCOL - 1;
@@ -282,7 +331,7 @@ mod tests {
         assert_eq!(parse_start(&bad), None, "digest mismatch");
         assert_eq!(parse_start(&p[..p.len() - 1]), None, "cut short");
         assert_eq!(start_packet(&rows, 22), None, "too big for the channel");
-        assert_eq!(parse_start(&packet(true, [0; 4], 1, 0, 0, 29)), None, "a hello isn't a start packet");
+        assert_eq!(parse_start(&packet(true, [0; 4], 1, 0, 0, 29, 0)), None, "a hello isn't a start packet");
     }
     #[test]
     fn start_rows_from_the_cpu1_owner_once_echoed() {
@@ -300,5 +349,77 @@ mod tests {
         assert_eq!(start_source(&peer(0, 1, 44, 0, 0), false, 0, 44, 5000), None, "handshake not agreed");
         assert_eq!(start_source(&peer(NO_INDEX, 1, 44, 0, 0), true, 0, 44, 5000), None, "roles unknown");
         assert_eq!(start_source(&[], true, 44, 44, 5000), None);
+    }
+    /// TAIGA-1-US-287.
+    #[test]
+    fn a_v2_0_0_reads_the_new_hello_and_the_other_way() {
+        let p = packet(true, [3, 1, 70, 7], 1, 9, 8, 29, OWN_CAPS | CAP_READY);
+        assert_eq!(&p[..4], b"DTMH");
+        assert_eq!(p[4], 10, "the same PROTOCOL as v2.0.0");
+        assert!(p.len() >= 21 && p[19..21] == 29u16.to_le_bytes(), "what v2.0.0 checks: 21 bytes or more, the SCHEMA at 19");
+        assert_eq!(parse(&p[..21], 29), Some((true, [3, 1, 70, 7], 1, 9, 8, 0)), "a v2.0.0 hello: no capabilities");
+        assert_eq!(parse(&p, 29).unwrap().5, OWN_CAPS | CAP_READY);
+    }
+    fn seated(index: u8, my_index: u8, caps: u8) -> [Peer; 1] {
+        [Peer { id: 7, last_rx: 5000, last_heard: 5000, peer_heard: true, index, my_index, caps, ..Default::default() }]
+    }
+    #[test]
+    fn players_left_in_any_seats_agree_when_both_builds_know() {
+        let s = [(7i64, true, true)];
+        for (a, b) in [(0u8, 1u8), (1, 0), (0, 2), (0, 3), (1, 2), (3, 5), (2, 0), (3, 0)] {
+            assert!(evaluate(&seated(a, b, OWN_CAPS), &s, 5000).0, "{a} {b}");
+            assert_eq!(evaluate(&seated(a, b, 0), &s, 5000).0, a.max(b) == 1, "a v2.0.0 peer only in seats 0 and 1: {a} {b}");
+        }
+    }
+    #[test]
+    fn an_agreed_station_survives_a_silence_both_ways() {
+        let s = [(7i64, true, true)];
+        // It stops being heard at 5000: agreed until HOLD_MS after it last heard us.
+        let mut p = seated(1, 0, OWN_CAPS);
+        update_holds(&mut p, &s, 5000);
+        for now in [5500, 6500, 9000, 15000] {
+            update_holds(&mut p, &s, now);
+            assert!(evaluate(&p, &s, now).0, "{now}");
+            assert_eq!(agreed_pick([5, 2, 0, 0], 0, &p, true, now), Some([5, 2, 0, 0]), "the picks hold too");
+        }
+        update_holds(&mut p, &s, 15001);
+        assert!(!evaluate(&p, &s, 15001).0, "too long");
+        // The other side: it keeps hearing hellos that say "not heard".
+        let mut p = seated(0, 1, OWN_CAPS);
+        update_holds(&mut p, &s, 5000);
+        p[0].peer_heard = false; p[0].last_rx = 12000;
+        update_holds(&mut p, &s, 12000);
+        assert!(evaluate(&p, &s, 12000).0);
+        p[0].last_rx = 15001;
+        update_holds(&mut p, &s, 15001);
+        assert!(!evaluate(&p, &s, 15001).0);
+        // Back after the silence: no second's wait while held (`since` restarts with the first packet).
+        let mut p = seated(1, 0, OWN_CAPS);
+        update_holds(&mut p, &s, 5000);
+        p[0].last_rx = 8000; p[0].last_heard = 8000; p[0].since = 8000;
+        update_holds(&mut p, &s, 8000);
+        assert!(evaluate(&p, &s, 8000).0);
+    }
+    #[test]
+    fn no_hold_for_a_v2_0_0_or_before_it_agreed_or_after_it_left() {
+        let s = [(7i64, true, true)];
+        let mut p = seated(1, 0, 0);
+        update_holds(&mut p, &s, 5000);
+        assert!(!evaluate(&p, &s, 6500).0, "v2.0.0 drops after a second, so we do too");
+        let mut p = seated(1, 0, OWN_CAPS);
+        p[0].since = 4500;
+        update_holds(&mut p, &s, 5000);
+        assert!(!evaluate(&p, &s, 5000).0, "not agreed yet: nothing to hold");
+        let mut p = seated(1, 0, OWN_CAPS);
+        update_holds(&mut p, &s, 5000);
+        assert!(!evaluate(&p, &[], 5000).0, "it left");
+        assert!(!evaluate(&p, &[(7, true, true), (8, false, true)], 5000).0, "another player joined");
+    }
+    #[test]
+    fn practice_needs_both_answers() {
+        assert!(both_ready(true, &seated(1, 0, OWN_CAPS | CAP_READY)));
+        assert!(!both_ready(true, &seated(1, 0, OWN_CAPS)), "the peer says no");
+        assert!(!both_ready(false, &seated(1, 0, OWN_CAPS | CAP_READY)), "we say no");
+        assert!(both_ready(true, &seated(1, 0, 0)), "a v2.0.0 doesn't say");
     }
 }
