@@ -156,7 +156,7 @@ unsafe fn panel_closes_on_one_color(_ctx:&mut InlineCtx) {ONE_COLOR.store(true,O
 #[skyline::hook(offset=0x18961c0)]
 unsafe fn ring_order_colors(panel:u64) {
     if !ONE_COLOR.swap(false,Ordering::Relaxed) {return original!()(panel);}
-    let keep=super::handshake::own_cpu_now().is_some() && super::cpu::room_format()==Some(super::cpu::TEAM_BATTLE);
+    let keep=super::arena_select_own_cpu().is_some();
     if keep {super::handshake::panel_said_yes();}
     let slots=base()+0x5308770;
     // v3: the eight slots' kinds, as in operation 48.
