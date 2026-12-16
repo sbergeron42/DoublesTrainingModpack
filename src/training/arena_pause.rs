@@ -28,12 +28,21 @@ unsafe fn consume(manager:usize)->u64{
  if super::arena::active()&&returned%120==0 {crate::arena_probe::record(105,0,[returned as u64,ok,core::ptr::read_volatile((manager+0xd) as *const u8) as u64,core::ptr::read_volatile((manager+776) as *const u64),core::ptr::read_volatile((manager+848) as *const u64),word(0x52b92e8) as u64,word(0x52b92ec) as u64,CLOCK.load(Ordering::Relaxed) as u64]);}
  if ok!=0&&super::arena::active(){
   let mask=core::ptr::read_volatile((manager+0xd) as *const u8);
-  if mask==3 {
+  // One channel per match slot: 0 and 1 in a plain two-player room, but 0 and 3 after two other players left
+  // (TAIGA-1-US-287). The fighters are entries 0 and 1 there too, so this frame's copy is handed over as 0 and 1.
+  let seats=crate::arena_probe::human_slots();
+  if mask==1u8<<seats[0]|1u8<<seats[1] {
    let tick=CLOCK.fetch_add(1,Ordering::Relaxed)+1;
    let mut words=[0u32;2];let mut raw=[0u64;2];
+   let channel=|i:usize|(manager+0x2b8+i*8) as *mut u64;
+   for i in 0..2 {raw[i]=core::ptr::read_volatile(channel(seats[i]));}
+   if seats!=[0,1] {
+    for s in &seats {core::ptr::write_volatile(channel(*s),0);}
+    for i in 0..2 {core::ptr::write_volatile(channel(i),raw[i]);}
+   }
    for i in 0..2 {
-    let cell=(manager+0x2b8+i*8) as *mut u64;
-    raw[i]=core::ptr::read_volatile(cell);words[i]=super::arena_wire::frame_payload(raw[i]);
+    let cell=channel(i);
+    words[i]=super::arena_wire::frame_payload(raw[i]);
     let gameplay=super::arena_wire::gameplay_input(raw[i]);
     // Consume only the synchronized output copy, after the native queue pop.
     // Never modify the packet/history queue or feed payload sticks to fighters.

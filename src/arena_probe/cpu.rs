@@ -15,6 +15,7 @@ static CPU_TEAM: AtomicU32 = AtomicU32::new(1);
 /// CPUs take the lowest free slots. One CPU did not change the 45 fps of TAIGA-1-US-172: the cost was the Arena draw code,
 /// not the CPUs.
 static SEATS: AtomicU32 = AtomicU32::new(0x3210);
+pub(super) fn human_seats() -> [usize;2] { let s=seats(); [s[0],s[1]] }
 fn seats() -> [usize;4] { let s=SEATS.load(Ordering::Relaxed); core::array::from_fn(|i|(s>>(i*4)&0xf) as usize) }
 /// Arena practice runs only in a Team Battle Arena (TAIGA-1-US-175). The room's Format byte is the same on host and
 /// guest before match setup (agent repo knowledge/arena-room-settings.md): 1 = 4-Player Smash, 2 = 3-Player Smash,

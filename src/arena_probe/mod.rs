@@ -253,6 +253,9 @@ pub fn main() {
 }
 
 pub fn arena_active() -> bool { cpu::active() }
+/// The two players' match slots in this practice match, lowest first: 0 and 1 unless other players left the room before
+/// (TAIGA-1-US-287). The game's synchronized input channels go by them; the fighters are entries 0 and 1 either way.
+pub fn human_slots() -> [usize; 2] { cpu::human_seats() }
 /// This console's own CPU for the Arena character select (TAIGA-1-US-184): Some(0) = CPU 1, Some(1) = CPU 2, only in a
 /// Team Battle Arena where every console runs the mod (handshake agreed) and there are exactly two consoles.
 pub fn arena_select_own_cpu() -> Option<usize> {
