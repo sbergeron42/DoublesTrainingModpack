@@ -48,7 +48,7 @@ fn line(room: Room) -> (String, [u8; 4]) {
         Room::Alone => ("Team Training: waiting for a second player", WAIT),
         Room::TooMany(n) => return (format!("Team Training: {} players here (needs 2)", n), MISSING),
         Room::NotTeamBattle => ("Team Training: Arena format isn't Team Battle", MISSING),
-        Room::NoMod => ("Team Training: other player doesn't have the mod", MISSING),
+        Room::NoMod => ("Other player is missing the mod or pia-manager", MISSING),
         Room::OtherVersion => ("Team Training: other player's mod version differs", MISSING),
         Room::OldSeats => ("Other player must update the mod (or use a new Arena)", MISSING),
         Room::NoManager => ("Team Training: pia-manager 2.0.0 is missing", MISSING),

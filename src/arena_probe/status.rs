@@ -22,7 +22,7 @@ pub enum Room {
     Alone,
     /// More than one other player; the number of players in the Arena, this one included.
     TooMany(u32),
-    /// The other player doesn't run this mod.
+    /// The other player doesn't run this mod, or runs it without libssbu_pia_manager.nro: silent either way.
     NoMod,
     /// The other player runs this mod in a version that doesn't pair with this one.
     OtherVersion,
@@ -45,8 +45,9 @@ impl Link {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Manager { Starting, Missing, WrongApi, NoChannel, Running }
 
-/// How long a station may stay silent on our channel before it counts as a console without the mod.
-pub const SETTLE_MS: u64 = 5000;
+/// How long a station may stay silent on our channel before it counts as a console without the mod. Two consoles agree
+/// 1.1 to 1.3 s after one joins (2026-12-16); a slower one shows the wrong answer only until it's heard.
+pub const SETTLE_MS: u64 = 3000;
 
 /// A station's link. `ours`: a hello of our version was ever heard from it. `other`: its last packet with our magic was of
 /// another version. `age`: since it was first seen. `ssbu_pia_manager` alone (Online Deluxe) isn't the mod, so the
