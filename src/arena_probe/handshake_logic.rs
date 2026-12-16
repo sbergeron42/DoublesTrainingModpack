@@ -258,7 +258,7 @@ mod tests {
     }
     #[test]
     fn tells_another_version_from_no_mod() {
-        let ours = packet(true, [0; 4], 1, 9, 8, 29);
+        let ours = packet(true, [0; 4], 1, 9, 8, 29, OWN_CAPS);
         assert!(!other_version(&ours, 29));
         assert!(other_version(&ours, 30), "another SCHEMA");
         let mut old = ours; old[4] = PROTOCOL - 1;
