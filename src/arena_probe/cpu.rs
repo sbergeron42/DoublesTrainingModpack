@@ -10,9 +10,12 @@ static PREPARING: AtomicBool = AtomicBool::new(false);
 static SETUPS: AtomicU32 = AtomicU32::new(0);
 /// The CPUs' team for this match, for `finalize`.
 static CPU_TEAM: AtomicU32 = AtomicU32::new(1);
-/// Arena practice CPUs fill slots 2..CPU_END (two CPUs). One CPU did not change the 45 fps of TAIGA-1-US-172: the
-/// cost was the Arena draw code, not the CPUs.
-const CPU_END: usize = 4;
+/// This match's human and CPU slots, one hex digit each, for `finalize`: human, human, CPU, CPU (TAIGA-1-US-287). A slot is
+/// the player's station number in the room, so after other players left the humans can be in 0 and 2, or 0 and 3; the two
+/// CPUs take the lowest free slots. One CPU did not change the 45 fps of TAIGA-1-US-172: the cost was the Arena draw code,
+/// not the CPUs.
+static SEATS: AtomicU32 = AtomicU32::new(0x3210);
+fn seats() -> [usize;4] { let s=SEATS.load(Ordering::Relaxed); core::array::from_fn(|i|(s>>(i*4)&0xf) as usize) }
 /// Arena practice runs only in a Team Battle Arena (TAIGA-1-US-175). The room's Format byte is the same on host and
 /// guest before match setup (agent repo knowledge/arena-room-settings.md): 1 = 4-Player Smash, 2 = 3-Player Smash,
 /// 3 = 1-on-1, 4 = Team Battle. Every other Arena, and Team Battle with three or four humans, stays vanilla.
@@ -23,7 +26,12 @@ const SLOT_TEAM: usize = 0x34;
 /// The two humans' team if they picked the same color, which is what asks for practice; None is a vanilla match. Read by
 /// the rules step (training_init) and the CPU setup below, after both humans' slots are filled in.
 pub(super) unsafe fn practice_team() -> Option<u32> {
-    super::teams::practice_team(word(base()+SLOT+SLOT_TEAM), word(base()+SLOT+STRIDE+SLOT_TEAM))
+    let h=humans()?;
+    super::teams::practice_team(word(base()+SLOT+h[0]*STRIDE+SLOT_TEAM), word(base()+SLOT+h[1]*STRIDE+SLOT_TEAM))
+}
+/// The two humans' match slots, when they are the only ones in the match (teams::human_slots).
+pub(super) unsafe fn humans() -> Option<[usize;2]> {
+    super::teams::human_slots(core::array::from_fn(|i|word(base()+SLOT+i*STRIDE+0x30)))
 }
 /// The team rule (0x710530a9c0). With it on, the fighter setup gives each fighter its slot's team when at least two teams
 /// are in use (0x71017ac9d0); off, its player number. The game turns it off as the ready panel closes with everyone on one
@@ -78,11 +86,13 @@ unsafe fn prepare() {
         let mut kinds=[0u64;8];
         for i in 0..8 { kinds[i]=word(base()+SLOT+i*STRIDE+0x30) as u64; }
         note(10,ordinal,kinds);
-        let hash=pointer(base()+SLOT+0x40) as u64;
-        // Both humans already assigned, all later slots unused, a resolved character.
+        let seated=humans();
+        let h=seated.unwrap_or([0,1]);
+        let hash=pointer(base()+SLOT+h[0]*STRIDE+0x40) as u64;
+        // Two humans already assigned, every other slot unused, a resolved character.
         // No lobby, spectator-only, four-human, Quickplay or Training activation.
         let format=room_format();
-        let humans=kinds[0]==0 && kinds[1]==0 && kinds[2..].iter().all(|v|*v==3)
+        let humans=seated.is_some() && (h==[0,1] || super::handshake::peer_any_slots())
             && hash>>56==0xc1 && hash&0xffffffffff!=0;
         // Two humans in a Team Battle Arena: the CPUs make it the 2v2 the format expects. Both consoles must run the
         // mod (TAIGA-1-US-177): the handshake's answer as latched by this match's rules setup (training_init).
@@ -93,14 +103,16 @@ unsafe fn prepare() {
         let cpus=super::teams::cpu_team(team.unwrap_or(0));
         CPU_TEAM.store(cpus,Ordering::Relaxed);
         note(15,ordinal,[format.map_or(u64::MAX,|f|f as u64),humans as u64,valid as u64,peer as u64,
-            word(base()+SLOT+SLOT_TEAM) as u64,word(base()+SLOT+STRIDE+SLOT_TEAM) as u64,cpus as u64,byte(base()+TEAM_RULE) as u64]);
+            word(base()+SLOT+h[0]*STRIDE+SLOT_TEAM) as u64,word(base()+SLOT+h[1]*STRIDE+SLOT_TEAM) as u64,cpus as u64,byte(base()+TEAM_RULE) as u64]);
         ACTIVE.store(false,Ordering::Relaxed);
         // The mod menu's CPU picks as both consoles agreed them (handshake, TAIGA-1-US-183); fighter 0 = Same as P1.
         let pick=super::handshake::latched_pick();
         if valid {
-            let src=base()+SLOT;
-            for slot in 2..CPU_END {
-            let dst=src+slot*STRIDE;
+            let src=base()+SLOT+h[0]*STRIDE;
+            let c=super::teams::cpu_slots(h);
+            SEATS.store((h[0]|h[1]<<4|c[0]<<8|c[1]<<12) as u32,Ordering::Relaxed);
+            for (n,slot) in c.into_iter().enumerate() {
+            let dst=base()+SLOT+slot*STRIDE;
             // Copy only the inline fighter selection/rule portion, not station,
             // account, name, controller, or owning pointer records. The native
             // empty slot's station byte and separate controller record stay intact.
@@ -108,10 +120,10 @@ unsafe fn prepare() {
             put32(dst+0x28,(slot+1) as u32); // native one-based slot index
             put32(dst+0x30,1); // CPU kind
             put32(dst+SLOT_TEAM,cpus); // both CPUs on one team, never the humans' (TAIGA-1-US-199)
-            put8(dst+0x48,(byte(src+0x48)+slot as u8-1)%8);
+            put8(dst+0x48,(byte(src+0x48)+n as u8+1)%8);
             // The CPU's select level (TAIGA-1-US-214; was always 1): its console's CPU panel, Lv. 3 if never chosen.
-            put8(dst+0x49,crate::training::arena::pick_level(pick[(slot-2)*2+1]));
-            let (fighter,costume)=(pick[(slot-2)*2] as usize,pick[(slot-2)*2+1]);
+            put8(dst+0x49,crate::training::arena::pick_level(pick[n*2+1]));
+            let (fighter,costume)=(pick[n*2] as usize,pick[n*2+1]);
             if let Some(name)=fighter.checked_sub(1).and_then(|i|training_mod_consts::ARENA_CPU_FIGHTERS.get(i)) {
                 // The two ui_chara hashes (40 bits each; the upper bytes are the game's tag, kept) and the costume.
                 let ui=smash::hash40(&format!("ui_chara_{}",name));
@@ -145,22 +157,34 @@ unsafe fn prepare() {
 
 #[skyline::hook(offset=0x1789230)]
 unsafe fn finalize() {
+    let [h0,h1,c0,c1]=seats();
+    let info=|slot:usize|base()+0x52c5730+slot*0x260;
     let eligible=PREPARING.load(Ordering::Relaxed) && ACTIVE.load(Ordering::Relaxed)
         && word(base()+0x53050f0)==ARENA
-        && (2..CPU_END).all(|s|byte(base()+0x52c5730+s*0x260+10)==1)
-        && byte(base()+0x52c573a)==0 && byte(base()+0x52c599a)==0
-        && word(base()+0x5314494)==3;
+        && [c0,c1].iter().all(|s|byte(info(*s)+10)==1)
+        && byte(info(h0)+10)==0 && byte(info(h1)+10)==0
+        && word(base()+0x5314494)==1<<h0|1<<h1;
     original!()();
     if eligible {
-        for slot in 2..CPU_END {
-        let p=base()+0x52c5730+slot*0x260;
+        // The humans' fighter entries are 0 and 1 and the CPUs' 2 and 3 whatever their slots (TAIGA-1-US-287): +0x14 is
+        // the fighter manager's index, the slot's own number by default, and everything else here and in the game goes
+        // from slot to entry through it. The whole mod expects the players at 0 and 1.
+        for (n,slot) in [h0,h1].into_iter().enumerate() {
+            let p=info(slot);
+            note(13,slot as u32,[word(p+0xc) as u64,word(p+0x10) as u64,word(p+0x14) as u64,word(p+0x1c) as u64,
+                word(p+0x24) as u64,n as u64,word(base()+0x5314494) as u64,SEATS.load(Ordering::Relaxed) as u64]);
+            if word(p+0x14)!=n as u32 {put32(p+0x14,n as u32);}
+        }
+        for (n,slot) in [c0,c1].into_iter().enumerate() {
+        let entry=n as u32+2;
+        let p=info(slot);
         let after=byte(p+10);
         // Arena's mask rejects slots 2/3. Keep the network mask unchanged and
         // give this local CPU its own fighter index, no controller selector.
         put8(p+10,1);
-        put32(p+0xc,slot as u32);
-        put32(p+0x10,(slot+1) as u32);
-        put32(p+0x14,slot as u32);
+        put32(p+0xc,entry);
+        put32(p+0x10,entry+1);
+        put32(p+0x14,entry);
         put32(p+0x1c,u32::MAX);
         put32(p+0x24,CPU_TEAM.load(Ordering::Relaxed)); // the team, as the game's own setup has it in a team battle
         note(14,slot as u32,[1,after as u64,word(base()+0x5314494) as u64,
