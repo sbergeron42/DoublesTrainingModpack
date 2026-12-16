@@ -36,9 +36,9 @@ pub enum Room {
 /// How far the handshake is with the one other console. Meaningful only with exactly one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
-pub enum Link { Connecting = 0, NoMod = 1, OtherVersion = 2, OldSeats = 3 }
+pub enum Link { Connecting = 0, NoMod = 1, OtherVersion = 2 }
 impl Link {
-    pub fn from_u8(v: u8) -> Link { match v { 1 => Link::NoMod, 2 => Link::OtherVersion, 3 => Link::OldSeats, _ => Link::Connecting } }
+    pub fn from_u8(v: u8) -> Link { match v { 1 => Link::NoMod, 2 => Link::OtherVersion, _ => Link::Connecting } }
 }
 
 /// The handshake worker's state (`handshake::STATE`), as this decision needs it.
@@ -57,9 +57,15 @@ pub fn link(ours: bool, other: bool, age: u64) -> Link {
     else { Link::NoMod }
 }
 
+/// Whether a v2.0.0 console refuses this room's seats (TAIGA-1-US-287). `members`: the room's stations, one bit each. A match
+/// slot is the player's station number, given as the first free one at the join and kept when others leave; a v2.0.0 starts
+/// practice only with the players in slots 0 and 1. `any_slots`: the other console's build takes any two.
+pub fn old_seats(members: u32, any_slots: bool) -> bool { !any_slots && members & !0b11 != 0 }
+
 /// The room's answer. `others`: the other consoles in the Arena. `own_cpu`: the handshake's, Some only while the one other
-/// console is agreed and both mesh indexes are known (any two values: after a kick they need not be 0 and 1).
-pub fn decide(manager: Manager, team_battle: bool, others: u32, own_cpu: Option<usize>, link: Link) -> Room {
+/// console is agreed and both mesh indexes are known (any two values: after a kick they need not be 0 and 1). `old_seats`:
+/// the two aren't in the Arena's first two places and the other console is a v2.0.0 (`old_seats`, TAIGA-1-US-287).
+pub fn decide(manager: Manager, team_battle: bool, others: u32, own_cpu: Option<usize>, old_seats: bool, link: Link) -> Room {
     match manager {
         Manager::Missing => return Room::NoManager,
         Manager::WrongApi => return Room::WrongManager,
@@ -70,12 +76,12 @@ pub fn decide(manager: Manager, team_battle: bool, others: u32, own_cpu: Option<
     if manager == Manager::Starting { return Room::Connecting; }
     match (others, own_cpu) {
         (0, _) => Room::Alone,
+        (1, Some(_)) if old_seats => Room::OldSeats,
         (1, Some(own_cpu)) => Room::Ready { own_cpu },
         (1, None) => match link {
             Link::Connecting => Room::Connecting,
             Link::NoMod => Room::NoMod,
             Link::OtherVersion => Room::OtherVersion,
-            Link::OldSeats => Room::OldSeats,
         },
         (n, _) => Room::TooMany(n + 1),
     }
@@ -89,27 +95,38 @@ mod tests {
     #[test]
     fn ready_only_with_everything() {
         for m in ALL { for tb in [false, true] { for n in 0..9 { for own in [None, Some(0), Some(1)] {
-            for l in [Link::Connecting, Link::NoMod, Link::OtherVersion, Link::OldSeats] {
-                let ready = matches!(decide(m, tb, n, own, l), Room::Ready { .. });
-                assert_eq!(ready, m == Manager::Running && tb && n == 1 && own.is_some(), "{m:?} {tb} {n} {own:?} {l:?}");
+            for l in [Link::Connecting, Link::NoMod, Link::OtherVersion] {
+                for old in [false, true] {
+                    let ready = matches!(decide(m, tb, n, own, old, l), Room::Ready { .. });
+                    assert_eq!(ready, m == Manager::Running && tb && n == 1 && own.is_some() && !old, "{m:?} {tb} {n} {own:?} {old} {l:?}");
+                }
             }
         } } } }
     }
     #[test]
     fn the_first_thing_missing() {
-        let run = |tb, n, own, l| decide(Manager::Running, tb, n, own, l);
-        assert_eq!(decide(Manager::Missing, false, 0, None, Link::Connecting), Room::NoManager);
-        assert_eq!(decide(Manager::WrongApi, true, 1, None, Link::Connecting), Room::WrongManager);
-        assert_eq!(decide(Manager::NoChannel, true, 1, None, Link::Connecting), Room::NoChannel);
-        assert_eq!(decide(Manager::Starting, true, 1, None, Link::Connecting), Room::Connecting);
+        let run = |tb, n, own, l| decide(Manager::Running, tb, n, own, false, l);
+        assert_eq!(decide(Manager::Missing, false, 0, None, false, Link::Connecting), Room::NoManager);
+        assert_eq!(decide(Manager::WrongApi, true, 1, None, false, Link::Connecting), Room::WrongManager);
+        assert_eq!(decide(Manager::NoChannel, true, 1, None, false, Link::Connecting), Room::NoChannel);
+        assert_eq!(decide(Manager::Starting, true, 1, None, false, Link::Connecting), Room::Connecting);
         assert_eq!(run(false, 1, Some(0), Link::Connecting), Room::NotTeamBattle);
         assert_eq!(run(true, 0, None, Link::NoMod), Room::Alone);
         assert_eq!(run(true, 3, None, Link::NoMod), Room::TooMany(4));
         assert_eq!(run(true, 1, None, Link::NoMod), Room::NoMod);
         assert_eq!(run(true, 1, None, Link::OtherVersion), Room::OtherVersion);
-        assert_eq!(run(true, 1, None, Link::OldSeats), Room::OldSeats);
+        assert_eq!(decide(Manager::Running, true, 1, Some(0), true, Link::Connecting), Room::OldSeats);
+        assert_eq!(decide(Manager::Running, true, 1, None, true, Link::NoMod), Room::NoMod, "no mod comes first");
         assert_eq!(run(true, 1, None, Link::Connecting), Room::Connecting);
         assert_eq!(run(true, 1, Some(1), Link::NoMod), Room::Ready { own_cpu: 1 }, "agreed wins over an old link");
+    }
+    #[test]
+    fn a_v2_0_0_needs_the_first_two_places() {
+        assert!(!old_seats(0b0011, false), "host and first guest");
+        for members in [0b0101u32, 0b1001, 0b0110, 0b1010, 0b1000_0001] {
+            assert!(old_seats(members, false), "{members:b}");
+            assert!(!old_seats(members, true), "both builds take any two: {members:b}");
+        }
     }
     #[test]
     fn a_silent_station_gets_time_first() {
@@ -122,6 +139,6 @@ mod tests {
     }
     #[test]
     fn link_survives_its_byte() {
-        for l in [Link::Connecting, Link::NoMod, Link::OtherVersion, Link::OldSeats] { assert_eq!(Link::from_u8(l as u8), l); }
+        for l in [Link::Connecting, Link::NoMod, Link::OtherVersion] { assert_eq!(Link::from_u8(l as u8), l); }
     }
 }

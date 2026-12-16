@@ -266,7 +266,8 @@ pub fn arena_select_own_cpu() -> Option<usize> {
 pub fn room_status() -> status::Room {
     let (manager, others, link) = handshake::room_inputs();
     let team_battle = unsafe { cpu::room_format() } == Some(cpu::TEAM_BATTLE);
-    status::decide(manager, team_battle, others, handshake::own_cpu_now(), link)
+    let old_seats = status::old_seats(unsafe { cpu::room_members() }, handshake::peer_any_slots());
+    status::decide(manager, team_battle, others, handshake::own_cpu_now(), old_seats, link)
 }
 /// Online with exactly one other console, both running the mod (handshake agreed): the Arena select's CPU pick may
 /// apply (TAIGA-1-US-184). An atomic load, cheap enough for every draw.

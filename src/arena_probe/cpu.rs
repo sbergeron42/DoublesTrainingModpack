@@ -49,16 +49,20 @@ pub(super) unsafe fn release_team_rule() {
 }
 const ROOM_HOLDER: usize = 0x52c4c58;
 const ROOM_FORMAT: usize = 0x9dc7;
-/// The current Arena room's Format, read from *(*(*(main + 0x52c4c58) + 8) + 0x88) + 0x9dc7; None without a room.
-pub(super) unsafe fn room_format() -> Option<u8> {
+const ROOM_MEMBERS: usize = 0xa000;
+/// The current Arena room: *(*(*(main + 0x52c4c58) + 8) + 0x88); None without one.
+unsafe fn room() -> Option<usize> {
     let holder = pointer(base()+ROOM_HOLDER);
     if holder==0 {return None;}
     let manager = pointer(holder+8);
     if manager==0 {return None;}
     let room = pointer(manager+0x88);
-    if room==0 {return None;}
-    Some(byte(room+ROOM_FORMAT))
+    if room==0 {None} else {Some(room)}
 }
+/// The room's Format.
+pub(super) unsafe fn room_format() -> Option<u8> { room().map(|r|byte(r+ROOM_FORMAT)) }
+/// The stations in the room, one bit each (TAIGA-1-US-287); 0 without a room. A player's bit number is its match slot.
+pub(super) unsafe fn room_members() -> u32 { room().map_or(0,|r|word(r+ROOM_MEMBERS)) }
 
 const EXPECTED: [(usize, [u8;16]); 5] = [
     (0x178e200, [0xfc,0x6f,0xba,0xa9,0xfa,0x67,0x01,0xa9,0xf8,0x5f,0x02,0xa9,0xf6,0x57,0x03,0xa9]),
