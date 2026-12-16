@@ -8,6 +8,8 @@
 //! The panes are copies of the lobby's own "The Ring" label: its pill, in three parts so a wider one keeps its round ends,
 //! and its text. They take the label's materials, so the game draws them as any label of this screen.
 
+use core::convert::TryInto;
+
 pub const ROOT: &str = "DtmLobby";
 pub const TEXT: &str = "DtmLobbyText";
 pub const LAYOUT: &str = "blyt/online_buddy.bflyt";
@@ -59,12 +61,12 @@ fn panes(picture: &[u8], text: &[u8], parent: &[u8]) -> Option<Vec<u8>> {
     out.extend(b"pas1\x08\0\0\0");
     let middle = WIDTH - 2.0 * CAP;
     for (i, (x, w, u0, u1)) in [(-(middle + CAP) / 2.0, CAP, 0.0, CAP_U), (0.0, middle, CAP_U, 1.0 - CAP_U),
-        ((middle + CAP) / 2.0, CAP, 1.0 - CAP_U, 1.0)].into_iter().enumerate() {
+        ((middle + CAP) / 2.0, CAP, 1.0 - CAP_U, 1.0)].iter().copied().enumerate() {
         let mut p = picture.to_vec();
         rename(&mut p, ["DtmLobbyL", "DtmLobbyM", "DtmLobbyR"][i]);
         place(&mut p, x, 0.0, w, HEIGHT);
         // Four corners: left top, right top, left bottom, right bottom.
-        for (c, u) in [u0, u1, u0, u1].into_iter().enumerate() { pf(&mut p, 0x68 + c * 8, u); }
+        for (c, u) in [u0, u1, u0, u1].iter().copied().enumerate() { pf(&mut p, 0x68 + c * 8, u); }
         out.extend(p);
     }
     let mut t = text[..0xac].to_vec();

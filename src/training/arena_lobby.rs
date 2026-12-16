@@ -14,6 +14,7 @@ use super::arena_lobby_layout as layout;
 use crate::arena_probe::{record, room_status, status::Room};
 use crate::common::text_box::SmashTextBox;
 use crate::common::MENU;
+use crate::training::ui::pane_guard::SmashPane;
 use training_mod_consts::OnOff;
 use training_mod_sync::*;
 
