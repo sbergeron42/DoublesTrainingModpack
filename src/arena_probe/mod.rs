@@ -19,6 +19,8 @@ mod cpu;
 pub(crate) mod handshake;
 pub mod ko_count;
 mod training_init;
+#[cfg(feature = "partner_test")]
+mod lab_seats;
 const SIGNATURES: [(usize, [u8; 16]); 3] = [
     (0x1740140, [0xe9,0x23,0xb9,0x6d,0xfc,0x6f,0x01,0xa9,0xfa,0x67,0x02,0xa9,0xf8,0x5f,0x03,0xa9]),
     (0x1746780, [0xff,0x03,0x02,0xd1,0xe8,0x23,0x00,0xfd,0xf7,0x27,0x00,0xf9,0xf6,0x57,0x05,0xa9]),
@@ -241,6 +243,8 @@ pub fn main() {
         training_init::install();
         handshake::install();
         ko_count::install();
+        #[cfg(feature = "partner_test")]
+        lab_seats::install();
     }
     if observe {
         let _ = std::thread::Builder::new().name("report_observer".into()).stack_size(0x10000)

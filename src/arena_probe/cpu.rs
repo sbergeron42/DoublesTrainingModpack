@@ -111,7 +111,7 @@ unsafe fn prepare() {
             let src=base()+SLOT+h[0]*STRIDE;
             let c=super::teams::cpu_slots(h);
             SEATS.store((h[0]|h[1]<<4|c[0]<<8|c[1]<<12) as u32,Ordering::Relaxed);
-            for (n,slot) in c.into_iter().enumerate() {
+            for (n,slot) in c.iter().copied().enumerate() {
             let dst=base()+SLOT+slot*STRIDE;
             // Copy only the inline fighter selection/rule portion, not station,
             // account, name, controller, or owning pointer records. The native
@@ -169,13 +169,13 @@ unsafe fn finalize() {
         // The humans' fighter entries are 0 and 1 and the CPUs' 2 and 3 whatever their slots (TAIGA-1-US-287): +0x14 is
         // the fighter manager's index, the slot's own number by default, and everything else here and in the game goes
         // from slot to entry through it. The whole mod expects the players at 0 and 1.
-        for (n,slot) in [h0,h1].into_iter().enumerate() {
+        for (n,slot) in [h0,h1].iter().copied().enumerate() {
             let p=info(slot);
             note(13,slot as u32,[word(p+0xc) as u64,word(p+0x10) as u64,word(p+0x14) as u64,word(p+0x1c) as u64,
                 word(p+0x24) as u64,n as u64,word(base()+0x5314494) as u64,SEATS.load(Ordering::Relaxed) as u64]);
             if word(p+0x14)!=n as u32 {put32(p+0x14,n as u32);}
         }
-        for (n,slot) in [c0,c1].into_iter().enumerate() {
+        for (n,slot) in [c0,c1].iter().copied().enumerate() {
         let entry=n as u32+2;
         let p=info(slot);
         let after=byte(p+10);
