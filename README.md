@@ -1,15 +1,11 @@
 # Doubles Training Modpack
 
-<a href="https://sbergeron42.github.io/DoublesTrainingModpack/"><img src="https://sbergeron42.github.io/DoublesTrainingModpack/auto-install.svg" width="120" alt="auto install"></a>
+Turns Smash Ultimate's Training mode into a doubles lab: up to 4 humans and up to 3 CPUs.
 
-The button opens the installer, a page in your browser. Choose your SD card there and it installs or updates the mod for you:
+<a href="https://sbergeron42.github.io/DoublesTrainingModpack/"><img src="https://sbergeron42.github.io/DoublesTrainingModpack/auto-install.svg" width="120" alt="auto install"></a><br>
+<sub>Opens the installer in your browser. Choose your SD card and it installs or updates the mod.</sub>
 
-<a href="https://sbergeron42.github.io/DoublesTrainingModpack/"><img src="./photos/doubles/installer.png" width="480" alt="The installer page after an install: Done. Ready for online practice"></a>
-
-A fork of the [Ultimate Training Modpack](https://github.com/jugeeya/UltimateTrainingModpack) that turns Smash
-Ultimate's Training mode into a doubles lab: up to 4 humans and up to 3 CPUs.
-Credit to jugeeya and other contributors, who made the menus,
-save states and CPU options this mod builds on.
+<a href="https://sbergeron42.github.io/DoublesTrainingModpack/"><img src="./photos/doubles/installer.png" width="830" alt="The installer page after an install: Done. Ready for online practice"></a>
 
 # Install
 
@@ -19,6 +15,9 @@ computer, choose your Switch's SD card and click Install. It adds everything the
 clash with it.
 
 To install by hand, get the [latest release](https://github.com/sbergeron42/DoublesTrainingModpack/releases/latest).
+
+This is a fork of the [Ultimate Training Modpack](https://github.com/jugeeya/UltimateTrainingModpack). Credit to jugeeya
+and other contributors, who made the menus, save states and CPU options this mod builds on.
 
 <p align="center">
 <img src="./photos/doubles/doubles-match.gif" width="640">
