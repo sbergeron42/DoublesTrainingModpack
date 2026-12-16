@@ -2,6 +2,10 @@
 
 <a href="https://sbergeron42.github.io/DoublesTrainingModpack/"><img src="https://sbergeron42.github.io/DoublesTrainingModpack/auto-install.svg" width="120" alt="auto install"></a>
 
+The button opens the installer, a page in your browser. Choose your SD card there and it installs or updates the mod for you:
+
+<a href="https://sbergeron42.github.io/DoublesTrainingModpack/"><img src="./photos/doubles/installer.png" width="480" alt="The installer page after an install: Done. Ready for online practice"></a>
+
 A fork of the [Ultimate Training Modpack](https://github.com/jugeeya/UltimateTrainingModpack) that turns Smash
 Ultimate's Training mode into a doubles lab: up to 4 humans and up to 3 CPUs.
 Credit to jugeeya and other contributors, who made the menus,
