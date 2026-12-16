@@ -3,8 +3,10 @@
     python sd-check/publish.py             gets the release, tests the page, asks, then publishes
     python sd-check/publish.py --check     stops before publishing
     python sd-check/publish.py --yes       publishes without asking
+    python sd-check/publish.py --ci        the same, with only the tests that need no extra plugin files
 
-Run it after each release that has libdubs_training_modpack.nro and doubles_partner_kits.zip attached. Needs gh (signed in), git and
+GitHub runs it with --ci after each release (.github/workflows/installer-page.yml); by hand it's for changes to the page itself.
+A release needs libdubs_training_modpack.nro and doubles_partner_kits.zip attached. Needs gh (signed in), git and
 node. Nothing goes online unless every test passes. The page is the gh-pages branch; this never touches another branch.
 """
 import argparse
@@ -43,12 +45,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--check', action='store_true')
     ap.add_argument('--yes', action='store_true')
+    ap.add_argument('--ci', action='store_true')
     args = ap.parse_args()
-    if not (FIXTURES / 'rel').is_dir():
+    if not args.ci and not (FIXTURES / 'rel').is_dir():
         sys.exit('No test files at %s. Set SD_CHECK_FIXTURES to their folder.' % FIXTURES)
 
     version = make_files.main()
-    if subprocess.run(['node', str(HERE / 'test.mjs'), str(FIXTURES / 'rel'), str(FIXTURES)]).returncode:
+    folders = [] if args.ci else [str(FIXTURES / 'rel'), str(FIXTURES)]
+    if subprocess.run(['node', str(HERE / 'test.mjs'), *folders]).returncode:
         sys.exit('A test failed. Nothing was published.')
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -68,7 +72,7 @@ def main():
         print('\nTo publish, with version %s of the mod:\n%s' % (version, changes))
         if args.check:
             return
-        if not args.yes and input('\nPublish? [y/N] ').strip().lower() != 'y':
+        if not (args.yes or args.ci) and input('\nPublish? [y/N] ').strip().lower() != 'y':
             sys.exit('Nothing was published.')
         git(site, 'commit', '-q', '-m', 'SD card page: version %s of the mod' % version)
         git(site, 'push', '-q', 'origin', 'gh-pages')

@@ -1,6 +1,7 @@
 // Runs the page's scan and rules on real plugin files.
 //   node sd-check/test.mjs <folder of official release files> <folder with L/ (ladder pack) and M/ (known good set)> [folder to write a fixed card to]
 // On Sean's PC both are in Dev/Doubles Training Mod/sd-check-fixtures (rel/, and L/ and M/ in the folder itself).
+//   node sd-check/test.mjs      without the folders: only the tests that need nothing but the hosted files (GitHub runs these)
 // The plugin files aren't in the repo (they belong to other projects), so the two folders are arguments. The fix tests use the
 // hosted files: run make_files.py first.
 import fs from 'node:fs';
@@ -15,7 +16,7 @@ const load = () => new Function(code + '\nreturn { scan, judge, readNro, identif
 const { scan, judge, readNro, identify, report, planFix, applyFix, undoFix, lastFix, FILES, PLUGINS, BACKUP } = load();
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 
-const [rel, sets] = process.argv.slice(2);
+const [rel = '', sets = ''] = process.argv.slice(2);
 const L = n => path.join(sets, 'L', `lib${n}.nro`), M = n => path.join(sets, 'M', `lib${n}.nro`);
 const file = (name, src) => ({ name, kind: 'file', size: async () => src.length, bytes: async () => new Uint8Array(src) });
 const tree = (name, o) => Buffer.isBuffer(o) ? file(name, o) : { name, kind: 'dir', children: async () => Object.entries(o).map(([k, v]) => tree(k, v)) };
@@ -36,7 +37,8 @@ const dtm = { dubs_training_modpack: DTM }, mgr = pick(M, 'ssbu_pia_manager'), o
 const PM = 'libssbu_pia_manager.nro', UL = 'libultimate_latency.nro', SP = 'libsmash_present.nro', UTM = 'libtraining_modpack.nro';
 const mortality = () => ({ ...Object.fromEntries(fs.readdirSync(path.join(sets, 'M')).map(x => [x, path.join(sets, 'M', x)])), 'libdubs_training_modpack.nro': DTM });
 let n = 0;
-const test = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const releaseTest = async (name, fn) => { await fn(); n++; console.log('ok', name); };
+const test = async (name, fn) => { if (sets) await releaseTest(name, fn); };   // needs the two folders
 
 await test('ladder pack alone: add the mod, replace the manager, remove two', async () =>
   assert.deepEqual(todo((await run(card(ladder))).f), ['bad Add libdubs_training_modpack.nro', `bad Remove ${SP}`, `bad Remove ${UL}`, `bad Remove ${UTM}`, `bad Replace ${PM}`].sort()));
@@ -118,7 +120,7 @@ const copy = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Buffe
 const flat = (o, at = '') => Object.entries(o).flatMap(([k, v]) => k === BACKUP ? [] : Buffer.isBuffer(v) ? [[at + k, v.toString('latin1')]] : flat(v, at + k + '/')).sort((a, b) => a[0] < b[0] ? -1 : 1);
 const hosted = async key => new Uint8Array(fs.readFileSync(new URL('./files/' + FILES[key].path, import.meta.url)));
 const names = o => Object.keys(o.atmosphere.contents['01006a800016e000'].romfs.skyline.plugins).sort();
-const UL_CONFIG = Buffer.from(fs.readFileSync(path.join(sets, 'ul-config-original.toml')));
+const UL_CONFIG = sets ? fs.readFileSync(path.join(sets, 'ul-config-original.toml')) : X;
 const full = files => { const c = card(files, { partner: false }); c.atmosphere.contents['00FF0000A11CE0FF'] = { 'exefs.nsp': X, flags: { 'boot2.flag': Buffer.from('f') } }; c.ultimate = { ultimate_latency: { 'config.toml': UL_CONFIG }, mods: { skin: { a: X } } }; return c; };
 async function fixed(c, opt) {
   const disk = new Disk(c), r = await scan(tree('D', c)), plan = planFix(r, opt), res = await applyFix(disk.root, plan, hosted);
@@ -186,7 +188,7 @@ function page({ next = false } = {}) {
 }
 const small = files => { const c = full(files); c.ultimate.TrainingModpack = { partner: { hurt: { 'a.bin': Buffer.from('old'), 'b.bin': X }, kit: { '1.kit': X } } }; return c; };
 
-await test('install: from scratch, on a card with nothing but Atmosphere', async () => {
+await releaseTest('install: from scratch, on a card with nothing but Atmosphere', async () => {
   for (const c of [{ atmosphere: {} }, { atmosphere: { contents: { '01006A800016E000': { exefs: { subsdk9: X } } } } }]) {
     const was = flat(c), { disk, plan, res, after } = await fixed(c), t = c.atmosphere.contents['01006A800016E000'];
     assert.equal(plan.goal, 'install'); assert.equal(plan.say[0], 'Add Skyline, which loads plugins'); assert.deepEqual(after.f, []);
@@ -198,7 +200,7 @@ await test('install: from scratch, on a card with nothing but Atmosphere', async
 await test('a Skyline that is already there is left alone', async () => {
   const c = card(ladder); await fixed(c); assert.equal(c.atmosphere.contents['01006a800016e000'].exefs.subsdk9.toString(), 'x');
 });
-await test('install: a card with only Skyline gets everything the mod needs', async () => {
+await releaseTest('install: a card with only Skyline gets everything the mod needs', async () => {
   const c = card({}, { partner: false }), was = flat(c), { disk, plan, res, after } = await fixed(c);
   assert.equal(plan.goal, 'install'); assert.deepEqual(todo(after.f), []); assert.equal(after.f.length, 0);
   assert.deepEqual(names(c), ['libdubs_training_modpack.nro', 'libnro_hook.nro', 'libparam_hook.nro', PM]);
@@ -206,7 +208,7 @@ await test('install: a card with only Skyline gets everything the mod needs', as
   console.log('    ' + plan.say.join('; '));
   await undoFix(disk.root, res.folder); assert.deepEqual(flat(c), was);
 });
-await test('install: no plugins folder yet', async () => {
+await releaseTest('install: no plugins folder yet', async () => {
   const c = card({}, { partner: false }); delete c.atmosphere.contents['01006a800016e000'].romfs;
   const { after } = await fixed(c); assert.deepEqual(todo(after.f), []);
 });
@@ -219,6 +221,11 @@ await test('update: an online version that is out of date gets the new one and i
   assert.equal(hurt['a.bin'].toString(), 'new hurt/a.bin'); assert.ok(hurt['b.bin']);
   assert.deepEqual((await p.undoFix(disk.root, folder)).left, []); assert.deepEqual(flat(c), was);
 });
+await releaseTest('update: a card this page installed gets the next release', async () => {
+  const c = card({}, { partner: false }); await fixed(c);
+  const p = page({ next: true }), disk = new Disk(c), r = await p.scan(tree('D', c)), plan = p.planFix(r); assert.equal(plan.goal, 'update');
+  await p.applyFix(disk.root, plan, p.get); assert.deepEqual(p.judge(await p.scan(tree('D', c))), []);
+});
 await test('update: version 1.x, also under another file name', async () => {
   const old = path.join(rel, '3800993c9ccf.nro');
   for (const name of ['dubs_training_modpack', 'libdubs_training_modpack (2).nro']) {
@@ -230,7 +237,7 @@ await test('update: a build that is not a release is left alone', async () => {
   const { r, f } = await run(small({ ...base, ...mgr, dubs_training_modpack: Buffer.concat([DTM, X]) }));
   assert.deepEqual(todo(f), []); assert.equal(planFix(r).goal, 'fix'); assert.deepEqual(planFix(r).ops, []); assert.ok(f.some(x => /Not a released version/.test(x.why)));
 });
-await test('the hosted mod is the newest release and works with the hosted pia-manager', async () => {
+await releaseTest('the hosted mod is the newest release and works with the hosted pia-manager', async () => {
   const d = identify('libdubs_training_modpack.nro', readNro(await hosted('dubs'))), m = identify(PM, readNro(await hosted('manager')));
   assert.equal(load().MOD_RELEASES[FILES.dubs.sha.slice(0, 16)], FILES.dubs.version); assert.ok(d.online); assert.equal(m.pia, 3);
 });

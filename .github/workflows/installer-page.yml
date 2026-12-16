@@ -1,0 +1,56 @@
+name: Installer page
+
+# Puts each new release on https://sbergeron42.github.io/DoublesTrainingModpack/. A release starts it at once, if the tagged
+# commit has this file. The hourly check catches the rest: other branches, and files attached after the release went out.
+on:
+  release:
+    types: [published, released, deleted]
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write   # push the gh-pages branch
+  pages: write      # ask GitHub to build it
+
+concurrency: installer-page
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SITE: https://sbergeron42.github.io/DoublesTrainingModpack
+    steps:
+      - name: Is the page behind the latest release?
+        id: behind
+        run: |
+          gh api "repos/$REPO/releases/latest" > latest.json
+          curl -fsS --retry 3 "$SITE/?t=$(date +%s)" > page.html
+          sha() { jq -r --arg n "$1" '.assets[] | select(.name == $n) | .digest // "" | sub("sha256:"; "")' latest.json; }
+          go=false
+          for f in libdubs_training_modpack.nro doubles_partner_kits.zip; do
+            s=$(sha "$f")
+            if [ -z "$s" ]; then
+              echo "::warning::The latest release has no $f, so the page stays on the version it has. Attach it and the page updates within the hour."
+              go=false
+              break
+            fi
+            grep -q "$s" page.html || go=true
+          done
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then go=true; fi
+          echo "go=$go" | tee -a "$GITHUB_OUTPUT"
+      - if: steps.behind.outputs.go == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - if: steps.behind.outputs.go == 'true'
+        name: Test and publish
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh auth setup-git
+          python3 sd-check/publish.py --ci

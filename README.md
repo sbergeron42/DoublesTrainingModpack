@@ -291,7 +291,8 @@ ring first (step 3).</i></p>
 
 # Build
 
-The installer page is in `sd-check/`; `python sd-check/publish.py` puts the latest release on it.
+The installer page is in `sd-check/`; GitHub puts each new release on it by itself (within the hour at most).
+After changing the page, run `python sd-check/publish.py`.
 
 Needs nightly Rust (see `rust-toolchain.toml`) and [cargo-skyline](https://github.com/jam1garner/cargo-skyline).
 
