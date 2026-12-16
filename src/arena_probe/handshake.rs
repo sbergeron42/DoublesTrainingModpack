@@ -330,7 +330,6 @@ unsafe fn run() {
         update_holds(&mut peers, &stations, now);
         seen.retain(|s| stations.iter().any(|t| t.0 == s.0));
         let link = match seen.as_slice() {
-            [(id, ..)] if peers.iter().any(|p| p.id == *id && seats_blocked(p)) => Link::OldSeats,
             [(id, since, other)] => status::link(peers.iter().any(|p| p.id == *id), *other, now.saturating_sub(*since)),
             _ => Link::Connecting,
         };

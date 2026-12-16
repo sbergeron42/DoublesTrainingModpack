@@ -253,6 +253,9 @@ pub fn main() {
 }
 
 pub fn arena_active() -> bool { cpu::active() }
+/// The two players' match slots in this practice match, lowest first: 0 and 1 unless other players left the room before
+/// (TAIGA-1-US-287). The game's synchronized input channels go by them; the fighters are entries 0 and 1 either way.
+pub fn human_slots() -> [usize; 2] { cpu::human_seats() }
 /// This console's own CPU for the Arena character select (TAIGA-1-US-184): Some(0) = CPU 1, Some(1) = CPU 2, only in a
 /// Team Battle Arena where every console runs the mod (handshake agreed) and there are exactly two consoles.
 pub fn arena_select_own_cpu() -> Option<usize> {
@@ -266,7 +269,8 @@ pub fn arena_select_own_cpu() -> Option<usize> {
 pub fn room_status() -> status::Room {
     let (manager, others, link) = handshake::room_inputs();
     let team_battle = unsafe { cpu::room_format() } == Some(cpu::TEAM_BATTLE);
-    status::decide(manager, team_battle, others, handshake::own_cpu_now(), link)
+    let old_seats = status::old_seats(unsafe { cpu::room_members() }, handshake::peer_any_slots());
+    status::decide(manager, team_battle, others, handshake::own_cpu_now(), old_seats, link)
 }
 /// Online with exactly one other console, both running the mod (handshake agreed): the Arena select's CPU pick may
 /// apply (TAIGA-1-US-184). An atomic load, cheap enough for every draw.

@@ -54,14 +54,6 @@ pub struct Peer {
     pub caps: u8, pub last_heard: u64, pub held: bool,
 }
 
-/// Whether two stations can't practice because of where they sit (TAIGA-1-US-287): a match slot is the player's station
-/// number, and a v2.0.0 console starts practice only with the players in slots 0 and 1. After other players leave, the two
-/// who stay keep their numbers. A room like that needs `CAP_SLOTS` on both, else the match is a normal one on both.
-pub fn seats_blocked(p: &Peer) -> bool {
-    if p.caps & CAP_SLOTS != 0 || p.index == NO_INDEX || p.my_index == NO_INDEX { return false; }
-    p.index.max(p.my_index) > 1
-}
-
 /// Marks the peers `evaluate` keeps through a silence (TAIGA-1-US-287): set once a station is agreed by the plain rule,
 /// cleared after HOLD_MS without a hello that says it hears us. Both sides measure the same silence: the one that hears
 /// nothing, and the one whose hellos aren't arriving (the other's say "not heard").
@@ -190,7 +182,7 @@ pub fn start_source(peers: &[Peer], agreed: bool, own_digest: u32, held_digest: 
 }
 
 /// Every connected station agreed: modded, in the mesh, heard within FRESH_MS, hearing us, for STABLE_MS; or agreed before
-/// and held through a silence (`update_holds`). Never while the seats are blocked (`seats_blocked`).
+/// and held through a silence (`update_holds`).
 pub fn evaluate(peers: &[Peer], stations: &[(i64, bool, bool)], now: u64) -> (bool, u32) {
     let mut modded = 0u32;
     let mut mesh = 0u32;
@@ -199,7 +191,7 @@ pub fn evaluate(peers: &[Peer], stations: &[(i64, bool, bool)], now: u64) -> (bo
         modded += s.1 as u32;
         mesh += s.2 as u32;
         if let Some(p) = peers.iter().find(|p| p.id == s.0) {
-            if (p.held || plainly_agreed(p, s, now)) && !seats_blocked(p) { agreed += 1; }
+            if p.held || plainly_agreed(p, s, now) { agreed += 1; }
         }
     }
     let n = stations.len() as u32;
@@ -362,14 +354,6 @@ mod tests {
     }
     fn seated(index: u8, my_index: u8, caps: u8) -> [Peer; 1] {
         [Peer { id: 7, last_rx: 5000, last_heard: 5000, peer_heard: true, index, my_index, caps, ..Default::default() }]
-    }
-    #[test]
-    fn players_left_in_any_seats_agree_when_both_builds_know() {
-        let s = [(7i64, true, true)];
-        for (a, b) in [(0u8, 1u8), (1, 0), (0, 2), (0, 3), (1, 2), (3, 5), (2, 0), (3, 0)] {
-            assert!(evaluate(&seated(a, b, OWN_CAPS), &s, 5000).0, "{a} {b}");
-            assert_eq!(evaluate(&seated(a, b, 0), &s, 5000).0, a.max(b) == 1, "a v2.0.0 peer only in seats 0 and 1: {a} {b}");
-        }
     }
     #[test]
     fn an_agreed_station_survives_a_silence_both_ways() {

@@ -161,7 +161,7 @@ unsafe fn ring_order_colors(panel:u64) {
     let slots=base()+0x5308770;
     // v3: the eight slots' kinds, as in operation 48.
     let kinds=(0..8).fold(0u64,|v,i|v|(word(slots+i*0x1c8+0x30) as u64&0xf)<<(i*4));
-    record(200,0,[keep as u64,word(slots+0x34) as u64,word(slots+0x1c8+0x34) as u64,kinds,0,0,0,0]);
+    record(200,0,[keep as u64,word(slots+0x34) as u64,word(slots+0x1c8+0x34) as u64,kinds,super::cpu::room_members() as u64,0,0,0]);
     if !keep {original!()(panel);}
 }
 pub fn install(){skyline::install_hooks!(init_rules,make_controller,training_constructor,end_battle,appearance_update,narration_start,panel_closes_on_one_color,ring_order_colors);}
