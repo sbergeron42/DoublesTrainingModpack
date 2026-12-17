@@ -40,10 +40,10 @@ let n = 0;
 const releaseTest = async (name, fn) => { await fn(); n++; console.log('ok', name); };
 const test = async (name, fn) => { if (sets) await releaseTest(name, fn); };   // needs the two folders
 
-await test('ladder pack alone: add the mod, replace the manager, remove two', async () =>
-  assert.deepEqual(todo((await run(card(ladder))).f), ['bad Add libdubs_training_modpack.nro', `bad Remove ${SP}`, `bad Remove ${UL}`, `bad Remove ${UTM}`, `bad Replace ${PM}`].sort()));
+await test('ladder pack alone: add the mod, replace the manager, patch Ultimate Latency', async () =>
+  assert.deepEqual(todo((await run(card(ladder))).f), ['bad Add libdubs_training_modpack.nro', `bad Patch ${UL}`, `bad Remove ${UTM}`, `bad Replace ${PM}`].sort()));
 await test('ladder pack + mod (X did nothing)', async () =>
-  assert.deepEqual(todo((await run(card({ ...ladder, ...dtm }))).f), [`bad Remove ${SP}`, `bad Remove ${UL}`, `bad Remove ${UTM}`, `bad Replace ${PM}`].sort()));
+  assert.deepEqual(todo((await run(card({ ...ladder, ...dtm }))).f), [`bad Patch ${UL}`, `bad Remove ${UTM}`, `bad Replace ${PM}`].sort()));
 await test('the set that crashed with left 3 right 2', async () =>
   assert.deepEqual(todo((await run(card({ ...base, ...dtm, ...mgr, ...od, ...pick(L, 'smash_present', 'ultimate_latency') }))).f), [`bad Remove ${SP}`, `bad Remove ${UL}`].sort()));
 await test('the same without Ultimate Latency still flags smash_present', async () =>
@@ -95,7 +95,7 @@ await test('every official release reads as what it is', async () => {
   }
   console.log('   ', rows.length, 'files');
 });
-await test('report text', async () => { const { r, f } = await run(card({ ...ladder, ...dtm })); const t = report(r, f); assert.match(t, /Remove libsmash_present\.nro/); assert.match(t, /pia-manager 1\.x/); });
+await test('report text', async () => { const { r, f } = await run(card({ ...ladder, ...dtm })); const t = report(r, f); assert.match(t, /Patch libultimate_latency\.nro/); assert.match(t, /pia-manager 1\.x/); });
 
 // ---- The fix. A card in memory with the browser's file API, which can fail at the nth write or removal.
 class Disk {
@@ -127,8 +127,38 @@ async function fixed(c, opt) {
   return { disk, plan, res, after: await run(c) };
 }
 
-await test('fix: the ladder pack becomes ready and keeps a delay slider', async () => {
-  const c = full(ladder), { plan, after } = await fixed(c);
+const PATCHED = 'da9ac9e4977b858509c66962b918a451e454494fcb5e661da5234d7b63096af3';
+const pluginsOf = c => c.atmosphere.contents['01006a800016e000'].romfs.skyline.plugins;
+// The same plugin with one byte of its padding changed: a build the page doesn't know.
+const otherUl = () => { const b = Buffer.from(fs.readFileSync(L('ultimate_latency'))); b[b.length - 1] ^= 1; return b; };
+const otherLadder = sets ? { ...ladder, ultimate_latency: otherUl() } : {};
+await test('fix: the ladder pack keeps Ultimate Latency, patched, with its smash_present', async () => {
+  const c = full(ladder), was = flat(c), { disk, plan, res, after } = await fixed(c);
+  assert.deepEqual(todo(after.f), []); assert.equal(plan.offersDelay, true); assert.equal(plan.keepsUltlat, true);
+  assert.deepEqual(names(c), ['arcropolis', 'dubs_training_modpack', 'imgui_smash', 'nro_hook', 'param_hook', 'smash_present', 'smashline_plugin', 'ssbu_pia_manager', 'ultimate_latency'].map(x => `lib${x}.nro`));
+  assert.equal(sha(pluginsOf(c)[UL]), PATCHED); assert.equal(sha(pluginsOf(c)[SP]), sha(fs.readFileSync(L('smash_present'))));
+  assert.equal(c.ultimate.ultimate_latency['config.toml'].toString(), UL_CONFIG.toString().replace('overclocker = true', 'overclocker = false'));
+  assert.equal(c.atmosphere.contents['00FF0000A11CE0FF'].flags['boot2.flag'], undefined); assert.equal(c.ultimate.ssbu_online_deluxe, undefined);
+  for (const delay of [true, false]) assert.deepEqual(planFix(after.r, { delay }).ops, []);   // a second run changes nothing, whatever the box says
+  console.log('    ' + plan.say.join('; '));
+  assert.deepEqual((await undoFix(disk.root, res.folder)).left, []); assert.deepEqual(flat(c), was);
+});
+await test('fix: a patched card that gained other delay plugins, copies, or lost its smash_present', async () => {
+  const c = full(ladder); await fixed(c);
+  const ul = pluginsOf(c)[UL], set = { ...base, ...dtm, ...mgr, ...pick(L, 'smash_present'), ultimate_latency: ul };
+  for (const extra of [{ ultimate_latency2: L('ultimate_latency') }, { present2: L('smash_present') }, pick(M, 'ssbusync'), od]) {
+    const x = full({ ...set, ...extra }), y = await fixed(x);
+    assert.ok(todo((await run(full({ ...set, ...extra }))).f).some(t => t.startsWith('bad'))); assert.deepEqual(todo(y.after.f), []);
+    assert.equal(UL in pluginsOf(x), extra !== od);   // Online Deluxe 2.0.0 already there stays the delay mod
+  }
+  const { ['smash_present']: _, ...alone } = set, x = full(alone); assert.deepEqual(todo((await fixed(x)).after.f), []); assert.ok(!(UL in pluginsOf(x)));
+});
+await test('fix: Ultimate Latency that changes after the check is left alone', async () => {
+  const c = full(ladder), disk = new Disk(c), plan = planFix(await scan(tree('D', c))); pluginsOf(c)[UL] = otherUl(); const was = flat(c);
+  await assert.rejects(applyFix(disk.root, plan, hosted), /changed since/); assert.deepEqual(flat(c), was);
+});
+await test('fix: another Ultimate Latency build is swapped for Online Deluxe', async () => {
+  const c = full(otherLadder), { plan, after } = await fixed(c);
   assert.deepEqual(todo(after.f), []); assert.equal(plan.offersDelay, true);
   assert.deepEqual(names(c), ['arcropolis', 'dubs_training_modpack', 'imgui_smash', 'nro_hook', 'param_hook', 'smashline_plugin', 'ssbu_online_deluxe', 'ssbu_pia_manager', 'ssbusync'].map(x => `lib${x}.nro`));
   const cfg = c.ultimate.ssbu_online_deluxe['config.toml'].toString();
