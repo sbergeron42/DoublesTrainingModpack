@@ -95,6 +95,10 @@ await test('every official release reads as what it is', async () => {
   }
   console.log('   ', rows.length, 'files');
 });
+await test('Ultimate Latency kept: the note gives its Arena controls', async () => {
+  const { f } = await run(card(ladder)); assert.ok(f.some(x => x.level === 'note' && /ZL\+ZR\+D-pad Down/.test(x.why)));
+  assert.ok(!(await run(card({ ...base, ...dtm, ...mgr, ...od }))).f.some(x => /ZL\+ZR/.test(x.why)));
+});
 await test('report text', async () => { const { r, f } = await run(card({ ...ladder, ...dtm })); const t = report(r, f); assert.match(t, /Patch libultimate_latency\.nro/); assert.match(t, /pia-manager 1\.x/); });
 
 // ---- The fix. A card in memory with the browser's file API, which can fail at the nth write or removal.
