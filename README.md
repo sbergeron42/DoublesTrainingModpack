@@ -1,5 +1,7 @@
 # Doubles Training Modpack
 
+[![Mod downloads](https://img.shields.io/endpoint?style=for-the-badge&url=https%3A%2F%2Fraw.githubusercontent.com%2Fsbergeron42%2FDoublesTrainingModpack%2Fdownload-badge%2Fdownloads.json)](https://github.com/sbergeron42/DoublesTrainingModpack/releases)
+
 Turns Smash Ultimate's Training mode into a doubles lab: up to 4 humans and up to 3 CPUs.
 
 <a href="https://sbergeron42.github.io/DoublesTrainingModpack/"><img src="https://sbergeron42.github.io/DoublesTrainingModpack/auto-install.svg" width="120" alt="auto install"></a><br>

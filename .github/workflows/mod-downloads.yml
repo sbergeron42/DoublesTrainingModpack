@@ -1,0 +1,42 @@
+name: Mod download badge
+
+on:
+  schedule:
+    - cron: '37 */6 * * *'
+  release:
+    types: [published, edited, deleted]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: mod-download-badge
+
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MOD_ASSET: '^(libdubs_training_modpack\.nro|DoublesTrainingMod-v[0-9][a-zA-Z0-9.+_-]*\.zip)$'
+    steps:
+      - name: Count published mod files and refresh the badge if needed
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          total=$(gh api --paginate --slurp "$api/releases?per_page=100" |
+            jq -er --arg pattern "$MOD_ASSET" '
+              [.[][] | select(.draft == false) | .assets[]
+               | select(.name | test($pattern)) | .download_count] | add // 0')
+          echo "Mod downloads: $total"
+          badge=$(jq -cn --arg n "$total" '{schemaVersion:1,label:"downloads",message:$n,color:"brightgreen"}')
+          file="$api/contents/downloads.json"
+          previous=$(gh api "$file?ref=download-badge")
+          if [[ $(jq -r '.content | @base64d' <<< "$previous") == "$badge" ]]; then
+            exit 0
+          fi
+          gh api --silent --method PUT "$file" -f branch=download-badge \
+            -f sha="$(jq -r .sha <<< "$previous")" \
+            -f message="Update mod downloads to $total" \
+            -f content="$(printf %s "$badge" | base64 -w0)"
