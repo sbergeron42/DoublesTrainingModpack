@@ -5,7 +5,8 @@ static ROUND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0
 /// This match is Arena practice: it starts like Training, without entrances or READY/GO (TAIGA-1-US-169). Set by
 /// init_rules once the Team Battle gate passes, cleared by the next init_rules and at the battle's end.
 static QUICK_START: AtomicBool = AtomicBool::new(false);
-static QUICK_START_LOGGED: AtomicBool = AtomicBool::new(false);
+// First entrance update marks the end of loading and logs operation 125 once.
+static ENTERED_BATTLE: AtomicBool = AtomicBool::new(false);
 const HEADS: [(usize,[u8;16]);8] = [
     (0x1785b90,[0xff,0x83,0x02,0xd1,0xfc,0x6f,0x04,0xa9,0xfa,0x67,0x05,0xa9,0xf8,0x5f,0x06,0xa9]),
     (0x1513970,[0xff,0x43,0x01,0xd1,0xf7,0x0b,0x00,0xf9,0xf6,0x57,0x02,0xa9,0xf4,0x4f,0x03,0xa9]),
@@ -38,6 +39,8 @@ unsafe fn snapshot(op:u32) {
 }
 #[skyline::hook(offset=0x1785b90)]
 unsafe fn init_rules(config:usize) {
+    // Retire interrupted setup even if the next match falls back to ordinary rules.
+    release_hooks();
     original!()(config);
     QUICK_START.store(false,Ordering::Relaxed);
     if word(base()+0x53050f0)!=0x7010200 {return;}
@@ -61,6 +64,9 @@ unsafe fn init_rules(config:usize) {
     if super::handshake::latched_pick_agreed() { crate::training::arena::adopt_cpu_picks(super::handshake::latched_pick()); }
     let r=base()+0x52c51b0;
     if byte(r)!=0x14 {record(49,0,[byte(r) as u64,0,0,0,0,0,0,0]);return;}
+    ENTERED_BATTLE.store(false,Ordering::Relaxed);
+    // Take ownership before the first practice layout allocation.
+    crate::training::doubles::practice_hooks(true);
     let round=ROUND.fetch_add(1,Ordering::Relaxed)+1;
     // Keep compact Arena 0x14, its factory choice, pause policy and network path.
     // Native zero-limit rules; clear the derived timer enable/display flags too.
@@ -80,7 +86,6 @@ unsafe fn init_rules(config:usize) {
     put8(r+0x13,1);
     QUICK_START.store(true,Ordering::Relaxed);
     NARRATION_LOGGED.store(false,Ordering::Relaxed);
-    QUICK_START_LOGGED.store(false,Ordering::Relaxed);
     record(47,round,[round as u64,byte(r) as u64,byte(r+2) as u64,word(r+0x48) as u64,word(r+0x4c) as u64,byte(r+0x13) as u64,0,0]);
     snapshot(41);
     crate::training::arena::begin_match();
@@ -104,7 +109,7 @@ unsafe fn training_constructor(_ctx:&mut InlineCtx) {if observing(){snapshot(43)
 unsafe fn appearance_update(x0:u64,x1:u64,x2:u64,x3:u64)->u32 {
     if !QUICK_START.load(Ordering::Relaxed) {return original!()(x0,x1,x2,x3);}
     super::cpu::release_team_rule(); // the versus screen is gone (TAIGA-1-US-199)
-    if !QUICK_START_LOGGED.swap(true,Ordering::Relaxed) {record(125,0,[2,sim() as u64,0,0,0,0,0,0]);}
+    if !ENTERED_BATTLE.swap(true,Ordering::Relaxed) {record(125,0,[2,sim() as u64,0,0,0,0,0,0]);}
     2
 }
 static NARRATION_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -131,11 +136,28 @@ unsafe fn narration_start(n:*mut u8) {
 unsafe fn end_battle(ctx:&mut InlineCtx) {
     QUICK_START.store(false,Ordering::Relaxed);
     crate::training::arena::finish_match();
+    release_hooks();
     if observing(){
         let p=ctx.registers[1].x() as usize;
         record(44,0,[if p==0 {u64::MAX}else{byte(p) as u64},0,0,0,0,0,0,0]);
     }
 }
+pub(crate) fn release_hooks() {
+    crate::training::doubles::practice_hooks(false);
+}
+
+// Disconnects can skip battle end. The lobby can still draw during setup.
+pub(crate) fn check_scene(layout: &str) {
+    if quick_start() && crate::common::coexist::is_active()
+        && crate::training::doubles::hook_owner::scene_exit(
+            layout, ENTERED_BATTLE.load(Ordering::Relaxed),
+            unsafe { word(base()+0x53050f0) == 0x7010200 },
+        )
+    {
+        release_hooks();
+    }
+}
+
 /// The next `ring_order_colors` call comes from the ready panel closing with everyone on one color.
 static ONE_COLOR: AtomicBool = AtomicBool::new(false);
 /// When the ready panel of a Team Battle Arena closes, the game counts the colors in use (0x7101893958). With only one it

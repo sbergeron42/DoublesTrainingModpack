@@ -1491,6 +1491,9 @@ static CHAR_DB_ROOT_BSS: LazyLock<usize> = LazyLock::new(|| by_version(0x532e730
 /// Team mode flag — persists across training resets, toggled at CSS.
 /// true = Team Battle, false = Solo Battle (default).
 static TEAM_MODE: AtomicBool = AtomicBool::new(false);
+pub(crate) mod hook_owner;
+// Serialize selection and practice changes through the last instruction swap.
+static PRACTICE_HOOKS: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
 
 /// Address of the vanilla team battle flag byte in .bss.
 /// DAT_71052c41e8 — read by app::global_parameter::is_team_battle().
@@ -1521,13 +1524,32 @@ pub fn prepare_arena_training() {
     invalidate_hit_teams();
 }
 
-/// Team/Solo changed. With jugeeya's plugin on the SD card, Team Training is ours and the rest his: route the shared
-/// hooks (TAIGA-1-US-30). Leaving Team, forget the controllers our input hook saved, because it stops running and they
-/// would go stale: the Team toggle then reads the controllers itself (poll_css_team_toggle).
 fn store_team_mode(team: bool) {
-    TEAM_MODE.store(team, Ordering::Relaxed);
-    crate::common::coexist::set_ours(team);
-    if !team && crate::common::coexist::is_active() {
+    let practice = PRACTICE_HOOKS.lock().unwrap();
+    if !*practice {
+        TEAM_MODE.store(team, Ordering::Relaxed);
+        route_hooks(team);
+    }
+}
+
+/// Borrow shared hooks without changing the offline Team/Solo selection.
+pub(crate) fn practice_hooks(active: bool) {
+    if !crate::common::coexist::is_active() {
+        return;
+    }
+    let mut current = PRACTICE_HOOKS.lock().unwrap();
+    if active {
+        crate::common::coexist::arena_layouts(true);
+    }
+    if let Some(ours) = hook_owner::transition(&mut current, active, TEAM_MODE.load(Ordering::Relaxed)) {
+        route_hooks(ours);
+    }
+}
+
+/// Solo polls directly once our input hook stops collecting controller pointers.
+fn route_hooks(ours: bool) {
+    crate::common::coexist::set_ours(ours);
+    if !ours && crate::common::coexist::is_active() {
         for ptr in CONTROLLER_PTRS.iter() {
             ptr.store(0, Ordering::Relaxed);
         }

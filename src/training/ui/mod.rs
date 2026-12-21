@@ -64,6 +64,7 @@ pub unsafe fn dtm_handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u
         .to_str()
         .unwrap_or("");
     let root_pane = &mut *(*layout).root_pane;
+    crate::arena_probe::check_scene(layout_name);
     crate::common::nav::on_draw(layout_name, root_pane as *const Pane);
     if crate::arena_probe::arena_active() { super::arena::observe_layout(layout_name); }
     if crate::arena_probe::online() || super::arena_panel::active() { super::arena_panel::draw(root_pane, layout_name); }
@@ -78,9 +79,13 @@ pub unsafe fn dtm_handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u
     if layout_name == "main_menu" {
         // Out of Training: drop what its character select left set (TAIGA-1-US-47).
         crate::training::doubles::on_main_menu();
+        crate::common::coexist::arena_layouts(false);
     }
     if let Some(his) = crate::common::coexist::draw_other() {
-        // jugeeya's plugin is installed and this isn't Team Training (TAIGA-1-US-30): keep only the Team/Solo toggle on
+        if crate::common::coexist::skip_other_draw() {
+            return original!()(layout, draw_info, cmd_buffer);
+        }
+        // The other plugin owns shared hooks (TAIGA-1-US-30). Keep the Team/Solo toggle on
         // the character select, and give the frame to his draw hook (it runs the game's own draw after his).
         crate::training::doubles::css_btn_rule_draw(root_pane, layout_name);
         let his: extern "C" fn(*mut Layout, u64, u64) = core::mem::transmute(his);

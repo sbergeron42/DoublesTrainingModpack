@@ -39,6 +39,8 @@ unsafe fn update(controller:usize){
 // Only the scene parameter changes: native finalizers and report data stay intact.
 #[skyline::hook(offset=0x2374ca4,inline)]
 unsafe fn room_return(ctx:&mut skyline::hooks::InlineCtx){
+ // Includes interrupted setup and returns without an agreed Quit.
+ crate::arena_probe::release_hooks();
  if EXIT.load(Ordering::Relaxed)&&ISSUED.load(Ordering::Relaxed)&&ctx.registers[10].w()==2&&!RETURNED.swap(true,Ordering::Relaxed){
   ctx.registers[10].set_w(4);
   crate::arena_probe::record(82,0,[2,4,0,0,0,0,0,0]);

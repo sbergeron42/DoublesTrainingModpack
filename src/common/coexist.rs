@@ -1,5 +1,5 @@
 //! Coexistence with jugeeya's Training Modpack (libtraining_modpack.nro, v7.1.1) on one SD card, Smash 13.0.5
-//! (TAIGA-1-US-30): this plugin's code acts in Team Training, his everywhere else.
+//! (TAIGA-1-US-30): intended routing for offline Team Training and eligible Arena practice.
 //!
 //! The two plugins share most of their code, so they hook or patch the same 56 functions, and each finds them by
 //! byte needles that the other's hook stubs overwrite. Atmosphère lists the plugins folder by name, so this plugin
@@ -15,12 +15,11 @@
 //!      slot, which jumps to our entry while `COEXIST_OURS` is set and to his otherwise. Nothing in the game's code
 //!      changes after boot.
 //!    - a hook whose stubs are both a single `b` (an inline hook near Skyline) is switched by rewriting that one
-//!      instruction when the mode changes (on the character select).
-//!    - the draw hook (`Chain`) stays ours, because the Team/Solo toggle on the character select runs in it; outside
-//!      Team Training `dtm_handle_draw` calls his entry instead of doing anything else.
+//!      instruction when ownership changes on character select or at Arena practice boundaries.
+//!    - the draw hook (`Chain`) stays ours for the Team/Solo toggle and Arena scene checks.
+//!      When the other plugin owns the shared hooks, `dtm_handle_draw` forwards to its entry.
 //!    - the SSS_TRAINING patch is the same nop in both.
-//!    Each plugin's original then runs the game's clean code, so in Team Training his hooks are bypassed, and
-//!    elsewhere ours are.
+//!    Each plugin's original then runs the game's clean code.
 //! 5. The three lua2cpp hooks in the `common` module get the same treatment when it loads (`common_*`).
 //!
 //! Without his plugin, or on another game version, nothing here does anything.
@@ -67,7 +66,7 @@ pub enum SiteKind {
     Hook,
     /// Both inline-hook it. Routed like Hook.
     Inline,
-    /// Ours always; ours calls his entry outside Team Training (the draw hook).
+    /// Ours always; may forward to his entry (the draw hook).
     Chain,
     /// Both apply the same patch.
     Patch,
@@ -80,7 +79,7 @@ pub struct Site {
     pub clean: [u8; 16],
 }
 
-/// Nonzero while our code should act (Team Training). Read by the dispatchers.
+/// Nonzero while our code owns shared hooks. Read by the dispatchers.
 static COEXIST_OURS: AtomicU8 = AtomicU8::new(0);
 /// Per dispatcher slot: [his entry, our entry].
 static mut COEXIST_SLOTS: [[u64; 2]; N_SLOTS] = [[0; 2]; N_SLOTS];
@@ -400,14 +399,14 @@ fn common_after_his(nro: &skyline::nro::NroInfo<'_>) {
     }
 }
 
-/// The mode changed: Team Training (ours) or not (his).
+/// Select the shared hook owner for offline mode or Arena practice.
 pub fn set_ours(ours: bool) {
     let was = COEXIST_OURS.swap(ours as u8, Ordering::Relaxed);
     if !is_active() || !ROUTED.load(Ordering::Relaxed) {
         return;
     }
     if was != ours as u8 {
-        clog!("{}", if ours { "Team Training: this plugin's hooks" } else { "not Team Training: jugeeya's hooks" });
+        clog!("{}", if ours { "this plugin's hooks" } else { "jugeeya's hooks" });
     }
     for r in lock_read(&SWAPS).iter() {
         if let Some((his, our)) = r.swap {
@@ -416,9 +415,22 @@ pub fn set_ours(ours: bool) {
     }
 }
 
-/// Coexisting and not in Team Training: our own hooks that his plugin doesn't share should do nothing.
+/// While his plugin owns shared hooks, our unshared hooks should step aside.
 pub fn steps_aside() -> bool {
     is_active() && COEXIST_OURS.load(Ordering::Relaxed) == 0
+}
+
+// The last practice layouts can outlive end_battle and room_return. Jugeeya's
+// handle_draw assumes it allocated those panes. Keep its draw callback away
+// from them until main_menu, even after the gameplay hooks have switched back.
+static PRACTICE_LAYOUTS: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn arena_layouts(active: bool) {
+    PRACTICE_LAYOUTS.store(active, Ordering::Release);
+}
+
+pub(crate) fn skip_other_draw() -> bool {
+    PRACTICE_LAYOUTS.load(Ordering::Acquire)
 }
 
 /// Test aid: a line in coexist.log.
@@ -434,7 +446,7 @@ pub fn draw_returned() {
     }
 }
 
-/// His draw hook entry, when ours should hand the frame to it (coexisting, outside Team Training).
+/// His draw hook entry, when ours should hand the frame to it.
 pub fn draw_other() -> Option<usize> {
     static FIRST: AtomicBool = AtomicBool::new(true);
     if is_active() && FIRST.swap(false, Ordering::Relaxed) {
