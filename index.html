@@ -168,6 +168,14 @@ const FILES = {
   partner: {"name": "doubles_partner_kits.zip", "path": "e8b41280/doubles_partner_kits.zip", "version": "2.0.0", "size": 12374780, "sha": "e8b41280909b0f6048064268b41a961533b58142a85c22709bc34766c8cc0fec", "source": "https://github.com/sbergeron42/DoublesTrainingModpack/tree/v2.0.0"},
 };
 
+// The compatibility build is only offered alongside the verified 7.1.1 plugin.
+const JUGEEYA = '38260daeb8f917c99ea3443b7d533ce2bffd8bae4890fc4baca9b317d9fcf829';
+const PAIRED = '978b41c89a625ca404d1693c51d0bb4dacb3fcff641c138d81285e0a3470c1d9';
+FILES.paired = { ...FILES.dubs, path: '978b41c8/libdubs_training_modpack.nro', version: '2.0.0 (Jugeeya compatible)', size: 5939200, sha: PAIRED };
+const compatible = p => p.kind === 'utm' && p.file.toLowerCase() === 'libtraining_modpack.nro' && p.digest === JUGEEYA;
+const keepJugeeya = r => r.plugins.some(compatible);
+const paired = p => p.kind === 'dubs' && p.digest === PAIRED;
+
 // Ultimate Latency from the ladder pack, made to run with pia-manager 2.0.0: it accepts interface version 3 instead of 2, and the two
 // functions 2.0.0 dropped (they sent your delay settings to the opponent) return at once. Only this exact file is ever changed, and only
 // next to the smash_present it was tested with. [offset, new 32-bit word]
@@ -291,7 +299,7 @@ async function scan(picked, onStep = () => {}) {
     let version = VERSIONS[sum.slice(0, 16)] || MOD_RELEASES[sum.slice(0, 16)] || '';
     if (!version && p.kind === 'manager') version = p.pia >= 4 ? 'newer than 2.0.0' : p.pia === 3 ? '2.x' : '1.x';
     if (!version && p.kind === 'sync') version = p.sync >= 3 ? '2.x' : '1.x';
-    r.plugins.push({ file: f.name, size, sha: sum.slice(0, 16), version, bad: !nro, ...p });
+    r.plugins.push({ file: f.name, size, sha: sum.slice(0, 16), digest: sum, version: sum === PAIRED ? FILES.paired.version : version, bad: !nro, ...p });
     const it = r.plugins[r.plugins.length - 1];
     if (patched(it)) { it.wantsPia = 3; it.version = 'patched for pia-manager 2.0.0'; }
   }
@@ -315,8 +323,11 @@ function judge(r) {
 
   for (const p of dubs) if (p.online && outdated(p)) add('warn', 'Update', p.file, 'Version ' + FILES.dubs.version + ' is out, and this is ' + p.version + '. Both players need the same version.', LINKS.dubs, 'Get the latest version');
 
-  // Our 2.0.0 crashes as an Arena's Training loads when jugeeya's plugin is there too (tested 2026-12-15). Drop this rule for the release that fixes it.
-  for (const p of of('utm')) add('bad', 'Remove', p.file, 'jugeeya\'s mod crashes online practice when both are installed. Ours includes its tools.');
+  for (const p of of('utm')) {
+    if (!compatible(p)) add('bad', 'Remove', p.file, 'Only the original libtraining_modpack.nro from Jugeeya 7.1.1 has been tested on Smash 13.0.5.');
+    else if (dubs.length && !dubs.some(paired)) add('bad', 'Update', dubs[0].file, 'Use the compatible Doubles build to keep Jugeeya 7.1.1 for offline training.', 'files/978b41c8/source.patch', 'Source patch');
+    else add('note', 'Keep', p.file, 'Jugeeya 7.1.1 can stay alongside the compatible Doubles build on Smash 13.0.5.', 'files/978b41c8/source.patch', 'Source patch');
+  }
 
   // pia-manager: the mod needs the version-3 interface (2.0.0).
   const managers = of('manager');
@@ -399,10 +410,11 @@ function deluxeConfig(old, clock) {
 
 /** What the button would do: {goal:'install'|'update'|'fix', blocked, offersDelay, keepsUltlat, ops:[{do:'put'|'text'|'patch'|'out'|'partner', path, key, content}], say:[text]}. */
 function planFix(r, { delay = true } = {}) {
-  const mods = r.plugins.filter(p => p.kind === 'dubs'), current = p => p.online && !outdated(p);
+  const mods = r.plugins.filter(p => p.kind === 'dubs'), withUtm = keepJugeeya(r), current = p => p.online && (withUtm ? paired(p) : !outdated(p));
   const plan = { goal: !mods.length ? 'install' : mods.some(current) ? 'fix' : 'update', blocked: '', offersDelay: false, keepsUltlat: false, ops: [], say: [] };
   if (r.error || r.partial) plan.blocked = 'To change it from here, choose the card itself.';
   else if (r.nested) plan.blocked = 'Move the "sd" folder\'s contents to the top of the card first, then check again.';
+  else if (withUtm && mods.some(p => !paired(p) && !MOD_RELEASES[p.sha])) plan.blocked = 'An unrecognized Doubles build is installed. Back it up and move it out of the plugins folder before installing the compatibility build.';
   if (plan.blocked) return plan;
   const of = k => r.plugins.filter(p => p.kind === k), gone = new Set(), put = new Set();
   const out = (p, why) => { if (!gone.has(p.file)) { gone.add(p.file); if (why) plan.say.push(why); } };
@@ -425,7 +437,17 @@ function planFix(r, { delay = true } = {}) {
   if (!r.skyline) { plan.ops.push(...['subsdk', 'npdm'].map(key => ({ do: 'put', path: EXEFS + '/' + FILES[key].name, key }))); plan.say.push('Add Skyline, which loads plugins'); }
   ensure('dubs', current); ensure('manager', p => p.pia === 3);
   ensure('nro', () => true); ensure('param', () => true);
-  for (const p of of('utm')) out(p, 'Take out jugeeya\'s Training Modpack');
+  if (withUtm) {
+    if (put.has('dubs')) {
+      put.delete('dubs');
+      put.add('paired');
+      plan.say = plan.say.filter(t => !t.includes(NAMES.dubs));
+      plan.say.push('Install Doubles Training Modpack 2.0.0 with the Arena compatibility fix');
+    }
+    plan.say.push('Keep Jugeeya 7.1.1 unchanged for offline training');
+    plan.keep = PLUGINS + '/' + r.plugins.find(compatible).file;
+  }
+  for (const p of of('utm')) if (!compatible(p)) out(p, 'Back up and remove the unsupported copy ' + p.file);
   const present = ultlat && of('present').find(p => p.sha === ULTLAT_PATCH.present);
   for (const p of [...of('ultlat'), ...oldPresent]) if (p !== ultlat && p !== present) out(p, 'Take out ' + (ultlat ? 'the extra copy ' + p.file : NAMES[p.kind]));
   if (ultlat) {
@@ -459,7 +481,7 @@ function planFix(r, { delay = true } = {}) {
   }
   // The partner files belong to one version of the mod. Files that are already right are skipped.
   const noPartner = r.hurt === 0 || r.kit === 0;
-  if (noPartner || put.has('dubs')) { plan.ops.push({ do: 'partner' }); plan.say.push(noPartner ? 'Add the Practice Partner files' : 'Update the Practice Partner files'); }
+  if (noPartner || put.has('dubs') || put.has('paired')) { plan.ops.push({ do: 'partner' }); plan.say.push(noPartner ? 'Add the Practice Partner files' : 'Update the Practice Partner files'); }
   const at = f => PLUGINS + '/' + f;
   plan.ops = [...[...put].map(key => ({ do: 'put', path: at(FILES[key].name), key })), ...plan.ops, ...[...gone].map(f => ({ do: 'out', path: at(f) }))];
   return plan;
@@ -520,6 +542,10 @@ const putJson = (card, path, o) => card.write(path, new TextEncoder().encode(JSO
 /** Carries out a plan. get(key) returns a hosted file's bytes. On any failure the card is put back as it was. */
 async function applyFix(root, plan, get, onStep = () => {}, when = new Date()) {
   const card = new Card(root), todo = [];
+  if (plan.keep) {
+    const bytes = await card.read(plan.keep);
+    if (!bytes || await sha256(bytes) !== JUGEEYA) throw new Error('The training plugin changed. Check the card again.');
+  }
   // 1. Everything to install is downloaded and checked before the card is touched.
   for (const op of plan.ops) {
     if (op.do === 'out') { todo.push({ path: op.path, bytes: null }); continue; }
@@ -639,7 +665,7 @@ function showPlan() {
   $('plan').replaceChildren(...(why ? [] : plan.say).map(t => el('li', '', t)));
   $('delayText').textContent = plan.keepsUltlat ? 'Keeps your Ultimate Latency, without the old overclock. In an Arena, ZL+ZR+D-pad Down opens its window' : 'Swaps your delay mod for Online Deluxe, without the old overclock';
   $('delayRow').hidden = !!why || !plan.offersDelay; $('planBox').hidden = !!why || !plan.ops.length;
-  $('fix').textContent = GOALS[plan.goal][0];
+  $('fix').textContent = plan.keep && plan.goal === 'update' ? 'Install compatible build' : GOALS[plan.goal][0];
   $('blocked').hidden = !why; $('blocked').textContent = why; $('fix').hidden = $('backup').hidden = !!why; if (why) $('todoBox').open = true;
   $('fixBox').hidden = !plan.ops.length && !plan.blocked || (!why && !plan.ops.length);
   return plan;

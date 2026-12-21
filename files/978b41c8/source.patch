@@ -1,0 +1,489 @@
+diff --git a/.cargo/config.toml b/.cargo/config.toml
+index 243a086..8e2486d 100644
+--- a/.cargo/config.toml
++++ b/.cargo/config.toml
+@@ -1,4 +1,5 @@
+ [env]
+ AUTHOR = "sbergeron42"
+ REPO_NAME = "DoublesTrainingModpack"
+-USER_AGENT = "DoublesTrainingModpack"
+\ No newline at end of file
++USER_AGENT = "DoublesTrainingModpack"
++DTM_RELEASE_TAG = "v2.0.0"
+diff --git a/src/arena_probe/mod.rs b/src/arena_probe/mod.rs
+index 82a0dc2..c9a3cdc 100644
+--- a/src/arena_probe/mod.rs
++++ b/src/arena_probe/mod.rs
+@@ -19,6 +19,7 @@ mod cpu;
+ pub(crate) mod handshake;
+ pub mod ko_count;
+ mod training_init;
++pub(crate) use training_init::{check_scene, release_hooks};
+ const SIGNATURES: [(usize, [u8; 16]); 3] = [
+     (0x1740140, [0xe9,0x23,0xb9,0x6d,0xfc,0x6f,0x01,0xa9,0xfa,0x67,0x02,0xa9,0xf8,0x5f,0x03,0xa9]),
+     (0x1746780, [0xff,0x03,0x02,0xd1,0xe8,0x23,0x00,0xfd,0xf7,0x27,0x00,0xf9,0xf6,0x57,0x05,0xa9]),
+diff --git a/src/arena_probe/training_init.rs b/src/arena_probe/training_init.rs
+index 115bb55..77d5c8d 100644
+--- a/src/arena_probe/training_init.rs
++++ b/src/arena_probe/training_init.rs
+@@ -5,7 +5,8 @@ static ROUND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0
+ /// This match is Arena practice: it starts like Training, without entrances or READY/GO (TAIGA-1-US-169). Set by
+ /// init_rules once the Team Battle gate passes, cleared by the next init_rules and at the battle's end.
+ static QUICK_START: AtomicBool = AtomicBool::new(false);
+-static QUICK_START_LOGGED: AtomicBool = AtomicBool::new(false);
++// First entrance update marks the end of loading and logs operation 125 once.
++static ENTERED_BATTLE: AtomicBool = AtomicBool::new(false);
+ const HEADS: [(usize,[u8;16]);8] = [
+     (0x1785b90,[0xff,0x83,0x02,0xd1,0xfc,0x6f,0x04,0xa9,0xfa,0x67,0x05,0xa9,0xf8,0x5f,0x06,0xa9]),
+     (0x1513970,[0xff,0x43,0x01,0xd1,0xf7,0x0b,0x00,0xf9,0xf6,0x57,0x02,0xa9,0xf4,0x4f,0x03,0xa9]),
+@@ -38,6 +39,8 @@ unsafe fn snapshot(op:u32) {
+ }
+ #[skyline::hook(offset=0x1785b90)]
+ unsafe fn init_rules(config:usize) {
++    // Retire interrupted setup even if the next match falls back to ordinary rules.
++    release_hooks();
+     original!()(config);
+     QUICK_START.store(false,Ordering::Relaxed);
+     if word(base()+0x53050f0)!=0x7010200 {return;}
+@@ -61,6 +64,9 @@ unsafe fn init_rules(config:usize) {
+     if super::handshake::latched_pick_agreed() { crate::training::arena::adopt_cpu_picks(super::handshake::latched_pick()); }
+     let r=base()+0x52c51b0;
+     if byte(r)!=0x14 {record(49,0,[byte(r) as u64,0,0,0,0,0,0,0]);return;}
++    ENTERED_BATTLE.store(false,Ordering::Relaxed);
++    // Take ownership before the first practice layout allocation.
++    crate::training::doubles::practice_hooks(true);
+     let round=ROUND.fetch_add(1,Ordering::Relaxed)+1;
+     // Keep compact Arena 0x14, its factory choice, pause policy and network path.
+     // Native zero-limit rules; clear the derived timer enable/display flags too.
+@@ -80,7 +86,6 @@ unsafe fn init_rules(config:usize) {
+     put8(r+0x13,1);
+     QUICK_START.store(true,Ordering::Relaxed);
+     NARRATION_LOGGED.store(false,Ordering::Relaxed);
+-    QUICK_START_LOGGED.store(false,Ordering::Relaxed);
+     record(47,round,[round as u64,byte(r) as u64,byte(r+2) as u64,word(r+0x48) as u64,word(r+0x4c) as u64,byte(r+0x13) as u64,0,0]);
+     snapshot(41);
+     crate::training::arena::begin_match();
+@@ -104,7 +109,7 @@ unsafe fn training_constructor(_ctx:&mut InlineCtx) {if observing(){snapshot(43)
+ unsafe fn appearance_update(x0:u64,x1:u64,x2:u64,x3:u64)->u32 {
+     if !QUICK_START.load(Ordering::Relaxed) {return original!()(x0,x1,x2,x3);}
+     super::cpu::release_team_rule(); // the versus screen is gone (TAIGA-1-US-199)
+-    if !QUICK_START_LOGGED.swap(true,Ordering::Relaxed) {record(125,0,[2,sim() as u64,0,0,0,0,0,0]);}
++    if !ENTERED_BATTLE.swap(true,Ordering::Relaxed) {record(125,0,[2,sim() as u64,0,0,0,0,0,0]);}
+     2
+ }
+ static NARRATION_LOGGED: AtomicBool = AtomicBool::new(false);
+@@ -131,11 +136,28 @@ unsafe fn narration_start(n:*mut u8) {
+ unsafe fn end_battle(ctx:&mut InlineCtx) {
+     QUICK_START.store(false,Ordering::Relaxed);
+     crate::training::arena::finish_match();
++    release_hooks();
+     if observing(){
+         let p=ctx.registers[1].x() as usize;
+         record(44,0,[if p==0 {u64::MAX}else{byte(p) as u64},0,0,0,0,0,0,0]);
+     }
+ }
++pub(crate) fn release_hooks() {
++    crate::training::doubles::practice_hooks(false);
++}
++
++// Disconnects can skip battle end. The lobby can still draw during setup.
++pub(crate) fn check_scene(layout: &str) {
++    if quick_start() && crate::common::coexist::is_active()
++        && crate::training::doubles::hook_owner::scene_exit(
++            layout, ENTERED_BATTLE.load(Ordering::Relaxed),
++            unsafe { word(base()+0x53050f0) == 0x7010200 },
++        )
++    {
++        release_hooks();
++    }
++}
++
+ /// The next `ring_order_colors` call comes from the ready panel closing with everyone on one color.
+ static ONE_COLOR: AtomicBool = AtomicBool::new(false);
+ /// When the ready panel of a Team Battle Arena closes, the game counts the colors in use (0x7101893958). With only one it
+diff --git a/src/common/coexist.rs b/src/common/coexist.rs
+index 7e28a5d..8619f0d 100644
+--- a/src/common/coexist.rs
++++ b/src/common/coexist.rs
+@@ -1,5 +1,5 @@
+ //! Coexistence with jugeeya's Training Modpack (libtraining_modpack.nro, v7.1.1) on one SD card, Smash 13.0.5
+-//! (TAIGA-1-US-30): this plugin's code acts in Team Training, his everywhere else.
++//! (TAIGA-1-US-30): intended routing for offline Team Training and eligible Arena practice.
+ //!
+ //! The two plugins share most of their code, so they hook or patch the same 56 functions, and each finds them by
+ //! byte needles that the other's hook stubs overwrite. Atmosphère lists the plugins folder by name, so this plugin
+@@ -15,12 +15,11 @@
+ //!      slot, which jumps to our entry while `COEXIST_OURS` is set and to his otherwise. Nothing in the game's code
+ //!      changes after boot.
+ //!    - a hook whose stubs are both a single `b` (an inline hook near Skyline) is switched by rewriting that one
+-//!      instruction when the mode changes (on the character select).
+-//!    - the draw hook (`Chain`) stays ours, because the Team/Solo toggle on the character select runs in it; outside
+-//!      Team Training `dtm_handle_draw` calls his entry instead of doing anything else.
++//!      instruction when ownership changes on character select or at Arena practice boundaries.
++//!    - the draw hook (`Chain`) stays ours for the Team/Solo toggle and Arena scene checks.
++//!      When the other plugin owns the shared hooks, `dtm_handle_draw` forwards to its entry.
+ //!    - the SSS_TRAINING patch is the same nop in both.
+-//!    Each plugin's original then runs the game's clean code, so in Team Training his hooks are bypassed, and
+-//!    elsewhere ours are.
++//!    Each plugin's original then runs the game's clean code.
+ //! 5. The three lua2cpp hooks in the `common` module get the same treatment when it loads (`common_*`).
+ //!
+ //! Without his plugin, or on another game version, nothing here does anything.
+@@ -67,7 +66,7 @@ pub enum SiteKind {
+     Hook,
+     /// Both inline-hook it. Routed like Hook.
+     Inline,
+-    /// Ours always; ours calls his entry outside Team Training (the draw hook).
++    /// Ours always; may forward to his entry (the draw hook).
+     Chain,
+     /// Both apply the same patch.
+     Patch,
+@@ -80,7 +79,7 @@ pub struct Site {
+     pub clean: [u8; 16],
+ }
+ 
+-/// Nonzero while our code should act (Team Training). Read by the dispatchers.
++/// Nonzero while our code owns shared hooks. Read by the dispatchers.
+ static COEXIST_OURS: AtomicU8 = AtomicU8::new(0);
+ /// Per dispatcher slot: [his entry, our entry].
+ static mut COEXIST_SLOTS: [[u64; 2]; N_SLOTS] = [[0; 2]; N_SLOTS];
+@@ -400,14 +399,14 @@ fn common_after_his(nro: &skyline::nro::NroInfo<'_>) {
+     }
+ }
+ 
+-/// The mode changed: Team Training (ours) or not (his).
++/// Select the shared hook owner for offline mode or Arena practice.
+ pub fn set_ours(ours: bool) {
+     let was = COEXIST_OURS.swap(ours as u8, Ordering::Relaxed);
+     if !is_active() || !ROUTED.load(Ordering::Relaxed) {
+         return;
+     }
+     if was != ours as u8 {
+-        clog!("{}", if ours { "Team Training: this plugin's hooks" } else { "not Team Training: jugeeya's hooks" });
++        clog!("{}", if ours { "this plugin's hooks" } else { "jugeeya's hooks" });
+     }
+     for r in lock_read(&SWAPS).iter() {
+         if let Some((his, our)) = r.swap {
+@@ -416,11 +415,24 @@ pub fn set_ours(ours: bool) {
+     }
+ }
+ 
+-/// Coexisting and not in Team Training: our own hooks that his plugin doesn't share should do nothing.
++/// While his plugin owns shared hooks, our unshared hooks should step aside.
+ pub fn steps_aside() -> bool {
+     is_active() && COEXIST_OURS.load(Ordering::Relaxed) == 0
+ }
+ 
++// The last practice layouts can outlive end_battle and room_return. Jugeeya's
++// handle_draw assumes it allocated those panes. Keep its draw callback away
++// from them until main_menu, even after the gameplay hooks have switched back.
++static PRACTICE_LAYOUTS: AtomicBool = AtomicBool::new(false);
++
++pub(crate) fn arena_layouts(active: bool) {
++    PRACTICE_LAYOUTS.store(active, Ordering::Release);
++}
++
++pub(crate) fn skip_other_draw() -> bool {
++    PRACTICE_LAYOUTS.load(Ordering::Acquire)
++}
++
+ /// Test aid: a line in coexist.log.
+ pub fn note(msg: &str) {
+     clog!("{msg}");
+@@ -434,7 +446,7 @@ pub fn draw_returned() {
+     }
+ }
+ 
+-/// His draw hook entry, when ours should hand the frame to it (coexisting, outside Team Training).
++/// His draw hook entry, when ours should hand the frame to it.
+ pub fn draw_other() -> Option<usize> {
+     static FIRST: AtomicBool = AtomicBool::new(true);
+     if is_active() && FIRST.swap(false, Ordering::Relaxed) {
+diff --git a/src/training/arena_session.rs b/src/training/arena_session.rs
+index 100449a..e2e7105 100644
+--- a/src/training/arena_session.rs
++++ b/src/training/arena_session.rs
+@@ -39,6 +39,8 @@ unsafe fn update(controller:usize){
+ // Only the scene parameter changes: native finalizers and report data stay intact.
+ #[skyline::hook(offset=0x2374ca4,inline)]
+ unsafe fn room_return(ctx:&mut skyline::hooks::InlineCtx){
++ // Includes interrupted setup and returns without an agreed Quit.
++ crate::arena_probe::release_hooks();
+  if EXIT.load(Ordering::Relaxed)&&ISSUED.load(Ordering::Relaxed)&&ctx.registers[10].w()==2&&!RETURNED.swap(true,Ordering::Relaxed){
+   ctx.registers[10].set_w(4);
+   crate::arena_probe::record(82,0,[2,4,0,0,0,0,0,0]);
+diff --git a/src/training/doubles.rs b/src/training/doubles.rs
+index da519bc..dfab73d 100644
+--- a/src/training/doubles.rs
++++ b/src/training/doubles.rs
+@@ -1491,6 +1491,9 @@ static CHAR_DB_ROOT_BSS: LazyLock<usize> = LazyLock::new(|| by_version(0x532e730
+ /// Team mode flag — persists across training resets, toggled at CSS.
+ /// true = Team Battle, false = Solo Battle (default).
+ static TEAM_MODE: AtomicBool = AtomicBool::new(false);
++pub(crate) mod hook_owner;
++// Serialize selection and practice changes through the last instruction swap.
++static PRACTICE_HOOKS: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+ 
+ /// Address of the vanilla team battle flag byte in .bss.
+ /// DAT_71052c41e8 — read by app::global_parameter::is_team_battle().
+@@ -1521,13 +1524,32 @@ pub fn prepare_arena_training() {
+     invalidate_hit_teams();
+ }
+ 
+-/// Team/Solo changed. With jugeeya's plugin on the SD card, Team Training is ours and the rest his: route the shared
+-/// hooks (TAIGA-1-US-30). Leaving Team, forget the controllers our input hook saved, because it stops running and they
+-/// would go stale: the Team toggle then reads the controllers itself (poll_css_team_toggle).
+ fn store_team_mode(team: bool) {
+-    TEAM_MODE.store(team, Ordering::Relaxed);
+-    crate::common::coexist::set_ours(team);
+-    if !team && crate::common::coexist::is_active() {
++    let practice = PRACTICE_HOOKS.lock().unwrap();
++    if !*practice {
++        TEAM_MODE.store(team, Ordering::Relaxed);
++        route_hooks(team);
++    }
++}
++
++/// Borrow shared hooks without changing the offline Team/Solo selection.
++pub(crate) fn practice_hooks(active: bool) {
++    if !crate::common::coexist::is_active() {
++        return;
++    }
++    let mut current = PRACTICE_HOOKS.lock().unwrap();
++    if active {
++        crate::common::coexist::arena_layouts(true);
++    }
++    if let Some(ours) = hook_owner::transition(&mut current, active, TEAM_MODE.load(Ordering::Relaxed)) {
++        route_hooks(ours);
++    }
++}
++
++/// Solo polls directly once our input hook stops collecting controller pointers.
++fn route_hooks(ours: bool) {
++    crate::common::coexist::set_ours(ours);
++    if !ours && crate::common::coexist::is_active() {
+         for ptr in CONTROLLER_PTRS.iter() {
+             ptr.store(0, Ordering::Relaxed);
+         }
+diff --git a/src/training/doubles/hook_owner.rs b/src/training/doubles/hook_owner.rs
+new file mode 100644
+index 0000000..cd30a9e
+--- /dev/null
++++ b/src/training/doubles/hook_owner.rs
+@@ -0,0 +1,100 @@
++//! Arena borrows the shared hooks without changing the offline character select.
++
++// One owner per match, independent of fighter count or repeated callbacks.
++pub(crate) fn transition(current: &mut bool, active: bool, team: bool) -> Option<bool> {
++    if *current == active {
++        return None;
++    }
++    *current = active;
++    if team { None } else { Some(active) }
++}
++
++pub(crate) fn scene_exit(layout: &str, entered: bool, in_arena: bool) -> bool {
++    !in_arena || layout == "main_menu" || (entered && layout == "online_buddy")
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{scene_exit, transition};
++
++    const INIT: &str = include_str!("../../arena_probe/training_init.rs");
++
++    #[test]
++    fn only_accepted_rules_take_hooks_before_match_setup() {
++        let init = INIT.split_once("unsafe fn init_rules").unwrap().1;
++        let (gates, start) = init.split_once("practice_hooks(true)").unwrap();
++        assert!(gates.find("release_hooks();").unwrap() < gates.find("original!()").unwrap());
++        assert!(gates.contains("(2..8).all(|i|word(slots+i*0x1c8+0x30)==3)"));
++        assert!(gates.contains("!valid || format!=Some(super::cpu::TEAM_BATTLE) || !peer || team.is_none()"));
++        assert!(gates.contains("if byte(r)!=0x14"));
++        assert!(gates.contains("ENTERED_BATTLE.store(false"));
++        assert!(start.contains("arena::begin_match();"));
++    }
++
++    #[test]
++    fn quit_no_contest_and_interrupted_returns_have_cleanup() {
++        let end = INIT.split_once("unsafe fn end_battle").unwrap().1;
++        assert!(end.split_once("pub(crate) fn release_hooks").unwrap().0.contains("release_hooks();"));
++        let room = include_str!("../arena_session.rs").split_once("unsafe fn room_return").unwrap().1;
++        assert!(room.find("release_hooks();").unwrap() < room.find("if EXIT").unwrap());
++        let draw = include_str!("../ui/mod.rs");
++        assert!(draw.find("check_scene(layout_name)").unwrap() < draw.find("coexist::draw_other()").unwrap());
++        let scene = INIT.split_once("pub(crate) fn check_scene").unwrap().1;
++        assert!(scene.contains("hook_owner::scene_exit("));
++        assert!(scene.contains("word(base()+0x53050f0) == 0x7010200"));
++        assert!(scene.contains("release_hooks();"));
++    }
++
++    #[test]
++    fn solo_repeated_entries_and_duplicate_teardown() {
++        let mut active = false;
++        for _ in 0..2 {
++            assert_eq!(transition(&mut active, true, false), Some(true));
++            for _ in 1..4 {
++                assert_eq!(transition(&mut active, true, false), None);
++            }
++            assert_eq!(transition(&mut active, false, false), Some(false));
++            assert_eq!(transition(&mut active, false, false), None);
++        }
++    }
++
++    #[test]
++    fn team_keeps_ownership_then_solo_can_borrow() {
++        let mut active = false;
++        assert_eq!(transition(&mut active, false, false), None);
++        assert_eq!(transition(&mut active, true, true), None);
++        assert!(active);
++        assert_eq!(transition(&mut active, false, true), None);
++        assert!(!active);
++        assert_eq!(transition(&mut active, true, false), Some(true));
++        assert_eq!(transition(&mut active, false, false), Some(false));
++    }
++
++    #[test]
++    fn lobby_draws_overlap_loading_then_restore_on_return() {
++        for team in [false, true] {
++            let mut active = false;
++            let mut ours = team;
++            for _ in 0..2 {
++                ours = transition(&mut active, true, team).unwrap_or(ours);
++                for _ in 0..4 {
++                    if scene_exit("online_buddy", false, true) {
++                        ours = transition(&mut active, false, team).unwrap_or(ours);
++                    }
++                    assert!(active && ours);
++                }
++                assert!(!scene_exit("info_melee", true, true));
++                assert!(scene_exit("online_buddy", true, true));
++                ours = transition(&mut active, false, team).unwrap_or(ours);
++                assert_eq!(ours, team);
++                assert!(!active);
++            }
++        }
++    }
++
++    #[test]
++    fn interrupted_setup_can_leave_before_entrance() {
++        assert!(scene_exit("main_menu", false, true));
++        assert!(scene_exit("online_buddy", false, false));
++    }
++}
+diff --git a/src/training/ui/mod.rs b/src/training/ui/mod.rs
+index 3737fdd..55eb64c 100644
+--- a/src/training/ui/mod.rs
++++ b/src/training/ui/mod.rs
+@@ -64,6 +64,7 @@ pub unsafe fn dtm_handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u
+         .to_str()
+         .unwrap_or("");
+     let root_pane = &mut *(*layout).root_pane;
++    crate::arena_probe::check_scene(layout_name);
+     crate::common::nav::on_draw(layout_name, root_pane as *const Pane);
+     if crate::arena_probe::arena_active() { super::arena::observe_layout(layout_name); }
+     if crate::arena_probe::online() || super::arena_panel::active() { super::arena_panel::draw(root_pane, layout_name); }
+@@ -78,9 +79,13 @@ pub unsafe fn dtm_handle_draw(layout: *mut Layout, draw_info: u64, cmd_buffer: u
+     if layout_name == "main_menu" {
+         // Out of Training: drop what its character select left set (TAIGA-1-US-47).
+         crate::training::doubles::on_main_menu();
++        crate::common::coexist::arena_layouts(false);
+     }
+     if let Some(his) = crate::common::coexist::draw_other() {
+-        // jugeeya's plugin is installed and this isn't Team Training (TAIGA-1-US-30): keep only the Team/Solo toggle on
++        if crate::common::coexist::skip_other_draw() {
++            return original!()(layout, draw_info, cmd_buffer);
++        }
++        // The other plugin owns shared hooks (TAIGA-1-US-30). Keep the Team/Solo toggle on
+         // the character select, and give the frame to his draw hook (it runs the game's own draw after his).
+         crate::training::doubles::css_btn_rule_draw(root_pane, layout_name);
+         let his: extern "C" fn(*mut Layout, u64, u64) = core::mem::transmute(his);
+diff --git a/tests/arena_hook_owner.ps1 b/tests/arena_hook_owner.ps1
+new file mode 100644
+index 0000000..b4c499e
+--- /dev/null
++++ b/tests/arena_hook_owner.ps1
+@@ -0,0 +1,83 @@
++# Offline source contracts plus a synthetic event model. No game or Rust execution.
++$ErrorActionPreference = 'Stop'
++function Read-SourceText([string]$Path) {
++    Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../src/$Path")
++}
++function Assert-Sequence([string]$Source, [string[]]$Steps) {
++    $index = 0
++    foreach ($step in $Steps) {
++        $index = $Source.IndexOf($step, $index, [StringComparison]::Ordinal)
++        if ($index -lt 0) { throw "Missing or out of order: $step" }
++        $index += $step.Length
++    }
++}
++$init = Read-SourceText 'arena_probe/training_init.rs'
++$owner = Read-SourceText 'training/doubles/hook_owner.rs'
++Assert-Sequence $init @('fn init_rules(', 'release_hooks();', 'original!()', 'handshake::latch()',
++    'let valid=word(slots+0x30)==0', '(2..8).all(|i|word(slots+i*0x1c8+0x30)==3)',
++    '!valid || format!=Some(super::cpu::TEAM_BATTLE) || !peer || team.is_none() {return;}',
++    'if byte(r)!=0x14', 'ENTERED_BATTLE.store(false', 'practice_hooks(true)', 'arena::begin_match()')
++Assert-Sequence $init @('fn appearance_update(', 'ENTERED_BATTLE.swap(true', 'fn end_battle(',
++    'finish_match();', 'release_hooks();', 'fn release_hooks()', 'practice_hooks(false)',
++    'fn check_scene(', 'quick_start() && crate::common::coexist::is_active()', 'hook_owner::scene_exit(',
++    'ENTERED_BATTLE.load(', 'word(base()+0x53050f0) == 0x7010200', 'release_hooks();')
++Assert-Sequence (Read-SourceText 'training/arena_session.rs') @('fn room_return(', 'release_hooks();', 'if EXIT')
++Assert-Sequence (Read-SourceText 'training/ui/mod.rs') @('check_scene(layout_name)', 'arena_panel::draw(',
++    'coexist::arena_layouts(false)', 'coexist::draw_other()', 'coexist::skip_other_draw()', 'return original!()', 'his(layout')
++Assert-Sequence (Read-SourceText 'training/doubles.rs') @('fn store_team_mode(', 'PRACTICE_HOOKS.lock()',
++    'if !*practice', 'TEAM_MODE.store(team', 'fn practice_hooks(', 'if !crate::common::coexist::is_active()',
++    'return;', 'PRACTICE_HOOKS.lock()', 'hook_owner::transition(&mut current, active, TEAM_MODE.load(',
++    'route_hooks(ours)', 'coexist::set_ours(ours)', 'if !ours', 'ptr.store(0')
++Assert-Sequence $owner @('if *current == active', 'return None;', '*current = active;',
++    'if team { None } else { Some(active) }',
++    '!in_arena || layout == "main_menu" || (entered && layout == "online_buddy")')
++# Both plugins present: preserve Build 10's boot safeguards and late routing.
++$routing = Read-SourceText 'common/coexist.rs'
++Assert-Sequence (Read-SourceText 'lib.rs') @('coexist::begin();', 'arena_probe::main();',
++    'training::training_mods();', 'coexist::after_our_hooks();')
++Assert-Sequence $routing @('fn begin()', 'if !plugin_present()', 'return;', 'if !*super::offsets::IS_13_0_5',
++    'return;', 'if !dirty.is_empty()', 'return;', 'ACTIVE.store(true', 'fn after_our_hooks()',
++    'ours.push(b)', 'write_code(base + s.offset, &s.clean)', 'assign(&OURS_BYTES, ours)')
++Assert-Sequence $routing @('fn wrapped_main()', '(main)()', '&& his_hooks_in()', 'route();',
++    'fn route_site(', 'DRAW_HIS.store(', 'lock_write(&SWAPS).push(', 'COEXIST_OURS.load(',
++    'fn route()', 'if ROUTED.swap(true', 'return;', 'route_site(s.name')
++Assert-Sequence $routing @('fn set_ours(', 'COEXIST_OURS.swap(', '!ROUTED.load(', 'lock_read(&SWAPS)',
++    'if ours { our } else { his }', 'fn draw_other()', 'COEXIST_OURS.load(', 'return None;', 'match DRAW_HIS.load(')
++Write-Output 'Passed 10 source sequence checks'
++
++# Replay overlapping lobby and fighter draws from both offline selections.
++$count = 0
++foreach ($team in $false, $true) {
++    foreach ($exit in 'battle_end', 'room_return', 'lobby', 'disconnect', 'next_rules') {
++        $ours = $team
++        $active = $false
++        $switches = 0
++        foreach ($round in 1, 2) {
++            $entered = $false
++            $events = @('accept', 'online_buddy')
++            if ($exit -notin 'disconnect', 'next_rules') {
++                $events += @('online_buddy', 'fighter') * 4
++            }
++            if ($exit -eq 'lobby') { $events += 'entrance'; $events += 'online_buddy' }
++            else { $events += $exit }
++            foreach ($event in ($events + @('room_return', 'next_rules'))) {
++                if ($event -eq 'entrance') { $entered = $true }
++                $release = $event -in 'battle_end','room_return','disconnect','next_rules' -or
++                    ($entered -and $event -eq 'online_buddy')
++                if ($event -eq 'accept' -or $release) {
++                    $requested = !$release
++                    if ($active -ne $requested) {
++                        $active = $requested
++                        if (!$team) { $ours = $active; $switches++ }
++                    }
++                }
++                if ($release) {
++                    if ($active -or $ours -ne $team) { throw "Failed restoration on $event" }
++                } elseif (!$active -or !$ours) { throw "Lost ownership on $event" }
++            }
++            if ($switches -ne (2 * $round * [int](!$team))) { throw "Duplicate switch on $exit" }
++        }
++        $count++
++    }
++}
++Write-Output "Passed $count synthetic two-round traces"
