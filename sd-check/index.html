@@ -44,9 +44,10 @@ main:has(#pick:disabled) #card { animation: bob 1s ease-in-out infinite alternat
 #verdict.bad strong { color: var(--bad); } #verdict.warn strong { color: var(--warn); } #verdict.good strong { color: var(--good); }
 #vtext { color: var(--soft); overflow-wrap: anywhere; }
 #fixBox, #undoBox { margin-top: 1.25rem; }
-#delayRow { display: flex; gap: .7rem; align-items: baseline; margin-bottom: 1.25rem; cursor: pointer; width: fit-content; }
-#delayRow small { display: block; font-size: .9rem; }
-#delay { accent-color: var(--go); width: 1rem; height: 1rem; flex: none; translate: 0 2px; }
+#delayRow { display: grid; gap: .55rem; margin-bottom: 1rem; }
+#delay, #delayFiles { max-width: 100%; font: inherit; }
+#delay { background: #232a38; border: 1px solid var(--line); padding: .65rem; color: var(--ink); border-radius: 10px; }
+#delayRow small, #delayFiles { font-size: .9rem; }
 #more { margin-top: 2rem; }
 ol, ul { margin: 0; padding: 0; list-style: none; }
 #more details { border-top: 1px solid var(--line); }
@@ -91,7 +92,17 @@ th { color: var(--soft); font-weight: 400; } td:last-child { white-space: nowrap
   <section id="out" aria-live="polite" hidden>
     <div id="verdict"><strong id="vtitle"></strong><span id="vtext"></span></div>
     <div id="fixBox">
-      <label id="delayRow"><input type="checkbox" id="delay" checked> <span>Keep a delay slider<small class="soft" id="delayText"></small></span></label>
+      <div id="delayRow">
+        <label for="delay">Online delay controls</label>
+        <select id="delay">
+          <option value="ultimate">Ultimate Latency · PIA 2.0 patch</option>
+          <option value="deluxe">Online Deluxe 2.0</option>
+          <option value="none">No delay mod</option>
+        </select>
+        <small class="soft" id="delayText"></small>
+        <input type="file" multiple accept=".nro" id="delayFiles" aria-label="Choose both ladder pack plugins" hidden>
+        <small id="pairError" role="alert"></small>
+      </div>
       <p id="blocked"></p>
       <div class="row"><button class="go" id="fix">Fix my card</button><span class="soft" id="backup">Backs up every file it changes</span></div>
     </div>
@@ -115,7 +126,8 @@ th { color: var(--soft); font-weight: 400; } td:last-child { white-space: nowrap
     <a href="https://github.com/ultimate-research/nro-hook-plugin">NRO hook</a>,
     <a href="https://github.com/ultimate-research/params-hook-plugin">Param hook</a>,
     <a href="https://github.com/HDR-Development/smashline">Smashline</a> and
-    <a href="https://github.com/Coolsonickirby/imgui-smash">imgui-smash</a>. Thanks to their authors.</p></details>
+    <a href="https://github.com/Coolsonickirby/imgui-smash">imgui-smash</a>. Thanks to their authors.</p>
+    <p>Ultimate Latency and smash_present are included from the ladder pack with permission. This installer checks both files and applies the compatibility patch locally.</p></details>
 </main>
 
 <script id="engine">
@@ -168,18 +180,54 @@ const FILES = {
   partner: {"name": "doubles_partner_kits.zip", "path": "e8b41280/doubles_partner_kits.zip", "version": "2.0.0", "size": 12374780, "sha": "e8b41280909b0f6048064268b41a961533b58142a85c22709bc34766c8cc0fec", "source": "https://github.com/sbergeron42/DoublesTrainingModpack/tree/v2.0.0"},
 };
 
+// The compatibility build is only offered alongside the verified 7.1.1 plugin.
+const JUGEEYA = '38260daeb8f917c99ea3443b7d533ce2bffd8bae4890fc4baca9b317d9fcf829';
+const PAIRED = '978b41c89a625ca404d1693c51d0bb4dacb3fcff641c138d81285e0a3470c1d9';
+FILES.paired = { ...FILES.dubs, path: '978b41c8/libdubs_training_modpack.nro', version: '2.0.0 (Jugeeya compatible)', size: 5939200, sha: PAIRED };
+const compatible = p => p.kind === 'utm' && p.file.toLowerCase() === 'libtraining_modpack.nro' && p.digest === JUGEEYA;
+const keepJugeeya = r => r.plugins.some(compatible);
+const paired = p => p.kind === 'dubs' && p.digest === PAIRED;
+
 // Ultimate Latency from the ladder pack, made to run with pia-manager 2.0.0: it accepts interface version 3 instead of 2, and the two
 // functions 2.0.0 dropped (they sent your delay settings to the opponent) return at once. Only this exact file is ever changed, and only
 // next to the smash_present it was tested with. [offset, new 32-bit word]
 const ULTLAT_PATCH = {
   from: '41469c40786f5070a2b621e5275d117de76748afb0d7da8e675831009c672d12', to: 'da9ac9e4977b858509c66962b918a451e454494fcb5e661da5234d7b63096af3',
-  words: [[0x30728, 0x71000c1f], [0x112070, 0xd65f03c0], [0x112080, 0xd65f03c0]], present: 'a5335d3a7c41736f',
+  words: [[0x30728, 0x71000c1f], [0x112070, 0xd65f03c0], [0x112080, 0xd65f03c0]], present: 'a5335d3a7c41736f51867bf322d4f6be56bd7a769474e6833673e89c591fde4a',
 };
-const patchable = p => p.kind === 'ultlat' && p.sha === ULTLAT_PATCH.from.slice(0, 16), patched = p => p.kind === 'ultlat' && p.sha === ULTLAT_PATCH.to.slice(0, 16);
-/** The Ultimate Latency that can stay on this card, patched already or not. Null when Online Deluxe 2.0.0 is the delay mod, or it's another build. */
+const patchable = p => p.kind === 'ultlat' && p.digest === ULTLAT_PATCH.from;
+const patched = p => p.kind === 'ultlat' && p.digest === ULTLAT_PATCH.to;
+const matchingPresent = p => p.kind === 'present' && p.digest === ULTLAT_PATCH.present;
 function ultlatToKeep(r) {
-  if (r.plugins.some(p => p.kind === 'deluxe' && p.wantsPia >= 3) || !r.plugins.some(p => p.kind === 'present' && p.sha === ULTLAT_PATCH.present)) return null;
+  if (!r.plugins.some(matchingPresent)) return null;
   return r.plugins.find(patched) || r.plugins.find(patchable) || null;
+}
+
+// Read only known plugin sizes. Never use a path from a backup manifest or a user-supplied filename.
+async function delayPair(files) {
+  const pair = {};
+  for (const file of files) {
+    if (file.kind !== 'file' || !visible(file) || !/\.nro$/i.test(file.name)) continue;
+    if (![1441792, 552960].includes(await file.size())) continue;
+    const bytes = await file.bytes(), digest = await sha256(bytes);
+    if ([ULTLAT_PATCH.from, ULTLAT_PATCH.to].includes(digest)) pair.ultlat = { bytes, digest };
+    if (digest === ULTLAT_PATCH.present) pair.present = { bytes, digest };
+    if (pair.ultlat && pair.present) return pair;
+  }
+  return null;
+}
+
+async function previousDelay(root) {
+  const backups = await child(root, BACKUP);
+  if (backups?.kind !== 'dir') return null;
+  const dirs = (await backups.children()).filter(d => d.kind === 'dir' && /^\d{4}-\d\d-\d\d_\d{6}$/.test(d.name));
+  for (const d of dirs.sort((a,b) => b.name.localeCompare(a.name))) {
+    const dir = await walk(d, PLUGINS);
+    if (dir?.kind !== 'dir') continue;
+    const pair = await delayPair(await dir.children());
+    if (pair) return pair;
+  }
+  return null;
 }
 
 /** The functions a plugin offers and asks for, and the text in it. Null when the file isn't a readable plugin. */
@@ -280,7 +328,15 @@ async function scan(picked, onStep = () => {}) {
       r[k] = d ? (await d.children()).filter(n => n.kind === 'file' && visible(n)).length : 0;
     }
   }
-  const files = dir ? (await dir.children()).filter(n => n.kind === 'file' && visible(n) && n.name.toLowerCase().endsWith('.nro')) : [];
+  const entries = dir ? (await dir.children()).filter(n => n.kind === 'file' && visible(n)) : [];
+  // Skyline can still load a renamed plugin. Keep backups out of this directory.
+  r.renamedDelay = [];
+  for (const entry of entries) {
+    if (!/\.nro\..+$/i.test(entry.name) || await entry.size() > 8 * 1024 * 1024) continue;
+    const p = identify(entry.name, readNro(await entry.bytes()));
+    if (['deluxe', 'ultlat', 'present', 'sync', 'slider'].includes(p.kind)) r.renamedDelay.push(entry.name);
+  }
+  const files = entries.filter(n => n.name.toLowerCase().endsWith('.nro'));
   files.sort((a, b) => a.name.localeCompare(b.name));
   for (const f of files) {
     onStep('Reading ' + f.name + '…');
@@ -291,10 +347,11 @@ async function scan(picked, onStep = () => {}) {
     let version = VERSIONS[sum.slice(0, 16)] || MOD_RELEASES[sum.slice(0, 16)] || '';
     if (!version && p.kind === 'manager') version = p.pia >= 4 ? 'newer than 2.0.0' : p.pia === 3 ? '2.x' : '1.x';
     if (!version && p.kind === 'sync') version = p.sync >= 3 ? '2.x' : '1.x';
-    r.plugins.push({ file: f.name, size, sha: sum.slice(0, 16), version, bad: !nro, ...p });
+    r.plugins.push({ file: f.name, size, sha: sum.slice(0, 16), digest: sum, version: sum === PAIRED ? FILES.paired.version : version, bad: !nro, ...p });
     const it = r.plugins[r.plugins.length - 1];
     if (patched(it)) { it.wantsPia = 3; it.version = 'patched for pia-manager 2.0.0'; }
   }
+  if (root && !ultlatToKeep(r)) r.savedDelay = await previousDelay(root);
   return r;
 }
 
@@ -305,6 +362,7 @@ const outdated = p => p.kind === 'dubs' && !!MOD_RELEASES[p.sha] && p.sha !== FI
 function judge(r) {
   const out = [], add = (level, act, file, why, link, linkText) => out.push({ level, act, file, why, link, linkText });
   const of = k => r.plugins.filter(p => p.kind === k), is = k => of(k).length > 0;
+  for (const name of r.renamedDelay || []) add('bad', 'Move', name, 'Skyline can load renamed delay plugins. Move this backup out of the plugins folder.');
   if (r.skyline === false) add('bad', 'Add', 'Skyline', 'Smash plugins need it, and its exefs files aren\'t all there.', LINKS.skyline, 'Get Skyline');
   if (r.nested) add('bad', 'Move', 'the "sd" folder\'s contents', 'A zip was extracted one folder too deep. Move these to the top of the card.');
 
@@ -315,8 +373,11 @@ function judge(r) {
 
   for (const p of dubs) if (p.online && outdated(p)) add('warn', 'Update', p.file, 'Version ' + FILES.dubs.version + ' is out, and this is ' + p.version + '. Both players need the same version.', LINKS.dubs, 'Get the latest version');
 
-  // Our 2.0.0 crashes as an Arena's Training loads when jugeeya's plugin is there too (tested 2026-12-15). Drop this rule for the release that fixes it.
-  for (const p of of('utm')) add('bad', 'Remove', p.file, 'jugeeya\'s mod crashes online practice when both are installed. Ours includes its tools.');
+  for (const p of of('utm')) {
+    if (!compatible(p)) add('bad', 'Remove', p.file, 'Only the original libtraining_modpack.nro from Jugeeya 7.1.1 has been tested on Smash 13.0.5.');
+    else if (dubs.length && !dubs.some(paired)) add('bad', 'Update', dubs[0].file, 'Use the compatible Doubles build to keep Jugeeya 7.1.1 for offline training.', 'files/978b41c8/source.patch', 'Source patch');
+    else add('note', 'Keep', p.file, 'Jugeeya 7.1.1 can stay alongside the compatible Doubles build on Smash 13.0.5.', 'files/978b41c8/source.patch', 'Source patch');
+  }
 
   // pia-manager: the mod needs the version-3 interface (2.0.0).
   const managers = of('manager');
@@ -337,13 +398,14 @@ function judge(r) {
   }
   for (const p of of('present')) if (p.sync < 3 && !keep) add('bad', 'Remove', p.file, 'Crashes Online Deluxe 2.0.0 at boot.');
   const deluxe = of('deluxe');
+  if (keep) for (const p of deluxe) add('bad', 'Remove', p.file, 'Use only one delay plugin. The installer prefers Ultimate Latency.');
   for (const p of deluxe) if (p.wantsPia < 3) add('bad', 'Replace', p.file, 'Made for pia-manager 1.x. Update ssbusync at the same time.', LINKS.deluxe, 'Get Online Deluxe 2.0.0');
   const syncs = of('sync');
   if (keep) for (const p of syncs) add('bad', 'Remove', p.file, 'smash_present already does its job.');
   else for (const p of syncs) if (p.sync < 3) add(deluxe.length ? 'bad' : 'warn', 'Replace', p.file, deluxe.length ? 'Crashes Online Deluxe 2.0.0 at boot.' : 'Older version. Not needed by anything here.', LINKS.sync, 'Get ssbusync 2.0.0');
-  if (deluxe.length && !syncs.length) add('bad', 'Add', 'libssbusync.nro (2.0.0)', 'Online Deluxe 2.0.0 needs it.', LINKS.sync, 'Get ssbusync 2.0.0');
-  if (deluxe.length && !is('smashline')) add('warn', 'Add', 'libsmashline_plugin.nro', 'Online Deluxe needs Smashline.', LINKS.deluxe, 'Online Deluxe\'s install guide');
-  if (deluxe.length && !is('imgui')) add('warn', 'Add', 'libimgui_smash.nro', 'Online Deluxe draws its window with it.', LINKS.deluxe, 'Online Deluxe\'s install guide');
+  if (!keep && deluxe.length && !syncs.length) add('bad', 'Add', 'libssbusync.nro (2.0.0)', 'Online Deluxe 2.0.0 needs it.', LINKS.sync, 'Get ssbusync 2.0.0');
+  if (!keep && deluxe.length && !is('smashline')) add('warn', 'Add', 'libsmashline_plugin.nro', 'Online Deluxe needs Smashline.', LINKS.deluxe, 'Online Deluxe\'s install guide');
+  if (!keep && deluxe.length && !is('imgui')) add('warn', 'Add', 'libimgui_smash.nro', 'Online Deluxe draws its window with it.', LINKS.deluxe, 'Online Deluxe\'s install guide');
   const sliders = of('slider');
   if (sliders.length && (deluxe.length || is('ultlat'))) for (const p of sliders) add('warn', 'Remove', p.file, 'Two delay mods at once can crash the game.');
 
@@ -398,11 +460,13 @@ function deluxeConfig(old, clock) {
 }
 
 /** What the button would do: {goal:'install'|'update'|'fix', blocked, offersDelay, keepsUltlat, ops:[{do:'put'|'text'|'patch'|'out'|'partner', path, key, content}], say:[text]}. */
-function planFix(r, { delay = true } = {}) {
-  const mods = r.plugins.filter(p => p.kind === 'dubs'), current = p => p.online && !outdated(p);
+function planFix(r, { delay = true, pair = r.savedDelay } = {}) {
+  const mods = r.plugins.filter(p => p.kind === 'dubs'), withUtm = keepJugeeya(r), current = p => p.online && (withUtm ? paired(p) : !outdated(p));
   const plan = { goal: !mods.length ? 'install' : mods.some(current) ? 'fix' : 'update', blocked: '', offersDelay: false, keepsUltlat: false, ops: [], say: [] };
   if (r.error || r.partial) plan.blocked = 'To change it from here, choose the card itself.';
   else if (r.nested) plan.blocked = 'Move the "sd" folder\'s contents to the top of the card first, then check again.';
+  else if (r.renamedDelay?.length) plan.blocked = 'Move these backups out of the plugins folder and check again. ' + r.renamedDelay.join(', ');
+  else if (withUtm && mods.some(p => !paired(p) && !MOD_RELEASES[p.sha])) plan.blocked = 'An unrecognized Doubles build is installed. Back it up and move it out of the plugins folder before installing the compatibility build.';
   if (plan.blocked) return plan;
   const of = k => r.plugins.filter(p => p.kind === k), gone = new Set(), put = new Set();
   const out = (p, why) => { if (!gone.has(p.file)) { gone.add(p.file); if (why) plan.say.push(why); } };
@@ -416,26 +480,53 @@ function planFix(r, { delay = true } = {}) {
   const oldDelay = [...of('ultlat'), ...of('deluxe')].filter(p => p.wantsPia < 3), oldPresent = of('present').filter(p => p.sync < 3);
   const newDeluxe = of('deluxe').some(p => p.wantsPia >= 3);
   plan.offersDelay = oldDelay.length > 0 && !newDeluxe;
-  // A patched copy from an earlier run always stays. The box only decides about a copy that still has to change.
-  const found = ultlatToKeep(r), ultlat = found && (delay || patched(found)) ? found : null;
-  plan.keepsUltlat = !!found;
-  const wantDeluxe = !ultlat && (newDeluxe || (plan.offersDelay && delay));
+  const found = ultlatToKeep(r);
+  const prefer = delay === true || delay === 'ultimate';
+  const source = prefer && !found ? pair : null;
+  const ultlat = (prefer || (delay === false && found && patched(found))) ? found : null;
+  const useUltimate = !!(ultlat || source);
+  plan.keepsUltlat = useUltimate;
+  const wantDeluxe = !useUltimate && (delay === 'deluxe' || (delay === true && (newDeluxe || plan.offersDelay)));
+  if (delay === 'ultimate' && !useUltimate) {
+    plan.blocked = 'Select libultimate_latency.nro and libsmash_present.nro from the extracted ladder pack, or choose another delay option.';
+    return plan;
+  }
 
   // Skyline loads every plugin. One that's already there is never touched.
   if (!r.skyline) { plan.ops.push(...['subsdk', 'npdm'].map(key => ({ do: 'put', path: EXEFS + '/' + FILES[key].name, key }))); plan.say.push('Add Skyline, which loads plugins'); }
   ensure('dubs', current); ensure('manager', p => p.pia === 3);
   ensure('nro', () => true); ensure('param', () => true);
-  for (const p of of('utm')) out(p, 'Take out jugeeya\'s Training Modpack');
-  const present = ultlat && of('present').find(p => p.sha === ULTLAT_PATCH.present);
-  for (const p of [...of('ultlat'), ...oldPresent]) if (p !== ultlat && p !== present) out(p, 'Take out ' + (ultlat ? 'the extra copy ' + p.file : NAMES[p.kind]));
-  if (ultlat) {
-    if (patchable(ultlat)) {
-      plan.ops.push({ do: 'patch', path: PLUGINS + '/' + ultlat.file });
-      plan.say.push('Patch Ultimate Latency to work with the mod. It stops showing your opponent\'s delay settings');
-      // Its overclock needs the service that is turned off below.
-      const old = r.config.ultlat || '', line = /^([ \t]*overclocker[ \t]*=[ \t]*)\w+/m;
-      plan.ops.push({ do: 'text', path: ULTLAT_CONFIG, content: line.test(old) ? old.replace(line, '$1false') : 'overclocker = false\n' + old });
+  if (withUtm) {
+    if (put.has('dubs')) {
+      put.delete('dubs');
+      put.add('paired');
+      plan.say = plan.say.filter(t => !t.includes(NAMES.dubs));
+      plan.say.push('Install Doubles Training Modpack 2.0.0 with the Arena compatibility fix');
     }
+    plan.say.push('Keep Jugeeya 7.1.1 unchanged for offline training');
+    plan.keep = PLUGINS + '/' + r.plugins.find(compatible).file;
+  }
+  for (const p of of('utm')) if (!compatible(p)) out(p, 'Back up and remove the unsupported copy ' + p.file);
+  const present = ultlat && of('present').find(matchingPresent);
+  const targetUL = PLUGINS + '/libultimate_latency.nro', targetSP = PLUGINS + '/libsmash_present.nro';
+  for (const p of [...of('ultlat'), ...of('present')]) {
+    if (p === ultlat || p === present) continue;
+    if (source && [targetUL, targetSP].some(t => t.toLowerCase() === (PLUGINS + '/' + p.file).toLowerCase())) continue;
+    out(p, 'Take out ' + p.file);
+  }
+  if (useUltimate) {
+    ensure('smashline', () => true); ensure('imgui', () => true);
+    if (source) {
+      plan.ops.push({ do: 'delay', path: targetUL, file: source.ultlat }, { do: 'delay', path: targetSP, file: source.present });
+      plan.say.push('Install the verified Ultimate Latency pair' + (source === r.savedDelay ? ' from your SD backup' : ''));
+    } else {
+      plan.verifyDelay = [[ultlat, ultlat.digest], [present, present.digest]];
+      if (patchable(ultlat)) plan.ops.push({ do: 'patch', path: PLUGINS + '/' + ultlat.file });
+    }
+    if (source || patchable(ultlat)) plan.say.push('Use the PIA 2.0 patch. Opponent delay settings will be unavailable.');
+    const old = r.config.ultlat || '', line = /^([ \t]*overclocker[ \t]*=[ \t]*)\w+/m;
+    const safe = line.test(old) ? old.replace(line, '$1false') : 'overclocker = false\n' + old;
+    if (old !== safe) plan.ops.push({ do: 'text', path: ULTLAT_CONFIG, content: safe });
     for (const p of of('deluxe')) out(p, 'Take out Online Deluxe' + (p.version ? ' ' + p.version : ''));
     for (const p of of('sync')) out(p, 'Take out ssbusync, which smash_present replaces');
     for (const p of of('slider')) out(p, 'Take out ' + p.file + ', a second delay mod');
@@ -445,9 +536,10 @@ function planFix(r, { delay = true } = {}) {
   } else {
     for (const p of of('deluxe')) out(p, 'Take out Online Deluxe' + (p.version ? ' ' + p.version : ''));
     for (const p of of('sync')) if (p.sync < 3) out(p, 'Take out the older ssbusync');
+    if (delay === 'none') for (const p of of('slider')) out(p, 'Take out ' + p.file);
   }
   const bridge = of('ocbridge').length > 0;
-  if (oldDelay.length || (oldPresent.length && !ultlat)) {
+  if (oldDelay.length || useUltimate || oldPresent.length) {
     const helper = of('nxover');
     if (helper.length || r.oldClock) plan.say.push('Turn off the old overclock');
     for (const p of helper) out(p);
@@ -459,7 +551,12 @@ function planFix(r, { delay = true } = {}) {
   }
   // The partner files belong to one version of the mod. Files that are already right are skipped.
   const noPartner = r.hurt === 0 || r.kit === 0;
-  if (noPartner || put.has('dubs')) { plan.ops.push({ do: 'partner' }); plan.say.push(noPartner ? 'Add the Practice Partner files' : 'Update the Practice Partner files'); }
+  if (noPartner || put.has('dubs') || put.has('paired')) { plan.ops.push({ do: 'partner' }); plan.say.push(noPartner ? 'Add the Practice Partner files' : 'Update the Practice Partner files'); }
+  if (source && r.plugins.some(p => [targetUL, targetSP].some(t => t.toLowerCase() === (PLUGINS + '/' + p.file).toLowerCase()) && !['ultlat','present'].includes(p.kind))) {
+    plan.blocked = 'An unexpected plugin occupies a delay file name. Move it aside and check again.';
+    plan.ops = [];
+    return plan;
+  }
   const at = f => PLUGINS + '/' + f;
   plan.ops = [...[...put].map(key => ({ do: 'put', path: at(FILES[key].name), key })), ...plan.ops, ...[...gone].map(f => ({ do: 'out', path: at(f) }))];
   return plan;
@@ -519,13 +616,27 @@ const putJson = (card, path, o) => card.write(path, new TextEncoder().encode(JSO
 
 /** Carries out a plan. get(key) returns a hosted file's bytes. On any failure the card is put back as it was. */
 async function applyFix(root, plan, get, onStep = () => {}, when = new Date()) {
+  if (plan.blocked) throw new Error(plan.blocked);
   const card = new Card(root), todo = [];
+  for (const [p, expected] of plan.verifyDelay || []) {
+    const bytes = await card.read(PLUGINS + '/' + p.file);
+    if (!bytes || await sha256(bytes) !== expected) throw new Error(p.file + ' changed since the check. Check again.');
+  }
+  if (plan.keep) {
+    const bytes = await card.read(plan.keep);
+    if (!bytes || await sha256(bytes) !== JUGEEYA) throw new Error('The training plugin changed. Check the card again.');
+  }
   // 1. Everything to install is downloaded and checked before the card is touched.
   for (const op of plan.ops) {
     if (op.do === 'out') { todo.push({ path: op.path, bytes: null }); continue; }
     if (op.do === 'text') { todo.push({ path: op.path, bytes: new TextEncoder().encode(op.content) }); continue; }
-    if (op.do === 'patch') {
-      const bytes = await card.read(op.path);
+    if (op.do === 'patch' || op.do === 'delay') {
+      const bytes = op.file ? new Uint8Array(op.file.bytes) : await card.read(op.path);
+      if (op.do === 'delay') {
+        const digest = await sha256(bytes), sp = op.path.endsWith('/libsmash_present.nro');
+        if (digest === (sp ? ULTLAT_PATCH.present : ULTLAT_PATCH.to)) { todo.push({ path: op.path, bytes }); continue; }
+        if (sp) throw new Error('Wrong smash_present build. Nothing was changed.');
+      }
       if (!bytes || await sha256(bytes) !== ULTLAT_PATCH.from) throw new Error(op.path.split('/').pop() + ' changed since it was checked. Nothing was changed; check the card again.');
       const v = new DataView(bytes.buffer); for (const [at, word] of ULTLAT_PATCH.words) v.setUint32(at, word, true);
       if (await sha256(bytes) !== ULTLAT_PATCH.to) throw new Error('Ultimate Latency couldn\'t be patched. Nothing was changed.');
@@ -629,19 +740,43 @@ const bytesOf = async key => {
   if (!a.ok) throw new Error('Couldn\'t download ' + FILES[key].name + '. Nothing was changed; try again.');
   return new Uint8Array(await a.arrayBuffer());
 };
-const lock = on => { busy = on; for (const b of ['pick', 'fix', 'undo', 'again', 'delay']) $(b).disabled = on; };
+const lock = on => { busy = on; for (const b of ['pick', 'fix', 'undo', 'again', 'delay', 'delayFiles']) $(b).disabled = on; };
 addEventListener('beforeunload', e => { if (busy) e.preventDefault(); });
 
 const GOALS = { install: ['Install', 'Installing…'], update: ['Update to ' + FILES.dubs.version, 'Updating…'], fix: ['Fix my card', 'Fixing…'] };
+// Prefer the player's copy. The hosted ladder pair is verified by digest before use.
+async function readBundle() {
+  const names = ['libultimate_latency.nro', 'libsmash_present.nro'];
+  const files = await Promise.all(names.map(async name => {
+    const response = await fetch('ladder/' + name);
+    if (!response.ok) throw new Error('Could not load ' + name);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return { name, kind: 'file', size: () => bytes.length, bytes: () => bytes };
+  }));
+  return delayPair(files);
+}
+let selectedPair = null;
 function showPlan() {
-  const plan = planFix(scanned, { delay: $('delay').checked }), here = location.protocol !== 'file:';
-  const why = !handle ? 'To change the card from here, use Chrome or Edge on a computer.' : !here ? 'This is a saved copy. Open the page on the web to change the card.' : plan.blocked;
+  const delay = $('delay').value, pair = scanned.savedDelay || selectedPair;
+  const plan = planFix(scanned, { delay, pair });
+  const why = !handle ? 'To change the card from here, use Chrome or Edge on a computer.' :
+    location.protocol === 'file:' ? 'Open the web installer to change the card.' : '';
+  const needsFiles = delay === 'ultimate' && !ultlatToKeep(scanned) && !pair;
+  $('delayText').textContent = delay === 'ultimate'
+    ? (scanned.savedDelay ? 'Found a matching pair in your SD backup. ' : selectedPair ? 'Both files verified locally. ' : '') +
+      'Press ZL + ZR + D-pad Down in an Arena or on Elite Smash character select. Adjust with D-pad Left / Right. The patch disables the old overclock and hides opponent delay settings.'
+    : delay === 'deluxe' ? 'Arena controls. Elite Smash delay adjustment requires Nextendo.' :
+      'Remove delay plugins and keep the training mods.';
+  $('delayFiles').hidden = !needsFiles;
+  $('pairError').hidden = !needsFiles;
+  $('delayRow').hidden = !!why || !!(plan.blocked && !needsFiles);
   $('plan').replaceChildren(...(why ? [] : plan.say).map(t => el('li', '', t)));
-  $('delayText').textContent = plan.keepsUltlat ? 'Keeps your Ultimate Latency, without the old overclock. In an Arena, ZL+ZR+D-pad Down opens its window' : 'Swaps your delay mod for Online Deluxe, without the old overclock';
-  $('delayRow').hidden = !!why || !plan.offersDelay; $('planBox').hidden = !!why || !plan.ops.length;
-  $('fix').textContent = GOALS[plan.goal][0];
-  $('blocked').hidden = !why; $('blocked').textContent = why; $('fix').hidden = $('backup').hidden = !!why; if (why) $('todoBox').open = true;
-  $('fixBox').hidden = !plan.ops.length && !plan.blocked || (!why && !plan.ops.length);
+  $('planBox').hidden = !!why || !!plan.blocked || !plan.ops.length;
+  $('fix').textContent = plan.keep && plan.goal === 'update' ? 'Install compatible build' : GOALS[plan.goal][0];
+  const reason = why || plan.blocked || (!plan.ops.length ? 'Your card already has this setup.' : '');
+  $('blocked').hidden = !reason; $('blocked').textContent = reason;
+  $('fix').hidden = $('backup').hidden = !!reason;
+  $('fixBox').hidden = false;
   return plan;
 }
 async function showUndo() {
@@ -661,6 +796,10 @@ async function change(title, work, done) {
 }
 
 async function check(node) {
+  if (last !== node) {
+    selectedPair = null;
+    $('delayFiles').value = ''; $('pairError').textContent = ''; $('delay').value = 'ultimate';
+  }
   last = node; $('pick').disabled = true; scanned = null;
   $('more').hidden = true;
   for (const b of ['fixBox', 'undoBox', 'planBox', 'todoBox', 'noteBox', 'foundBox']) $(b).hidden = true;
@@ -683,6 +822,10 @@ async function check(node) {
     $('found').replaceChildren(...r.plugins.map(p => { const tr = el('tr'), c = el('td'); c.append(el('code', '', p.file));
       tr.append(c, el('td', '', (NAMES[p.kind] || (p.bad ? 'Unreadable' : 'Unknown')) + (p.version ? ' ' + p.version : '')), el('td', '', Math.round(p.size / 1024) + ' KB')); return tr; }));
     $('foundBox').hidden = !r.plugins.length;
+    if (!selectedPair && !r.savedDelay && !ultlatToKeep(r)) {
+      try { selectedPair = await readBundle(); } catch { selectedPair = null; }
+      if (!selectedPair) $('pairError').textContent = 'The bundled files could not be verified. Choose a local copy.';
+    }
     showPlan(); await showUndo();
   } catch (e) {
     verdict('bad', 'The card couldn\'t be read', 'Take it out, put it back in and choose it again. (' + e.message + ')'); text = 'Read error: ' + e.message + '\n';
@@ -699,7 +842,19 @@ $('pick').onclick = async () => {
   catch (e) { if (e.name !== 'AbortError') verdict('bad', 'The card couldn\'t be opened', e.message); }
 };
 $('delay').onchange = showPlan;
-$('fix').onclick = () => { const plan = showPlan(); return change(GOALS[plan.goal][1], step => applyFix(handle, plan, bytesOf, step), d => {
+$('delayFiles').onchange = async () => {
+  const files = [...$('delayFiles').files];
+  selectedPair = null;
+  lock(true);
+  try {
+    if (files.length === 2) selectedPair = await delayPair(files.map(f => ({
+      name: f.name, kind: 'file', size: () => f.size, bytes: async () => new Uint8Array(await f.arrayBuffer())
+    })));
+    $('pairError').textContent = selectedPair ? '' : 'The files did not match the tested ladder pack. Choose both original plugins together.';
+  } catch { $('pairError').textContent = 'Could not read the selected files. Choose both again.'; }
+  finally { $('delayFiles').value = ''; lock(false); showPlan(); }
+};
+$('fix').onclick = () => { const plan = showPlan(); if (plan.blocked || !plan.ops.length) return; return change(GOALS[plan.goal][1], step => applyFix(handle, plan, bytesOf, step), d => {
   const left = judge(scanned).filter(f => f.level === 'bad').length;
   return left ? ['warn', 'Almost there', 'Something below still needs you.'] : ['good', 'Done. Ready for online practice', 'Eject the card, put it in your Switch and start Smash.'];
 }); };
