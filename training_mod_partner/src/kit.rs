@@ -827,14 +827,14 @@ pub struct FighterKit {
     /// A special's carried speed out of a dash, a run or a walk (`gcarry`, TAIGA-1-US-7): (mul, brake).
     pub ground_carry: [Option<(f32, f32)>; GROUND_MOVE_COUNT],
     /// `grev <move> turn= g= d=vin:... r=vin:...` (TAIGA-1-US-7): a special's reversed paths (`plan::RevSpecial`).
-    pub ground_rev: [Option<RevSpecial>; GROUND_MOVE_COUNT],
+    pub ground_rev: Box<[Option<RevSpecial>; GROUND_MOVE_COUNT]>,
     /// `gturn <move> turn= g= d=vin:... r=vin:...` (TAIGA-1-US-27): a special pressed as a turnaround (`plan::TURN_PRESS_X`),
     /// its paths as `grev`'s (along the facing it had before the press).
-    pub ground_turn: [Option<RevSpecial>; GROUND_MOVE_COUNT],
+    pub ground_turn: Box<[Option<RevSpecial>; GROUND_MOVE_COUNT]>,
     /// `gwave <move> turn= g= d=vin:... r=vin:...` (TAIGA-1-US-27): a wavebounce, the turnaround press then the stick back for
     /// `plan::REV_HOLD` frames, so the special keeps the facing it had; `turn` the frame it faces that way again. Its paths are
     /// along the facing against the final one (as `grev`'s against `lr`), so the planner reads them as a reversed special's.
-    pub ground_wave: [Option<RevSpecial>; GROUND_MOVE_COUNT],
+    pub ground_wave: Box<[Option<RevSpecial>; GROUND_MOVE_COUNT]>,
     /// A projectile special's first frame of its projectile's boxes (`gdetach <move>=<frame>`, TAIGA-1-US-28; `GroundMotion::detach`).
     pub ground_detach: [u32; GROUND_MOVE_COUNT],
     /// Moves whose fixed knockback boxes launch rather than hold (`gfixed <move>=1`, TAIGA-1-US-28).
@@ -1109,6 +1109,12 @@ fn parse_box_data(words: &[&str]) -> Result<BoxData, String> {
     })
 }
 
+// Each table is about 15 KiB. Allocate directly on the heap so that returning
+// or moving a kit during fighter initialization never copies those arrays.
+fn empty_reversals() -> Box<[Option<RevSpecial>; GROUND_MOVE_COUNT]> {
+    vec![None; GROUND_MOVE_COUNT].into_boxed_slice().try_into().unwrap()
+}
+
 impl FighterKit {
     /// Reads a kit file and works out the fighter's moves.
     pub fn parse(text: &str) -> Result<FighterKit, String> {
@@ -1159,9 +1165,9 @@ impl FighterKit {
             ground_root: Default::default(),
             ground_first: [0.0; GROUND_MOVE_COUNT],
             ground_carry: [None; GROUND_MOVE_COUNT],
-            ground_rev: [None; GROUND_MOVE_COUNT],
-            ground_turn: [None; GROUND_MOVE_COUNT],
-            ground_wave: [None; GROUND_MOVE_COUNT],
+            ground_rev: empty_reversals(),
+            ground_turn: empty_reversals(),
+            ground_wave: empty_reversals(),
             ground_detach: [0; GROUND_MOVE_COUNT],
             ground_fixed: [false; GROUND_MOVE_COUNT],
             ground_jc: [None; GROUND_MOVE_COUNT],
@@ -1892,6 +1898,18 @@ box nair f=2 id=1 x=3 y=3 to=0,0 r=4 dmg=3 ang=70 kbg=80 fkb=0 bkb=50 send=pos s
 box nair f=6 id=0 x=3 y=3 to=0,0 r=5 dmg=6 ang=361 kbg=100 fkb=0 bkb=30 send=pos sit=0x3 status=54
 box dair f=9 id=0 x=0 y=0 to=0,0 r=5 dmg=2 ang=270 kbg=100 fkb=0 bkb=20 send=pos sit=0x3 status=24
 ";
+
+    #[test]
+    fn fighter_kit_fits_the_fighter_hooks_stack_budget() {
+        let bytes = std::mem::size_of::<FighterKit>();
+        assert!(bytes <= 8192, "fighter kit grew to {bytes} bytes");
+        let mut k = FighterKit::parse(TINY).unwrap();
+        k.ground_rev[GROUND_MOVE_COUNT - 1] = Some(RevSpecial {
+            turn: 1, g: RevPath::NONE, d: RevPath::NONE, r: RevPath::NONE,
+        });
+        assert!(k.ground_turn[GROUND_MOVE_COUNT - 1].is_none());
+        assert!(k.ground_wave[GROUND_MOVE_COUNT - 1].is_none());
+    }
 
     #[test]
     fn a_kit_file_reads_its_jumps_and_works_out_the_double_jump() {

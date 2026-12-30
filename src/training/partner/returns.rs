@@ -204,12 +204,21 @@ fn kit_of(kind: i32) -> Option<&'static FighterKit> {
         return Some(zelda);
     }
     let mut kits = KITS.lock().ok()?;
-    *kits.entry(kind).or_insert_with(|| {
-        let text = generated_kit_file(kind).or_else(|| std::fs::read_to_string(format!("{}/{}.kit", KIT_SD, kind)).ok())?;
-        let kit = FighterKit::parse(&text).ok().filter(|k| k.kind == kind && !k.hits.is_empty())?;
-        let kit: &'static FighterKit = Box::leak(Box::new(kit));
-        Some(kit)
-    })
+    *kits.entry(kind).or_insert_with(|| load_kit(kind))
+}
+
+// This lookup runs even during L+R+A with little main-thread stack left.
+// Keep parsing and its temporaries out of both positive and negative cache hits,
+// including in the release build with link-time optimization.
+#[inline(never)]
+fn load_kit(kind: i32) -> Option<&'static FighterKit> {
+    let text = generated_kit_file(kind)
+        .or_else(|| std::fs::read_to_string(format!("{}/{}.kit", KIT_SD, kind)).ok())?;
+    let kit = FighterKit::parse(&text).ok()?;
+    if kit.kind != kind || kit.hits.is_empty() {
+        return None;
+    }
+    Some(Box::leak(Box::new(kit)))
 }
 
 /// From the fighter hook: reads a fighter's kit file the first time the fighter is seen (at the start of a match), so a rep doesn't
