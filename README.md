@@ -127,10 +127,10 @@ below except the game, Atmosphère and Nintendo Switch Online.
 
 - **Smash Ultimate 13.0.5**, with [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere/releases) and
   [Skyline](https://github.com/skyline-dev/skyline/releases).
-- **This mod, v2.0.0, on both consoles.** Copy the `sd` folder of
-  [DoublesTrainingMod-v2.0.0.zip](https://github.com/sbergeron42/DoublesTrainingModpack/releases/latest) to the root of
-  the SD card. Remove `libtraining_modpack.nro` (the regular Training Modpack) from the plugins folder if it's there:
-  online practice crashes with both.
+- **This mod, v2.0.1, on both consoles.** Copy the contents of the `sd` folder in
+  [DoublesTrainingMod-v2.0.1.zip](https://github.com/sbergeron42/DoublesTrainingModpack/releases/latest) to the root of
+  the SD card. This version fixes a freeze during L + R + A resets. The same build supports Jugeeya's
+  original `libtraining_modpack.nro` v7.1.1 for offline training. Use the installer to check compatibility.
 - **Two helper plugins** in `atmosphere/contents/01006A800016E000/romfs/skyline/plugins/`, which the zip doesn't
   include. They're the same two that the Ultimate Training Modpack's own zip ships:
   - `libnro_hook.nro`: [nro-hook-plugin v0.4.0](https://github.com/ultimate-research/nro-hook-plugin/releases/tag/v0.4.0)

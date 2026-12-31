@@ -44,7 +44,7 @@ const test = async (name, fn) => { if (sets) await releaseTest(name, fn); };   /
 await test('ladder pack alone: add the mod, replace the manager, patch Ultimate Latency', async () =>
   assert.deepEqual(todo((await run(card(ladder))).f), ['bad Add libdubs_training_modpack.nro', `bad Patch ${UL}`, `bad Replace ${PM}`].sort()));
 await test('ladder pack + mod (X did nothing)', async () =>
-  assert.deepEqual(todo((await run(card({ ...ladder, ...dtm }))).f), [`bad Patch ${UL}`, `bad Update libdubs_training_modpack.nro`, `bad Replace ${PM}`].sort()));
+  assert.deepEqual(todo((await run(card({ ...ladder, ...dtm }))).f), [`bad Patch ${UL}`, `bad Replace ${PM}`].sort()));
 await test('the set that crashed with left 3 right 2', async () =>
   assert.deepEqual(todo((await run(card({ ...base, ...dtm, ...mgr, ...od, ...pick(L, 'smash_present', 'ultimate_latency') }))).f), [`bad Patch ${UL}`, "bad Remove libssbu_online_deluxe.nro", "bad Remove libssbusync.nro"].sort()));
 await test('the same without Ultimate Latency still flags smash_present', async () =>
@@ -306,16 +306,36 @@ await test('blocked when the folder isn\'t the whole card or files are nested', 
   const c = full(ladder);
   for (const r of [(await run(c.atmosphere, 'atmosphere')).r, (await run(card(ladder, { sd: card(dtm) }))).r]) { const p = planFix(r); assert.ok(p.blocked); assert.deepEqual(p.ops, []); }
 });
-await test('upgrade 2.0.0 with 7.1.1, rescan and undo without touching Jugeeya', async () => {
-  const c=card({...ladder,...dtm}), was=flat(c), original=sha(pluginsOf(c)[UTM]);
-  const {plan,res,disk,after}=await fixed(c);
-  assert.equal(plan.goal,'update');
-  assert.equal(sha(pluginsOf(c)[UTM]),original);
-  assert.equal(sha(pluginsOf(c)[FILES.dubs.name]), FILES.paired.sha);
-  assert.deepEqual(planFix(after.r).ops,[]);
-  assert.deepEqual(todo(after.f),[]);
-  assert.deepEqual((await undoFix(disk.root,res.folder)).left,[]);
-  assert.deepEqual(flat(c),was);
+await releaseTest('the installer-only 2.0.0 build upgrades to the current release', async () => {
+  const { r } = await run(card(dtm));
+  const old = r.plugins.find(p => p.kind === 'dubs');
+  old.digest = '978b41c89a625ca404d1693c51d0bb4dacb3fcff641c138d81285e0a3470c1d9';
+  old.sha = old.digest.slice(0, 16);
+  const plan = planFix(r);
+  assert.equal(plan.goal, 'update');
+  assert.ok(plan.ops.some(o => o.key === 'dubs'));
+});
+for (const pin of ['2ce75baf071f', '978b41c89a62']) {
+  const old = path.join(rel, pin + '.nro');
+  if (pin === '978b41c89a62' && !fs.existsSync(old)) continue; // optional legacy installer fixture
+  for (const withUtm of [false, true]) await test(`upgrade ${pin} with Jugeeya=${withUtm}, rescan and undo`, async () => {
+    const c = card({ ...(withUtm ? ladder : base), dubs_training_modpack: old }), was = flat(c);
+    const original = withUtm && sha(pluginsOf(c)[UTM]);
+    const { plan, res, disk, after } = await fixed(c);
+    assert.equal(plan.goal, 'update');
+    if (withUtm) assert.equal(sha(pluginsOf(c)[UTM]), original);
+    assert.equal(sha(pluginsOf(c)[FILES.dubs.name]), FILES.dubs.sha);
+    assert.deepEqual(planFix(after.r).ops, []);
+    assert.deepEqual(todo(after.f), []);
+    assert.deepEqual((await undoFix(disk.root, res.folder)).left, []);
+    assert.deepEqual(flat(c), was);
+  });
+}
+await test('a custom Doubles build alongside Jugeeya requires manual review', async () => {
+  const c = card({ ...ladder, dubs_training_modpack: Buffer.concat([DTM, X]) });
+  const { r, f } = await run(c);
+  assert.match(planFix(r).blocked, /unrecognized/);
+  assert.ok(f.some(x => x.level === 'bad' && x.act === 'Check'));
 });
 await test('never authorize a changed training plugin for coexistence', async () => {
   const c=card(ladder), disk=new Disk(c), plan=planFix((await run(c)).r);
@@ -324,7 +344,7 @@ await test('never authorize a changed training plugin for coexistence', async ()
   await assert.rejects(applyFix(disk.root,plan,hosted),/changed/);
   assert.deepEqual(flat(c),was);
   const fresh=planFix((await run(c)).r);
-  assert.ok(!fresh.keep && !fresh.ops.some(o=>o.key==='paired'));
+  assert.ok(!fresh.keep && fresh.ops.some(o => o.do === 'out' && o.path.endsWith(UTM)));
 });
 await test('ordinary install uses the original released file', async () => {
   const c=card({});await fixed(c);

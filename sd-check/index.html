@@ -162,12 +162,13 @@ const VERSIONS = {
 
 // Filled in by make_files.py: every release of the mod (sha256, first 16 hex digits), and the files the page installs.
 const MOD_RELEASES = {
+  "4ffbfb8743914f19": "2.0.1",
   "2ce75baf071ff74c": "2.0.0",
   "3800993c9ccfa143": "1.1.0",
   "f10c167c2b85dabd": "1.0.0",
 };
 const FILES = {
-  dubs: {"name": "libdubs_training_modpack.nro", "path": "2ce75baf/libdubs_training_modpack.nro", "version": "2.0.0", "size": 5959680, "sha": "2ce75baf071ff74c202a92aee1c39e514659f4c26f0487435cad87c88eaeff83", "source": "https://github.com/sbergeron42/DoublesTrainingModpack/tree/v2.0.0"},
+  dubs: {"name": "libdubs_training_modpack.nro", "path": "4ffbfb87/libdubs_training_modpack.nro", "version": "2.0.1", "size": 5910528, "sha": "4ffbfb8743914f197d241e4379f71a8125f81fac0b08e51d2a0932e62161d2d1", "source": "https://github.com/sbergeron42/DoublesTrainingModpack/tree/v2.0.1"},
   subsdk: {"name": "subsdk9", "path": "9959ecb1/subsdk9", "version": "beta of 2026-04-12", "size": 47841, "sha": "9959ecb13eab6db81a07cee04a789b1905fd605409fc84efeb7ec43da7e29280", "source": "https://github.com/skyline-dev/skyline/tree/beta"},
   npdm: {"name": "main.npdm", "path": "09538851/main.npdm", "version": "beta of 2026-04-12", "size": 972, "sha": "09538851176328215eb5fd959fb887511b21b31f3d713f0e14caffc75a95c34a", "source": "https://github.com/skyline-dev/skyline/tree/beta"},
   manager: {"name": "libssbu_pia_manager.nro", "path": "51a98fdb/libssbu_pia_manager.nro", "version": "2.0.0", "size": 106496, "sha": "51a98fdbc1a82a199858131298630f468a7d4addab4fa51537cee353553b5d34", "source": "https://github.com/project-ultelier/ssbu-pia-interface/tree/v2.0.0"},
@@ -177,16 +178,15 @@ const FILES = {
   param: {"name": "libparam_hook.nro", "path": "3ed7a294/libparam_hook.nro", "version": "13.0.5", "size": 53248, "sha": "3ed7a2945084176cbb7742d99878f1e8d3a0992feb0fef74be2cfbc68ac8fb88", "source": "https://github.com/ultimate-research/params-hook-plugin/tree/v13.0.5"},
   smashline: {"name": "libsmashline_plugin.nro", "path": "d472c596/libsmashline_plugin.nro", "version": "1.6.7", "size": 303104, "sha": "d472c596ea7aec692c9daaf22ed995856c8992f1c7f762b04789e5c25b4772be", "source": "https://github.com/HDR-Development/smashline/tree/v1.6.7"},
   imgui: {"name": "libimgui_smash.nro", "path": "61e19e1b/libimgui_smash.nro", "version": "1.0.0", "size": 1261568, "sha": "61e19e1b593826b1216228c6536cf2603b512154a8fecc548203e245bb86ed3e", "source": "https://github.com/Coolsonickirby/imgui-smash/tree/v1.0.0"},
-  partner: {"name": "doubles_partner_kits.zip", "path": "e8b41280/doubles_partner_kits.zip", "version": "2.0.0", "size": 12374780, "sha": "e8b41280909b0f6048064268b41a961533b58142a85c22709bc34766c8cc0fec", "source": "https://github.com/sbergeron42/DoublesTrainingModpack/tree/v2.0.0"},
+  partner: {"name": "doubles_partner_kits.zip", "path": "e8b41280/doubles_partner_kits.zip", "version": "2.0.1", "size": 12374780, "sha": "e8b41280909b0f6048064268b41a961533b58142a85c22709bc34766c8cc0fec", "source": "https://github.com/sbergeron42/DoublesTrainingModpack/tree/v2.0.1"},
 };
 
-// The compatibility build is only offered alongside the verified 7.1.1 plugin.
+// The installer-only variant predates the unified release. Keep it recognizable
+// after make_files.py regenerates the GitHub release table.
+MOD_RELEASES['978b41c89a625ca4'] = '2.0.0 (Jugeeya compatible)';
 const JUGEEYA = '38260daeb8f917c99ea3443b7d533ce2bffd8bae4890fc4baca9b317d9fcf829';
-const PAIRED = '978b41c89a625ca404d1693c51d0bb4dacb3fcff641c138d81285e0a3470c1d9';
-FILES.paired = { ...FILES.dubs, path: '978b41c8/libdubs_training_modpack.nro', version: '2.0.0 (Jugeeya compatible)', size: 5939200, sha: PAIRED };
 const compatible = p => p.kind === 'utm' && p.file.toLowerCase() === 'libtraining_modpack.nro' && p.digest === JUGEEYA;
 const keepJugeeya = r => r.plugins.some(compatible);
-const paired = p => p.kind === 'dubs' && p.digest === PAIRED;
 
 // Ultimate Latency from the ladder pack, made to run with pia-manager 2.0.0: it accepts interface version 3 instead of 2, and the two
 // functions 2.0.0 dropped (they sent your delay settings to the opponent) return at once. Only this exact file is ever changed, and only
@@ -347,7 +347,7 @@ async function scan(picked, onStep = () => {}) {
     let version = VERSIONS[sum.slice(0, 16)] || MOD_RELEASES[sum.slice(0, 16)] || '';
     if (!version && p.kind === 'manager') version = p.pia >= 4 ? 'newer than 2.0.0' : p.pia === 3 ? '2.x' : '1.x';
     if (!version && p.kind === 'sync') version = p.sync >= 3 ? '2.x' : '1.x';
-    r.plugins.push({ file: f.name, size, sha: sum.slice(0, 16), digest: sum, version: sum === PAIRED ? FILES.paired.version : version, bad: !nro, ...p });
+    r.plugins.push({ file: f.name, size, sha: sum.slice(0, 16), digest: sum, version, bad: !nro, ...p });
     const it = r.plugins[r.plugins.length - 1];
     if (patched(it)) { it.wantsPia = 3; it.version = 'patched for pia-manager 2.0.0'; }
   }
@@ -375,8 +375,8 @@ function judge(r) {
 
   for (const p of of('utm')) {
     if (!compatible(p)) add('bad', 'Remove', p.file, 'Only the original libtraining_modpack.nro from Jugeeya 7.1.1 has been tested on Smash 13.0.5.');
-    else if (dubs.length && !dubs.some(paired)) add('bad', 'Update', dubs[0].file, 'Use the compatible Doubles build to keep Jugeeya 7.1.1 for offline training.', 'files/978b41c8/source.patch', 'Source patch');
-    else add('note', 'Keep', p.file, 'Jugeeya 7.1.1 can stay alongside the compatible Doubles build on Smash 13.0.5.', 'files/978b41c8/source.patch', 'Source patch');
+    else if (dubs.some(p => !MOD_RELEASES[p.sha])) add('bad', 'Check', p.file, 'Jugeeya compatibility is unknown for this custom Doubles build.');
+    else add('note', 'Keep', p.file, 'Jugeeya 7.1.1 can stay alongside Doubles ' + FILES.dubs.version + ' on Smash 13.0.5.', FILES.dubs.source, 'Source');
   }
 
   // pia-manager: the mod needs the version-3 interface (2.0.0).
@@ -461,12 +461,12 @@ function deluxeConfig(old, clock) {
 
 /** What the button would do: {goal:'install'|'update'|'fix', blocked, offersDelay, keepsUltlat, ops:[{do:'put'|'text'|'patch'|'out'|'partner', path, key, content}], say:[text]}. */
 function planFix(r, { delay = true, pair = r.savedDelay } = {}) {
-  const mods = r.plugins.filter(p => p.kind === 'dubs'), withUtm = keepJugeeya(r), current = p => p.online && (withUtm ? paired(p) : !outdated(p));
+  const mods = r.plugins.filter(p => p.kind === 'dubs'), withUtm = keepJugeeya(r), current = p => p.online && !outdated(p);
   const plan = { goal: !mods.length ? 'install' : mods.some(current) ? 'fix' : 'update', blocked: '', offersDelay: false, keepsUltlat: false, ops: [], say: [] };
   if (r.error || r.partial) plan.blocked = 'To change it from here, choose the card itself.';
   else if (r.nested) plan.blocked = 'Move the "sd" folder\'s contents to the top of the card first, then check again.';
   else if (r.renamedDelay?.length) plan.blocked = 'Move these backups out of the plugins folder and check again. ' + r.renamedDelay.join(', ');
-  else if (withUtm && mods.some(p => !paired(p) && !MOD_RELEASES[p.sha])) plan.blocked = 'An unrecognized Doubles build is installed. Back it up and move it out of the plugins folder before installing the compatibility build.';
+  else if (withUtm && mods.some(p => !MOD_RELEASES[p.sha])) plan.blocked = 'An unrecognized Doubles build is installed. Back it up and move it out of the plugins folder before installing the release.';
   if (plan.blocked) return plan;
   const of = k => r.plugins.filter(p => p.kind === k), gone = new Set(), put = new Set();
   const out = (p, why) => { if (!gone.has(p.file)) { gone.add(p.file); if (why) plan.say.push(why); } };
@@ -497,12 +497,6 @@ function planFix(r, { delay = true, pair = r.savedDelay } = {}) {
   ensure('dubs', current); ensure('manager', p => p.pia === 3);
   ensure('nro', () => true); ensure('param', () => true);
   if (withUtm) {
-    if (put.has('dubs')) {
-      put.delete('dubs');
-      put.add('paired');
-      plan.say = plan.say.filter(t => !t.includes(NAMES.dubs));
-      plan.say.push('Install Doubles Training Modpack 2.0.0 with the Arena compatibility fix');
-    }
     plan.say.push('Keep Jugeeya 7.1.1 unchanged for offline training');
     plan.keep = PLUGINS + '/' + r.plugins.find(compatible).file;
   }
@@ -551,7 +545,7 @@ function planFix(r, { delay = true, pair = r.savedDelay } = {}) {
   }
   // The partner files belong to one version of the mod. Files that are already right are skipped.
   const noPartner = r.hurt === 0 || r.kit === 0;
-  if (noPartner || put.has('dubs') || put.has('paired')) { plan.ops.push({ do: 'partner' }); plan.say.push(noPartner ? 'Add the Practice Partner files' : 'Update the Practice Partner files'); }
+  if (noPartner || put.has('dubs')) { plan.ops.push({ do: 'partner' }); plan.say.push(noPartner ? 'Add the Practice Partner files' : 'Update the Practice Partner files'); }
   if (source && r.plugins.some(p => [targetUL, targetSP].some(t => t.toLowerCase() === (PLUGINS + '/' + p.file).toLowerCase()) && !['ultlat','present'].includes(p.kind))) {
     plan.blocked = 'An unexpected plugin occupies a delay file name. Move it aside and check again.';
     plan.ops = [];
@@ -772,7 +766,7 @@ function showPlan() {
   $('delayRow').hidden = !!why || !!(plan.blocked && !needsFiles);
   $('plan').replaceChildren(...(why ? [] : plan.say).map(t => el('li', '', t)));
   $('planBox').hidden = !!why || !!plan.blocked || !plan.ops.length;
-  $('fix').textContent = plan.keep && plan.goal === 'update' ? 'Install compatible build' : GOALS[plan.goal][0];
+  $('fix').textContent = GOALS[plan.goal][0];
   const reason = why || plan.blocked || (!plan.ops.length ? 'Your card already has this setup.' : '');
   $('blocked').hidden = !reason; $('blocked').textContent = reason;
   $('fix').hidden = $('backup').hidden = !!reason;

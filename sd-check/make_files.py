@@ -110,6 +110,9 @@ def main():
         path = sha[:8] + '/' + name
         (OUT / sha[:8]).mkdir(parents=True, exist_ok=True)
         (OUT / path).write_bytes(data)
+        # Keep the original direct download URL in sync with the versioned installer.
+        if key == 'dubs':
+            (OUT / name).write_bytes(data)
         files[key] = {'name': name, 'path': path, 'version': version, 'size': len(data), 'sha': sha, 'source': 'https://github.com/%s/tree/%s' % (repo, tag)}
         print(name, version, len(data), sha[:16])
     (OUT / 'ONLINE-DELUXE-LICENSE.txt').write_bytes(gh('-H', 'Accept: application/vnd.github.raw', 'repos/saad-script/ssbu-online-deluxe/contents/LICENSE?ref=v2.0.0'))
