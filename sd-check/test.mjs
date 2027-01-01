@@ -306,19 +306,27 @@ await test('blocked when the folder isn\'t the whole card or files are nested', 
   const c = full(ladder);
   for (const r of [(await run(c.atmosphere, 'atmosphere')).r, (await run(card(ladder, { sd: card(dtm) }))).r]) { const p = planFix(r); assert.ok(p.blocked); assert.deepEqual(p.ops, []); }
 });
-await releaseTest('the installer-only 2.0.0 build upgrades to the current release', async () => {
-  const { r } = await run(card(dtm));
-  const old = r.plugins.find(p => p.kind === 'dubs');
-  old.digest = '978b41c89a625ca404d1693c51d0bb4dacb3fcff641c138d81285e0a3470c1d9';
-  old.sha = old.digest.slice(0, 16);
-  const plan = planFix(r);
-  assert.equal(plan.goal, 'update');
-  assert.ok(plan.ops.some(o => o.key === 'dubs'));
-});
-for (const pin of ['2ce75baf071f', '978b41c89a62']) {
-  const old = path.join(rel, pin + '.nro');
-  if (pin === '978b41c89a62' && !fs.existsSync(old)) continue; // optional legacy installer fixture
+const previousBuilds = {
+  '2.0.0': '2ce75baf071ff74c202a92aee1c39e514659f4c26f0487435cad87c88eaeff83',
+  '2.0.0 (Jugeeya compatible)': '978b41c89a625ca404d1693c51d0bb4dacb3fcff641c138d81285e0a3470c1d9',
+  '2.0.1': '4ffbfb8743914f197d241e4379f71a8125f81fac0b08e51d2a0932e62161d2d1',
+};
+for (const [version, digest] of Object.entries(previousBuilds)) {
+  await releaseTest(`version ${version} upgrades to the current release`, async () => {
+    const { r } = await run(card(dtm));
+    const old = r.plugins.find(p => p.kind === 'dubs');
+    old.digest = digest;
+    old.sha = digest.slice(0, 16);
+    assert.equal(load().MOD_RELEASES[old.sha], version);
+    const plan = planFix(r);
+    assert.equal(plan.goal, 'update');
+    assert.ok(plan.ops.some(o => o.key === 'dubs'));
+  });
+  const pin = digest.slice(0, 12), old = path.join(rel, pin + '.nro');
+  // Additional binaries are optional in older fixture folders. The digest checks above always run.
+  if (version !== '2.0.0' && !fs.existsSync(old)) continue;
   for (const withUtm of [false, true]) await test(`upgrade ${pin} with Jugeeya=${withUtm}, rescan and undo`, async () => {
+    assert.equal(sha(fs.readFileSync(old)), digest);
     const c = card({ ...(withUtm ? ladder : base), dubs_training_modpack: old }), was = flat(c);
     const original = withUtm && sha(pluginsOf(c)[UTM]);
     const { plan, res, disk, after } = await fixed(c);
