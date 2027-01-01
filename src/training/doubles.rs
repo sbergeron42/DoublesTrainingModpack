@@ -46,12 +46,6 @@ use training_mod_consts::OnOff;
 /// 13.0.4: 0x5338860, 13.0.5: 0x5339860 (all .bss globals sit 0x1000 higher in 13.0.5).
 static CONTROLLER_TABLE_BSS: LazyLock<usize> = LazyLock::new(|| by_version(0x5338860, 0x5339860));
 
-/// BSS offset: controller system flag struct. The byte at +8 controls whether
-/// the FIM dispatch loop uses per-slot controller lookup (nonzero) or a single
-/// default controller for all entries (zero).
-/// 13.0.4: 0x53388b0, 13.0.5: 0x53398b0.
-static CONTROLLER_FLAG_BSS: LazyLock<usize> = LazyLock::new(|| by_version(0x53388b0, 0x53398b0));
-
 /// Cached pointer to the input manager struct (computed from FIM mappings arg - 0x18).
 /// Used by inject_human_input to read native FIM output from the output array.
 static INPUT_MGR_PTR: AtomicUsize = AtomicUsize::new(0);
@@ -84,14 +78,10 @@ pub unsafe fn setup_native_fim_for_humans(
 
     static SETUP_LOG_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-    // Ensure the per-controller lookup flag is enabled (byte at flag_struct + 8).
-    // When this is 0, the dispatch loop uses a single default controller for all
-    // entries instead of looking up per-slot — we need per-slot mode.
-    let flag_ptr = (text_base + *CONTROLLER_FLAG_BSS + 8) as *mut u8;
-    if core::ptr::read_volatile(flag_ptr) == 0 {
-        core::ptr::write_volatile(flag_ptr, 1);
-        debug_log("NATIVE_FIM_SETUP: enabled per-controller flag");
-    }
+    // Leave dispatch mode to Smash. On 13.0.5 the flag belongs to the object
+    // pointed to by main+0x53398b0. Writing directly eight bytes past that
+    // global corrupts the next pointer, read by the main input update.
+    // Only assign slots and mappings in the supplied input manager below.
 
     // --- Identify P1's controller and npad ---
     let p1_slot = core::ptr::read_volatile((input_mgr + 0x298) as *const i32);
